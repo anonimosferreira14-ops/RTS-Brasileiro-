@@ -1194,6 +1194,20 @@ export class RTSGameEngine {
     });
 
     const hasRally = rallyX !== undefined && rallyY !== undefined;
+    // Fan successive rally arrivals into slots around the rally point
+    let rallySlotX = rallyX ?? x;
+    let rallySlotY = rallyY ?? y;
+    if (hasRally) {
+      const near = this.squads.filter(
+        (o) => o.team === team && Math.hypot(o.targetX - rallyX, o.targetY - rallyY) < 190
+      ).length;
+      if (near > 0) {
+        const ring = Math.floor((near - 1) / 6) + 1;
+        const a = ((near - 1) % 6) * (Math.PI / 3) + ring * 0.5;
+        rallySlotX = Math.max(50, Math.min(WORLD_WIDTH - 50, rallyX + Math.cos(a) * 58 * ring));
+        rallySlotY = Math.max(50, Math.min(WORLD_HEIGHT - 50, rallyY + Math.sin(a) * 52 * ring));
+      }
+    }
     const baseMoral = team === 'player' && this.config.philosophy === 'implacavel' ? 90 : 100;
 
     const squad: Squad = {
@@ -1205,8 +1219,8 @@ export class RTSGameEngine {
       soldiers,
       x,
       y,
-      targetX: hasRally ? rallyX : x,
-      targetY: hasRally ? rallyY : y,
+      targetX: hasRally ? rallySlotX : x,
+      targetY: hasRally ? rallySlotY : y,
       order: hasRally ? 'attack_move' : 'idle',
       stance: 'agressiva',
       moral: baseMoral,
@@ -1244,6 +1258,19 @@ export class RTSGameEngine {
 
   public spawnVehicle(team: 'player' | 'enemy', spec: VehicleSpec, x: number, y: number, rallyX?: number, rallyY?: number): Vehicle {
     const faction = team === 'player' ? this.config.playerFaction : this.config.enemyFaction;
+    // Fan successive vehicles around the rally instead of stacking on it
+    let destX = rallyX ?? x;
+    let destY = rallyY ?? y;
+    if (rallyX !== undefined && rallyY !== undefined) {
+      const near = this.vehicles.filter(
+        (o) => o.team === team && Math.hypot(o.targetX - rallyX, o.targetY - rallyY) < 95
+      ).length;
+      if (near > 0) {
+        const a = near * 1.05;
+        destX = Math.max(50, Math.min(WORLD_WIDTH - 50, rallyX + Math.cos(a) * (66 + Math.floor(near / 6) * 44)));
+        destY = Math.max(50, Math.min(WORLD_HEIGHT - 50, rallyY + Math.sin(a) * (60 + Math.floor(near / 6) * 40)));
+      }
+    }
     const v: Vehicle = {
       id: this.uid(),
       team,
@@ -1253,8 +1280,8 @@ export class RTSGameEngine {
       y,
       angle: team === 'enemy' ? Math.PI : 0,
       turretAngle: team === 'enemy' ? Math.PI : 0,
-      targetX: rallyX ?? x,
-      targetY: rallyY ?? y,
+      targetX: destX,
+      targetY: destY,
       hp: spec.maxHp,
       fuel: spec.fuelCapacity,
       selected: false,
@@ -1438,15 +1465,17 @@ export class RTSGameEngine {
         this.spawnPing((clickedTrench.x1 + clickedTrench.x2) * 0.5, (clickedTrench.y1 + clickedTrench.y2) * 0.5, '#d97706');
         return;
       }
-      for (const sq of selSquads) {
+      selSquads.forEach((sq, i) => {
         if (sq.garrisonId !== null) this.ungarrisonSquad(sq);
-        sq.targetX = (clickedTrench.x1 + clickedTrench.x2) * 0.5;
-        sq.targetY = (clickedTrench.y1 + clickedTrench.y2) * 0.5;
+        // Spread along the trench line so squads man separate stretches
+        const t = selSquads.length <= 1 ? 0.5 : 0.16 + 0.68 * (i / (selSquads.length - 1));
+        sq.targetX = clickedTrench.x1 + (clickedTrench.x2 - clickedTrench.x1) * t;
+        sq.targetY = clickedTrench.y1 + (clickedTrench.y2 - clickedTrench.y1) * t;
         sq.order = 'move';
         sq.targetTrenchId = clickedTrench.id;
         sq.targetBuildingId = null;
         sq.targetVehicleId = null;
-      }
+      });
       tacticalAudio.playOrder();
       this.spawnPing(wx, wy, '#4ade80');
       return;
@@ -1482,32 +1511,50 @@ export class RTSGameEngine {
       return;
     }
 
-    // Formation spread for multiple selected squads/vehicles
+    // Formation spread: oriented grid (front row toward the destination)
+    // with fixed 68m slots, so N squads/vehicles never stack on one rally.
     const total = selSquads.length + selVehicles.length;
+    const cols = Math.max(1, Math.ceil(Math.sqrt(total)));
+    const rows = Math.max(1, Math.ceil(total / cols));
+    const spacing = 68;
+    const centroidX =
+      [...selSquads, ...selVehicles].reduce((acc, u) => acc + u.x, 0) / Math.max(1, total);
+    const centroidY =
+      [...selSquads, ...selVehicles].reduce((acc, u) => acc + u.y, 0) / Math.max(1, total);
+    const dirAngle = Math.atan2(wy - centroidY, wx - centroidX);
+    const dirX = Math.cos(dirAngle);
+    const dirY = Math.sin(dirAngle);
+    const slot = (idx: number) => {
+      if (total <= 1) return { x: wx, y: wy };
+      const col = idx % cols;
+      const row = Math.floor(idx / cols);
+      const lateral = (col - (cols - 1) / 2) * spacing;
+      const longitudinal = ((rows - 1) / 2 - row) * spacing; // row 0 = front
+      return {
+        x: Math.max(50, Math.min(WORLD_WIDTH - 50, wx + dirX * longitudinal - dirY * lateral)),
+        y: Math.max(50, Math.min(WORLD_HEIGHT - 50, wy + dirY * longitudinal + dirX * lateral)),
+      };
+    };
     let idx = 0;
 
     for (const sq of selSquads) {
       if (sq.garrisonId !== null) this.ungarrisonSquad(sq);
-      const offsetAngle = total > 1 ? (idx / total) * Math.PI * 2 : 0;
-      const offsetDist = total > 1 ? 48 : 0;
-      sq.targetX = Math.max(50, Math.min(WORLD_WIDTH - 50, wx + Math.cos(offsetAngle) * offsetDist));
-      sq.targetY = Math.max(50, Math.min(WORLD_HEIGHT - 50, wy + Math.sin(offsetAngle) * offsetDist));
+      const dest = slot(idx++);
+      sq.targetX = dest.x;
+      sq.targetY = dest.y;
       sq.order = attackMove ? 'attack_move' : 'move';
       sq.targetBuildingId = null;
       sq.targetTrenchId = null;
       sq.targetVehicleId = null;
       sq.isRetreating = false;
-      idx++;
     }
 
     for (const v of selVehicles) {
-      const offsetAngle = total > 1 ? (idx / total) * Math.PI * 2 : 0;
-      const offsetDist = total > 1 ? 58 : 0;
-      v.targetX = Math.max(50, Math.min(WORLD_WIDTH - 50, wx + Math.cos(offsetAngle) * offsetDist));
-      v.targetY = Math.max(50, Math.min(WORLD_HEIGHT - 50, wy + Math.sin(offsetAngle) * offsetDist));
+      const dest = slot(idx++);
+      v.targetX = dest.x;
+      v.targetY = dest.y;
       v.order = attackMove ? 'attack_move' : 'move';
       v.isMoving = true;
-      idx++;
     }
 
     tacticalAudio.playOrder();
@@ -2666,6 +2713,22 @@ export class RTSGameEngine {
         }
       }
 
+      // Rank among squads sharing this build/dig job, so their soldiers
+      // interleave around the site/trench instead of overlapping 1:1
+      let workRank = 0;
+      let workCount = 1;
+      if (activeWorkBuilding || activeDigTrench) {
+        const peers = this.squads.filter(
+          (o) =>
+            o.team === sq.team &&
+            (activeWorkBuilding
+              ? o.order === 'build' && o.targetBuildingId === activeWorkBuilding.id
+              : o.order === 'dig' && o.targetTrenchId === activeDigTrench!.id)
+        );
+        workCount = Math.max(1, peers.length);
+        workRank = Math.max(0, peers.findIndex((o) => o.id === sq.id));
+      }
+
       // Update individual soldiers with natural organic scatter
       const moveAngle = distSq > 4 ? Math.atan2(dySq, dxSq) : (sq.team === 'enemy' ? Math.PI : 0);
       const cols = Math.min(4, Math.max(2, Math.ceil(sq.soldiers.length / 2)));
@@ -2760,14 +2823,16 @@ export class RTSGameEngine {
         let desiredY: number;
 
         if (activeWorkBuilding && !isMoving) {
-          const a = (i / Math.max(1, sq.soldiers.length)) * Math.PI * 2;
+          const a = ((i + workRank * sq.soldiers.length) / Math.max(1, sq.soldiers.length * workCount)) * Math.PI * 2;
           const rx = activeWorkBuilding.width * 0.52 + 16;
           const ry = activeWorkBuilding.height * 0.52 + 16;
           desiredX = activeWorkBuilding.x + Math.cos(a) * rx;
           desiredY = activeWorkBuilding.y + Math.sin(a) * ry;
         } else if (activeDigTrench && !isMoving) {
-          const t = sq.soldiers.length <= 1 ? 0.5 : i / (sq.soldiers.length - 1);
-          const side = i % 2 === 0 ? 14 : -14;
+          const t =
+            0.06 +
+            0.88 * ((workRank + (i + 0.5) / Math.max(1, sq.soldiers.length)) / workCount);
+          const side = (i + workRank) % 2 === 0 ? 14 : -14;
           desiredX = activeDigTrench.x1 + (activeDigTrench.x2 - activeDigTrench.x1) * t + activeDigTrench.normalX * side;
           desiredY = activeDigTrench.y1 + (activeDigTrench.y2 - activeDigTrench.y1) * t + activeDigTrench.normalY * side;
         } else {
@@ -2860,10 +2925,10 @@ export class RTSGameEngine {
             : 0.45;
         if (activeDigTrench && sdist <= 28 && sol.suppressed <= pauseThresh) {
           sol.action = 'digging';
-          sol.workAnimPhase += dt * 8.5;
+          sol.workAnimPhase += dt * 5.2;
           const info = this.pointToSegmentInfo(sol.x, sol.y, activeDigTrench.x1, activeDigTrench.y1, activeDigTrench.x2, activeDigTrench.y2);
           sol.angle = Math.atan2(info.cy - sol.y, info.cx - sol.x);
-          if (Math.random() < 0.08 && this.particles.length < 340) {
+          if (Math.random() < 0.03 && this.particles.length < 340) {
             this.particles.push({
               x: sol.x + Math.cos(sol.angle) * 6,
               y: sol.y + Math.sin(sol.angle) * 6,

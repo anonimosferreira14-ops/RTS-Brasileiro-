@@ -41,6 +41,9 @@ export class RTSRenderer {
   private vignetteCanvas: HTMLCanvasElement | null = null;
   private vignetteW = 0;
   private vignetteH = 0;
+  // Trench strips are static between progress buckets: pre-render each segment
+  // once per 5% bucket instead of re-stroking mounds/bags/boards every frame.
+  private trenchSpriteCache = new Map<number, { bucket: number; canvas: HTMLCanvasElement }>();
 
   constructor(engine: RTSGameEngine) {
     this.terrainCanvas = document.createElement('canvas');
@@ -1458,11 +1461,14 @@ export class RTSRenderer {
           ctx.fillRect(px, -hh - 2, 2.5, 6);
           ctx.fillRect(px, hh - 4, 2.5, 6);
         }
-        // Stage 2+ (25-50%): duckboards & timber planks arriving
+        // Stage 2+ (25-50%): longitudinal duckboard planks laid along the floor
+        // (segmented lengthwise, never cross-ties that read as a railway)
         if (pct >= 25) {
-          ctx.fillStyle = '#4c3621';
-          for (let dx = -hw + 8; dx <= -hw + 8 + (b.width - 16) * Math.min(1, (pct - 25) / 50); dx += 7) {
-            ctx.fillRect(dx, -hh + 6, 4, b.height - 12);
+          const laid = (b.width - 16) * Math.min(1, (pct - 25) / 50);
+          ctx.fillStyle = '#583f26';
+          for (let dx = -hw + 8; dx <= -hw + 8 + laid - 12; dx += 16) {
+            ctx.fillRect(dx, -2, 13, 3);
+            ctx.fillRect(dx + 5, 3, 13, 3);
           }
         }
         // Stage 3+ (50-75%): parapet earth & first sandbags
@@ -1518,13 +1524,26 @@ export class RTSRenderer {
           ctx.fillRect(px - 1.2, -hh + 2, 2.4, wallH + 2);
         }
 
-        // 5. Recessed floor & duckboards
+        // 5. Recessed floor (offset toward camera = depth) & longitudinal
+        // duckboard planks with sparse battens, broken into lengths
         ctx.fillStyle = '#211911';
         ctx.fillRect(-hw + 5, -hh + 3 + wallH, b.width - 10, b.height - 8 - wallH);
-        ctx.fillStyle = '#583f26';
-        for (let dx = -hw + 8; dx <= hw - 10; dx += 6) {
-          ctx.fillRect(dx, -hh + wallH + 4, 3.5, Math.max(6, b.height - wallH - 12));
+        ctx.fillStyle = '#5c4328';
+        for (let dx = -hw + 7; dx <= hw - 20; dx += 17) {
+          ctx.fillRect(dx, -hh + wallH + 5, 14, 3);
+          ctx.fillRect(dx + 6, -hh + wallH + 10, 14, 3);
         }
+        ctx.fillStyle = '#453218';
+        for (let dx = -hw + 18; dx <= hw - 12; dx += 34) {
+          ctx.fillRect(dx, -hh + wallH + 4, 3, Math.max(6, b.height - wallH - 11));
+        }
+        // Near-lip highlight sells the drop into the pit from a high camera
+        ctx.strokeStyle = 'rgba(156, 128, 86, 0.6)';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(-hw + 4, hh - 3);
+        ctx.lineTo(hw - 4, hh - 3);
+        ctx.stroke();
 
         // 6. Sandbags along parapet
         ctx.fillStyle = '#8e7d60';
@@ -1576,73 +1595,181 @@ export class RTSRenderer {
       const pct = Math.max(0, Math.min(100, b.progress));
       const hw = b.width * 0.5;
       const hh = b.height * 0.5;
+      const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+      // Continuous height illusion for the high camera: the shell rises
+      // (top face shifts north, south/east faces appear) instead of a flat slab.
+      const wallH = 16 * clamp01((pct - 30) / 45);
+      const fx = hw * 0.8; // foundation half-extents
+      const fy = hh * 0.76;
 
-      // Stage 1 (0-25%): cleared dirt site, corner survey stakes, timber/brick material piles
+      // Cleared dirt site with wheel ruts, survey stakes + string line
       ctx.fillStyle = '#534535';
       ctx.fillRect(-hw, -hh, b.width, b.height);
-      ctx.strokeStyle = '#8b7a5a';
-      ctx.lineWidth = 1.0;
-      ctx.setLineDash([4, 4]);
-      ctx.strokeRect(-hw + 3, -hh + 3, b.width - 6, b.height - 6);
+      ctx.strokeStyle = 'rgba(38, 30, 20, 0.5)';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(-hw, hh - 7);
+      ctx.lineTo(hw, hh - 11);
+      ctx.moveTo(-hw, hh - 2);
+      ctx.lineTo(hw, hh - 6);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(216, 200, 160, 0.75)';
+      ctx.lineWidth = 0.9;
+      ctx.setLineDash([4, 3]);
+      ctx.strokeRect(-fx - 3, -fy - 3, fx * 2 + 6, fy * 2 + 6);
       ctx.setLineDash([]);
-
-      // Material stack (bricks & timber beams)
-      ctx.fillStyle = '#7c4330';
-      ctx.fillRect(-hw + 6, hh - 13, 12, 8);
-      ctx.fillStyle = '#6d5030';
-      ctx.fillRect(hw - 20, hh - 11, 14, 5);
-
-      // Stage 2+ (25-50%): poured concrete foundation slab & structural columns
-      if (pct >= 25) {
-        ctx.fillStyle = '#5c5e58';
-        ctx.fillRect(-hw * 0.8, -hh * 0.76, b.width * 0.8, b.height * 0.76);
-        ctx.strokeStyle = '#383a35';
-        ctx.lineWidth = 1.2;
-        ctx.strokeRect(-hw * 0.8, -hh * 0.76, b.width * 0.8, b.height * 0.76);
-        // Steel/timber vertical corner posts
-        ctx.fillStyle = '#2d2f2b';
-        for (const [cx, cy] of [
-          [-hw * 0.8, -hh * 0.76],
-          [hw * 0.8 - 4, -hh * 0.76],
-          [-hw * 0.8, hh * 0.76 - 4],
-          [hw * 0.8 - 4, hh * 0.76 - 4],
-        ]) {
-          ctx.fillRect(cx, cy, 4, 4);
-        }
+      ctx.fillStyle = '#8b683e';
+      for (const [sx, sy] of [[-fx - 3, -fy - 3], [fx + 3, -fy - 3], [-fx - 3, fy + 3], [fx + 3, fy + 3]]) {
+        ctx.fillRect(sx - 1, sy - 4, 2, 6);
       }
 
-      // Stage 3+ (50-75%): rising walls, wooden scaffolding (andaimes) & roof trusses
-      if (pct >= 50) {
-        ctx.fillStyle = '#474f3d';
-        ctx.fillRect(-hw * 0.76, -hh * 0.72, b.width * 0.76, 8);
-        ctx.fillRect(-hw * 0.76, hh * 0.72 - 8, b.width * 0.76, 8);
-        ctx.fillRect(-hw * 0.76, -hh * 0.72, 7, b.height * 0.72);
-        ctx.fillRect(hw * 0.76 - 7, -hh * 0.72, 7, b.height * 0.72);
-
-        // Scaffolding poles & planks around edges
-        ctx.strokeStyle = '#8b683e';
-        ctx.lineWidth = 1.4;
-        ctx.strokeRect(-hw * 0.84, -hh * 0.8, b.width * 0.84, b.height * 0.8);
-
-        // Roof steel/timber beams
-        ctx.strokeStyle = '#3b3c36';
-        ctx.lineWidth = 1.6;
-        for (let bx = -hw * 0.55; bx <= hw * 0.55; bx += 14) {
+      // Material yard at the corners, consumed as the build advances
+      const mat = 1 - pct / 140;
+      if (mat > 0.25) {
+        // Brick stack
+        ctx.fillStyle = '#7c4330';
+        ctx.fillRect(-hw + 4, hh - 12 * mat - 2, 13 * mat + 3, 9 * mat + 2);
+        ctx.strokeStyle = 'rgba(40, 22, 16, 0.6)';
+        ctx.lineWidth = 0.7;
+        for (let ry = 0; ry < 3; ry++) {
           ctx.beginPath();
-          ctx.moveTo(bx, -hh * 0.7);
-          ctx.lineTo(bx, hh * 0.7);
+          ctx.moveTo(-hw + 4, hh - 2 - ry * 3.4 * mat);
+          ctx.lineTo(-hw + 7 + 13 * mat, hh - 2 - ry * 3.4 * mat);
           ctx.stroke();
         }
+        // Timber pile (parallel beams)
+        ctx.fillStyle = '#6d5030';
+        for (let i = 0; i < 3; i++) ctx.fillRect(hw - 19 * mat - 3, hh - 5 - i * 3.4, 17 * mat + 3, 2.6);
+        // Sand pile + crates/barrels
+        ctx.fillStyle = '#9a855e';
+        ctx.beginPath();
+        ctx.moveTo(hw - 16, -hh + 12);
+        ctx.lineTo(hw - 8, -hh + 12 - 8 * mat);
+        ctx.lineTo(hw - 1, -hh + 12);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#5c4c30';
+        ctx.fillRect(-hw + 4, -hh + 4, 9, 7);
+        ctx.fillStyle = '#7a3326';
+        ctx.beginPath();
+        ctx.arc(-hw + 17, -hh + 8, 3.2, 0, Math.PI * 2);
+        ctx.fill();
       }
 
-      // Stage 4 (75-99%): roof panels & partial HESCO sandbags closing in
-      if (pct >= 75) {
-        const coverW = b.width * 0.76 * ((pct - 75) / 25);
-        ctx.fillStyle = '#49523d';
-        ctx.fillRect(-hw * 0.76, -hh * 0.72, coverW, b.height * 0.72);
+      // Foundation slab with seams + rebar stubs (18%+)
+      if (pct >= 18) {
+        ctx.fillStyle = '#5c5e58';
+        ctx.fillRect(-fx, -fy, fx * 2, fy * 2);
+        ctx.strokeStyle = 'rgba(40, 42, 38, 0.65)';
+        ctx.lineWidth = 0.9;
+        for (let gx = -fx + 16; gx < fx; gx += 16) {
+          ctx.beginPath(); ctx.moveTo(gx, -fy); ctx.lineTo(gx, fy); ctx.stroke();
+        }
+        for (let gy = -fy + 14; gy < fy; gy += 14) {
+          ctx.beginPath(); ctx.moveTo(-fx, gy); ctx.lineTo(fx, gy); ctx.stroke();
+        }
+        ctx.strokeStyle = '#383a35';
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(-fx, -fy, fx * 2, fy * 2);
+        if (pct < 55) {
+          ctx.strokeStyle = '#2d2f2b';
+          ctx.lineWidth = 1.1;
+          for (let rx = -fx + 6; rx <= fx - 6; rx += 13) {
+            ctx.beginPath();
+            ctx.moveTo(rx, -fy + 3); ctx.lineTo(rx + 1.5, -fy - 3);
+            ctx.moveTo(rx, fy - 3); ctx.lineTo(rx + 1.5, fy + 3);
+            ctx.stroke();
+          }
+        }
+      }
+
+      // Rising shell: south + east faces, dark interior, wall ring on top
+      if (wallH > 1) {
+        const topY = -fy - wallH;
+        ctx.fillStyle = '#3d4434'; // south face (in shade)
+        ctx.fillRect(-fx, fy - wallH, fx * 2, wallH);
+        ctx.fillStyle = '#333a2c'; // east face
+        ctx.beginPath();
+        ctx.moveTo(fx, fy - wallH);
+        ctx.lineTo(fx + 5, fy - wallH - 4);
+        ctx.lineTo(fx + 5, fy - 4);
+        ctx.lineTo(fx, fy);
+        ctx.closePath();
+        ctx.fill();
+        // Door/window openings on the south face
+        ctx.fillStyle = '#1d211a';
+        ctx.fillRect(-5, fy - Math.min(wallH, 11), 9, Math.min(wallH, 11));
+        if (wallH > 8) {
+          ctx.fillRect(-fx + 8, fy - wallH + 3, 8, 5);
+          ctx.fillRect(fx - 16, fy - wallH + 3, 8, 5);
+        }
+        // Interior + wall ring (top face)
+        ctx.fillStyle = '#2b3027';
+        ctx.fillRect(-fx, topY, fx * 2, fy * 2);
+        ctx.strokeStyle = '#59654c';
+        ctx.lineWidth = 4.5;
+        ctx.strokeRect(-fx + 2, topY + 2, fx * 2 - 4, fy * 2 - 4);
+        ctx.fillStyle = '#20241e'; // corner columns
+        for (const [cx, cy] of [[-fx, topY], [fx - 4, topY], [-fx, topY + fy * 2 - 4], [fx - 4, topY + fy * 2 - 4]]) {
+          ctx.fillRect(cx, cy, 4, 4);
+        }
+
+        // Roof trusses, then corrugated panels closing over them (68%+)
+        if (pct >= 55) {
+          ctx.strokeStyle = '#3b3c36';
+          ctx.lineWidth = 1.7;
+          for (let bx = -fx + 8; bx <= fx - 6; bx += 14) {
+            ctx.beginPath(); ctx.moveTo(bx, topY + 2); ctx.lineTo(bx, topY + fy * 2 - 2); ctx.stroke();
+          }
+        }
+        if (pct >= 68) {
+          const coverW = fx * 2 * clamp01((pct - 68) / 32);
+          ctx.fillStyle = '#49523d';
+          ctx.fillRect(-fx, topY, coverW, fy * 2);
+          ctx.strokeStyle = 'rgba(24, 28, 20, 0.5)';
+          ctx.lineWidth = 1;
+          for (let rx = -fx + 7; rx < -fx + coverW; rx += 8) {
+            ctx.beginPath(); ctx.moveTo(rx, topY); ctx.lineTo(rx, topY + fy * 2); ctx.stroke();
+          }
+        }
+      }
+
+      // Scaffolding (andaime): poles, rails, diagonal brace, plank platform
+      // on the south face, struck once the roof is nearly closed
+      if (pct >= 35 && pct < 96) {
+        const baseY = fy + 6;
+        const platY = fy - wallH - 5;
+        ctx.strokeStyle = '#8b683e';
+        ctx.lineWidth = 1.5;
+        const poleStep = Math.max(18, fx * 0.66);
+        ctx.beginPath();
+        for (let px = -fx - 4; px <= fx + 4; px += poleStep) {
+          ctx.moveTo(px, baseY);
+          ctx.lineTo(px, platY - 6);
+        }
+        ctx.moveTo(-fx - 6, platY); ctx.lineTo(fx + 6, platY);
+        ctx.moveTo(-fx - 6, (baseY + platY) / 2); ctx.lineTo(fx + 6, (baseY + platY) / 2);
+        ctx.moveTo(-fx - 4, baseY); ctx.lineTo(-fx - 4 + poleStep, platY); // brace
+        ctx.moveTo(fx + 4, baseY); ctx.lineTo(fx + 4 - poleStep, platY);
+        ctx.stroke();
+        ctx.fillStyle = '#a07a48'; // platform planks
+        ctx.fillRect(-fx - 6, platY - 2.5, fx * 2 + 12, 3);
+        ctx.fillStyle = 'rgba(60, 44, 24, 0.7)';
+        for (let px = -fx + 6; px < fx; px += 12) ctx.fillRect(px, platY - 2.5, 1.2, 3);
+      }
+
+      // HESCO/sandbag apron closing in at the end (80%+)
+      if (pct >= 80) {
+        const apron = (pct - 80) / 20;
         ctx.fillStyle = '#8b7b5f';
-        ctx.fillRect(-hw - 3, -hh - 3, b.width * 0.5, 5);
-        ctx.fillRect(-hw - 3, hh - 2, b.width * 0.5, 5);
+        ctx.strokeStyle = '#463a28';
+        ctx.lineWidth = 0.8;
+        const bags = Math.floor(apron * Math.max(2, Math.floor(b.width / 11)));
+        for (let i = 0; i < bags; i++) {
+          const sx = -hw + 2 + i * 11;
+          ctx.fillRect(sx, -hh - 2, 9.5, 5); ctx.strokeRect(sx, -hh - 2, 9.5, 5);
+          ctx.fillRect(sx, hh - 3, 9.5, 5); ctx.strokeRect(sx, hh - 3, 9.5, 5);
+        }
       }
 
       this.drawMiniBar(ctx, 0, hh + 9, b.width * 0.76, pct / 100, b.underFirePaused ? '#b85042' : '#c28b30');
@@ -2017,7 +2144,10 @@ export class RTSRenderer {
       const isReloading = sol.action === 'reloading' || sol.reloadTimer > 0;
       const isFiring = sol.action === 'firing' || sol.recoilTimer > 0;
 
-      const crouch = isSurrendered ? 4.4 : isDragging ? 3.8 : isDigging ? 1.8 : sol.inCover ? 2.5 : 0;
+      // Dig cycle: 0 = blade biting the ground (bent over), 0.5 = upright toss
+      const digBend = isDigging ? 0.5 + 0.5 * Math.cos(sol.workAnimPhase) : 0;
+      const crouch =
+        (isSurrendered ? 4.4 : isDragging ? 3.8 : isDigging ? 1.2 + digBend * 2.6 : sol.inCover ? 2.5 : 0);
       const stride =
         isSurrendered && sq.prisonerOwner === null
           ? 0
@@ -2029,7 +2159,7 @@ export class RTSRenderer {
       const aimX = Math.cos(sol.angle);
       const aimY = Math.sin(sol.angle);
       const facing = aimX >= -0.05 ? 1 : -1;
-      const leanX = isRunning ? 1.4 * facing : isDragging ? -1.4 * facing : 0;
+      const leanX = isRunning ? 1.4 * facing : isDragging ? -1.4 * facing : isDigging ? aimX * (0.5 + digBend * 1.7) : 0;
       const recoilShift = isFiring ? Math.min(2.2, sol.recoilTimer * 14) : 0;
 
       if (sq.garrisonTransition === 'entering' && sq.garrisonTransitionTimer < 0.28) {
@@ -2090,12 +2220,29 @@ export class RTSRenderer {
         packColor = '#4a3d2e';
       }
 
-      // Subtle painted ground bracket when squad selected (no green circles!)
+      // Selected soldier: dark under-ring + bright cream ring + corner ticks,
+      // readable over mud/grass at any zoom (no neon RTS circle)
       if (sq.selected) {
-        ctx.strokeStyle = 'rgba(232, 224, 198, 0.72)';
-        ctx.lineWidth = 1.2;
+        const pulse = 0.78 + 0.22 * Math.sin(time * 4 + sq.id * 1.7);
+        ctx.strokeStyle = 'rgba(16, 15, 10, 0.85)';
+        ctx.lineWidth = 3.4;
         ctx.beginPath();
-        ctx.ellipse(0, 1.5, 8.6, 5.2, 0, 0, Math.PI * 2);
+        ctx.ellipse(0, 1.8, 10.6, 6.4, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.strokeStyle = `rgba(240, 217, 140, ${pulse})`;
+        ctx.lineWidth = 1.9;
+        ctx.beginPath();
+        ctx.ellipse(0, 1.8, 10.6, 6.4, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        for (const sx of [-1, 1]) {
+          for (const sy of [-1, 1]) {
+            ctx.moveTo(sx * 13.5, 1.8 + sy * 5.2);
+            ctx.lineTo(sx * 13.5, 1.8 + sy * 8.6);
+            ctx.lineTo(sx * 10.1, 1.8 + sy * 8.6);
+          }
+        }
         ctx.stroke();
       }
 
@@ -2318,29 +2465,75 @@ export class RTSRenderer {
           ctx.stroke();
         }
       } else if (isDigging) {
-        // Shovel swing animation
-        const swing = Math.sin(sol.workAnimPhase) * 0.65;
+        // Full shovel cycle toward the trench (aim), dirt tossed behind:
+        // bite (bent, blade in ground) -> lift -> toss over the shoulder.
+        const cycle = ((sol.workAnimPhase % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2) / (Math.PI * 2);
         const handX = 1.6 * facing + leanX;
-        const handY = torsoTop + 2.4;
-        const tipX = handX + Math.cos(swing + (facing > 0 ? 0.5 : Math.PI - 0.5)) * 9.5;
-        const tipY = handY + Math.sin(swing + 0.7) * 8.0;
+        const handY = torsoTop + 2.6;
+        const reach = 5.2 + digBend * 5.0;
+        const tipX = handX + aimX * reach;
+        const tipY = handY + aimY * reach * 0.62 + digBend * 6.4 - (1 - digBend) * 3.4;
 
+        // Fresh spoil mound growing behind the digger
+        ctx.fillStyle = 'rgba(94, 72, 46, 0.9)';
+        ctx.beginPath();
+        ctx.ellipse(-aimX * 8.5, 2.2 - aimY * 3, 4.6 + digBend * 0.8, 2.2, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Both arms on the shaft
         ctx.strokeStyle = jacketColor;
         ctx.lineWidth = 1.7;
         ctx.beginPath();
-        ctx.moveTo(-1.0 * facing + leanX, handY);
-        ctx.lineTo(handX + 1.8 * facing, handY + 1.0);
+        ctx.moveTo(-1.2 * facing + leanX, handY - 0.6);
+        ctx.lineTo(handX + aimX * 2.6, handY + aimY * 1.6 + digBend * 1.8);
+        ctx.moveTo(1.4 * facing + leanX, handY + 0.4);
+        ctx.lineTo(handX + aimX * 4.4, handY + aimY * 2.7 + digBend * 3.2);
         ctx.stroke();
 
+        // Shaft + blade (blade flattens into the soil at the bite)
         ctx.strokeStyle = '#6b4c2d';
         ctx.lineWidth = 1.6;
         ctx.beginPath();
-        ctx.moveTo(handX - 1.5 * facing, handY - 2.0);
+        ctx.moveTo(handX - aimX * 2.2, handY - 2.4 - (1 - digBend) * 1.6);
         ctx.lineTo(tipX, tipY);
         ctx.stroke();
+        ctx.save();
+        ctx.translate(tipX, tipY);
+        ctx.rotate(Math.atan2(aimY * 0.62 + digBend * 0.9, aimX || 0.001));
+        ctx.fillStyle = '#7d8386';
+        ctx.strokeStyle = '#2c2e2c';
+        ctx.lineWidth = 0.6;
+        ctx.beginPath();
+        ctx.moveTo(0, -1.9);
+        ctx.lineTo(3.6, -0.7);
+        ctx.lineTo(3.6, 1.1);
+        ctx.lineTo(0, 1.9);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
 
-        ctx.fillStyle = '#6e7375';
-        ctx.fillRect(tipX - 1.8, tipY - 1.2, 3.6, 2.8);
+        // Dirt clods on a parabola from blade to spoil heap during the toss
+        // (pure function of phase: no particles allocated, negligible cost)
+        if (cycle > 0.08 && cycle < 0.5) {
+          ctx.fillStyle = '#6e5436';
+          for (let i = 0; i < 5; i++) {
+            const t = (cycle - 0.08) / 0.42 - i * 0.09;
+            if (t < 0 || t > 1) continue;
+            const jx = Math.sin(sol.id * 12.9 + i * 47.3) * 2.4;
+            const cx = tipX - aimX * 15 * t + jx * t;
+            const cy = tipY - 11 * t + 15 * t * t - aimY * 4 * t;
+            const r = 1.5 - t * 0.7 - i * 0.12;
+            if (r > 0.35) ctx.fillRect(cx - r * 0.5, cy - r * 0.5, r, r);
+          }
+        }
+        // Dust puff where the blade bites
+        if (digBend > 0.82) {
+          ctx.fillStyle = `rgba(140, 116, 84, ${(digBend - 0.82) * 1.6})`;
+          ctx.beginPath();
+          ctx.ellipse(tipX + aimX * 2, tipY + 1.5, 3.6, 1.7, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
       } else if (isBuilding) {
         // Hammer swing animation
         const swing = Math.sin(sol.workAnimPhase) * 0.85;
@@ -3215,6 +3408,213 @@ export class RTSRenderer {
     }
   }
 
+  // Deterministic 0..1 hash so trench irregularity is stable between frames
+  private trenchHash(n: number): number {
+    const v = Math.sin(n * 127.1 + 311.7) * 43758.5453;
+    return v - Math.floor(v);
+  }
+
+  /**
+   * One trench strip in local coords (length along +x, fire side = -y).
+   * Depth is faked for the high camera: far (fire-side) timber wall band,
+   * floor offset toward the viewer, bright near lip, spoil parapet and
+   * sandbags only on the fire side. Stages by progress: staked trace ->
+   * shallow scrape -> deep pit with revetment -> boards + sandbags + wire.
+   * Duckboards run lengthwise in broken lengths, never cross-ties.
+   */
+  private drawTrenchStrip(ctx: CanvasRenderingContext2D, length: number, pct: number, seed: number) {
+    const hl = length * 0.5;
+    const d = Math.max(0, Math.min(1, pct / 100));
+    const hash = (i: number) => this.trenchHash(seed * 91.7 + i);
+
+    // Churned-earth apron, widening as digging progresses
+    ctx.fillStyle = `rgba(62, 48, 32, ${0.34 + d * 0.42})`;
+    ctx.beginPath();
+    const apron = 11 + d * 5;
+    for (let x = -hl - 6; x <= hl + 6; x += 18) {
+      const y = -apron + (hash(x) - 0.5) * 3;
+      if (x === -hl - 6) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    for (let x = hl + 6; x >= -hl - 6; x -= 18) ctx.lineTo(x, apron + (hash(x + 500) - 0.5) * 3);
+    ctx.closePath();
+    ctx.fill();
+
+    // Spoil mounds: big parapet on the fire side, smaller heap behind
+    for (let x = -hl + 4, i = 0; x <= hl - 2; x += 12, i++) {
+      const r = (4.6 + hash(i) * 3.4) * (0.3 + d * 0.85);
+      ctx.fillStyle = i % 2 ? '#5f4b34' : '#6d573c';
+      ctx.beginPath();
+      ctx.ellipse(x, -10.5 - d * 1.5, r, r * 0.52, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(150, 122, 84, 0.35)';
+      ctx.beginPath();
+      ctx.ellipse(x - r * 0.25, -11.5 - d * 1.5, r * 0.55, r * 0.26, 0, 0, Math.PI * 2);
+      ctx.fill();
+      const rr = r * 0.62;
+      ctx.fillStyle = i % 2 ? '#665136' : '#59452e';
+      ctx.beginPath();
+      ctx.ellipse(x + 6, 10.5, rr, rr * 0.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    if (pct < 10) {
+      // Stage: staked trace only — scraped centre line, string, pegs
+      ctx.strokeStyle = 'rgba(122, 101, 71, 0.9)';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(-hl, 0);
+      ctx.lineTo(hl, 0);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(216, 200, 160, 0.8)';
+      ctx.lineWidth = 0.9;
+      ctx.setLineDash([5, 4]);
+      for (const sy of [-7.5, 7.5]) {
+        ctx.beginPath(); ctx.moveTo(-hl, sy); ctx.lineTo(hl, sy); ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#8b683e';
+      for (let x = -hl + 4; x <= hl - 2; x += 27) {
+        ctx.fillRect(x - 1, -10, 2, 6);
+        ctx.fillRect(x - 1, 4.5, 2, 6);
+      }
+      return;
+    }
+
+    // Pit: width/depth grow with progress, edges jittered (hand-dug)
+    const pitHalf = 2.4 + 4.4 * Math.min(1, (pct - 5) / 70);
+    const pitPath = (inset: number) => {
+      ctx.beginPath();
+      for (let x = -hl + inset; x <= hl - inset; x += 16) {
+        const y = -pitHalf + (hash(x + 900) - 0.5) * 1.6;
+        if (x === -hl + inset) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      for (let x = hl - inset; x >= -hl + inset; x -= 16) {
+        ctx.lineTo(x, pitHalf + (hash(x + 1400) - 0.5) * 1.6);
+      }
+      ctx.closePath();
+    };
+    ctx.fillStyle = pct < 45 ? '#332619' : pct < 75 ? '#20160e' : '#140f0a';
+    pitPath(1);
+    ctx.fill();
+    // Earth steps/traverses closing both ends
+    ctx.fillStyle = '#4a3826';
+    for (const sx of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(sx * (hl - 1), -pitHalf);
+      ctx.lineTo(sx * (hl - 11), 0);
+      ctx.lineTo(sx * (hl - 1), pitHalf);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Far wall: timber revetment band installed along a growing fraction
+    if (pct > 38) {
+      const frac = Math.min(1, (pct - 38) / 52);
+      const wallH = 1.4 + 3.1 * Math.min(1, (pct - 38) / 45);
+      const x0 = -hl + 3;
+      const x1 = x0 + (length - 6) * frac;
+      ctx.fillStyle = '#4c3621';
+      ctx.fillRect(x0, -pitHalf, x1 - x0, wallH);
+      ctx.strokeStyle = 'rgba(140, 104, 64, 0.55)';
+      ctx.lineWidth = 0.8;
+      for (let i = 1; i <= 2; i++) {
+        ctx.beginPath();
+        ctx.moveTo(x0, -pitHalf + (wallH * i) / 3);
+        ctx.lineTo(x1, -pitHalf + (wallH * i) / 3);
+        ctx.stroke();
+      }
+      ctx.fillStyle = '#2c1f12'; // revetment stakes, irregular spacing
+      for (let x = x0 + 5, i = 0; x <= x1 - 3; x += 19 + hash(i + 60) * 9, i++) {
+        ctx.fillRect(x - 1.1, -pitHalf - 0.6, 2.2, wallH + 1.4);
+      }
+    } else {
+      // Shallow scrape: shadowed far lip only
+      ctx.fillStyle = 'rgba(16, 11, 7, 0.65)';
+      ctx.fillRect(-hl + 2, -pitHalf, length - 4, 1.6);
+    }
+
+    // Floor + longitudinal duckboards in broken lengths (55%+)
+    if (pct > 55) {
+      const frac = Math.min(1, (pct - 55) / 45);
+      const laid = (length - 14) * frac;
+      ctx.fillStyle = '#5c4328';
+      for (let x = -hl + 7, i = 0; x <= -hl + 7 + laid - 16; x += 19, i++) {
+        ctx.fillRect(x, -1.6, 16, 2.4);
+        ctx.fillRect(x + 7, 2.2, 16, 2.4);
+      }
+      ctx.fillStyle = '#453218'; // sparse battens under the planks
+      for (let x = -hl + 16; x <= -hl + 7 + laid - 4; x += 41) ctx.fillRect(x, -2.4, 2.6, 7.6);
+    }
+
+    // Bright near lip + dark far edge = the drop, readable from above
+    ctx.strokeStyle = 'rgba(160, 130, 88, 0.65)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(-hl + 2, pitHalf + 0.8);
+    ctx.lineTo(hl - 2, pitHalf + 0.8);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(10, 7, 4, 0.8)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(-hl + 2, -pitHalf - 0.7);
+    ctx.lineTo(hl - 2, -pitHalf - 0.7);
+    ctx.stroke();
+
+    // Sandbags on the fire side only, laid along a growing fraction,
+    // second staggered row near completion
+    if (pct > 62) {
+      const frac = Math.min(1, (pct - 62) / 38);
+      const rows = pct > 86 ? 2 : 1;
+      for (let row = 0; row < rows; row++) {
+        const by = -pitHalf - 5.4 - row * 3.6;
+        for (let x = -hl + 1 + row * 5, i = 0; x <= -hl + 1 + (length - 10) * frac; x += 10, i++) {
+          ctx.save();
+          ctx.translate(x + 4.5, by + (hash(i + row * 40) - 0.5) * 1.2);
+          ctx.rotate((hash(i + 80 + row * 40) - 0.5) * 0.14);
+          ctx.fillStyle = (i + row) % 2 ? '#8e7d60' : '#7d6c52';
+          ctx.strokeStyle = '#463a28';
+          ctx.lineWidth = 0.8;
+          ctx.beginPath();
+          ctx.roundRect(-4.7, -2.4, 9.4, 4.8, 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    }
+
+    // Barbed wire in front of the parapet once finished
+    if (pct >= 100) {
+      ctx.strokeStyle = 'rgba(186, 194, 190, 0.34)';
+      ctx.lineWidth = 0.8;
+      for (let x = -hl + 5; x <= hl - 4; x += 9) {
+        ctx.beginPath();
+        ctx.arc(x, -17.5, 2.9, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+  }
+
+  private getTrenchSprite(seg: TrenchSegment): HTMLCanvasElement {
+    const bucket = seg.progress >= 100 ? 100 : Math.floor(seg.progress / 5) * 5;
+    const hit = this.trenchSpriteCache.get(seg.id);
+    if (hit && hit.bucket === bucket) return hit.canvas;
+    if (this.trenchSpriteCache.size > 80) this.trenchSpriteCache.clear();
+    const w = Math.ceil(seg.length + 48);
+    const h = 64;
+    const canvas = document.createElement('canvas');
+    canvas.width = w * 2; // 2x for zoom sharpness
+    canvas.height = h * 2;
+    const c = canvas.getContext('2d');
+    if (c) {
+      c.scale(2, 2);
+      c.translate(w * 0.5, h * 0.5);
+      this.drawTrenchStrip(c, seg.length, bucket === 100 ? 100 : bucket + 2.5, seg.id);
+    }
+    this.trenchSpriteCache.set(seg.id, { bucket, canvas });
+    return canvas;
+  }
+
   private drawSingleTrenchSegment(ctx: CanvasRenderingContext2D, seg: TrenchSegment, engine: RTSGameEngine) {
     // Continuous connection trenches linking to snapped posto_mg / bunker_aa
     for (const bid of seg.connectedBuildingIds) {
@@ -3233,12 +3633,18 @@ export class RTSRenderer {
       ctx.moveTo(ex, ey);
       ctx.lineTo(b.x, b.y);
       ctx.stroke();
-
       ctx.strokeStyle = seg.progress >= 100 ? '#18120c' : '#3a2d1f';
       ctx.lineWidth = 9;
       ctx.beginPath();
       ctx.moveTo(ex, ey);
       ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+      // Lit near lip so the stub reads as a dug channel, not a road
+      ctx.strokeStyle = 'rgba(160, 130, 88, 0.5)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(ex, ey + 5);
+      ctx.lineTo(b.x, b.y + 5);
       ctx.stroke();
       ctx.restore();
     }
@@ -3246,49 +3652,15 @@ export class RTSRenderer {
     const mx = (seg.x1 + seg.x2) * 0.5;
     const my = (seg.y1 + seg.y2) * 0.5;
     const angle = Math.atan2(seg.y2 - seg.y1, seg.x2 - seg.x1);
-    const hl = seg.length * 0.5;
-
+    const sprite = this.getTrenchSprite(seg);
     ctx.save();
     ctx.translate(mx, my);
     ctx.rotate(angle);
-
-    // Churned dirt berm around dug line
-    ctx.fillStyle = 'rgba(66, 50, 34, 0.72)';
-    ctx.beginPath();
-    ctx.roundRect(-hl - 6, -13, seg.length + 12, 26, 7);
-    ctx.fill();
+    ctx.drawImage(sprite, -(seg.length + 48) * 0.5, -32, seg.length + 48, 64);
+    ctx.restore();
 
     if (seg.progress < 100) {
       const pct = Math.max(0, Math.min(100, seg.progress));
-      // Staked trace & partial pit
-      ctx.strokeStyle = '#a89668';
-      ctx.lineWidth = 1.2;
-      ctx.setLineDash([5, 4]);
-      ctx.strokeRect(-hl, -8, seg.length, 16);
-      ctx.setLineDash([]);
-
-      if (pct > 5) {
-        const dugLen = (seg.length * pct) / 100;
-        ctx.fillStyle = '#211910';
-        ctx.fillRect(-hl + 2, -6.5, Math.max(4, dugLen - 4), 13);
-      }
-      if (pct >= 45) {
-        ctx.fillStyle = '#583f26';
-        for (let dx = -hl + 6; dx <= -hl + (seg.length - 12) * Math.min(1, (pct - 45) / 55); dx += 8) {
-          ctx.fillRect(dx, -5, 4, 10);
-        }
-      }
-      if (pct >= 70) {
-        ctx.fillStyle = '#8b7b5f';
-        ctx.strokeStyle = '#3f3424';
-        ctx.lineWidth = 0.8;
-        for (let sx = -hl; sx <= hl - 10; sx += 11) {
-          ctx.fillRect(sx, -11, 9, 4.5);
-          ctx.strokeRect(sx, -11, 9, 4.5);
-        }
-      }
-
-      ctx.restore();
       this.drawMiniBar(ctx, mx, my + 16, Math.min(90, seg.length * 0.65), pct / 100, seg.underFirePaused ? '#b85042' : '#c28b30');
       ctx.fillStyle = 'rgba(22, 26, 20, 0.9)';
       ctx.fillRect(mx - 52, my - 30, 104, 13);
@@ -3312,48 +3684,6 @@ export class RTSRenderer {
       }
       return;
     }
-
-    // Completed drawn trench (parapet berm + recessed dark pit + timber revetment + duckboards + sandbags + wire)
-    ctx.fillStyle = '#5f4b34';
-    ctx.beginPath();
-    ctx.roundRect(-hl - 4, -10, seg.length + 8, 20, 6);
-    ctx.fill();
-
-    // Recessed dark trench pit
-    ctx.fillStyle = '#140f0a';
-    ctx.beginPath();
-    ctx.roundRect(-hl + 2, -6.5, seg.length - 4, 13, 3);
-    ctx.fill();
-
-    // Timber revetment wall along parapet side (y < 0 is local normal direction)
-    ctx.fillStyle = '#4c3621';
-    ctx.fillRect(-hl + 3, -6.5, seg.length - 6, 3.2);
-
-    // Duckboards along trench floor
-    ctx.fillStyle = '#5c4328';
-    for (let dx = -hl + 5; dx <= hl - 8; dx += 7) {
-      ctx.fillRect(dx, -2.5, 3.8, 7.5);
-    }
-
-    // Front sandbag wall facing threat normal
-    ctx.fillStyle = '#8e7d60';
-    ctx.strokeStyle = '#463a28';
-    ctx.lineWidth = 0.8;
-    for (let sx = -hl; sx <= hl - 9; sx += 10) {
-      ctx.fillRect(sx, -11.5, 9, 4.8);
-      ctx.strokeRect(sx, -11.5, 9, 4.8);
-    }
-
-    // Barbed wire coils outside front parapet
-    ctx.strokeStyle = 'rgba(186, 194, 190, 0.36)';
-    ctx.lineWidth = 0.8;
-    for (let wx = -hl + 4; wx <= hl - 4; wx += 8) {
-      ctx.beginPath();
-      ctx.arc(wx, -14.5, 3.0, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-
-    ctx.restore();
 
     if (seg.hp < seg.maxHp) {
       this.drawMiniBar(ctx, mx, my + 16, Math.min(84, seg.length * 0.6), seg.hp / seg.maxHp, seg.team === 'player' ? '#5e88b8' : '#a84743');
