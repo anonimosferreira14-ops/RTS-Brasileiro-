@@ -1,7 +1,16 @@
 import { BUILDING_SPECS } from './buildings';
 import { FOG_CELL, FOG_COLS, FOG_ROWS, RTSGameEngine } from './engine';
 import { FACTIONS } from './factions';
-import { BRIDGES, getRiverCenterX, MAIN_ROADS, RIVER_WIDTH, WORLD_HEIGHT, WORLD_WIDTH } from './mapGen';
+import {
+  BRIDGES,
+  getRiverCenterX,
+  isOnRoad,
+  isPointInRiver,
+  MAIN_ROADS,
+  RIVER_WIDTH,
+  WORLD_HEIGHT,
+  WORLD_WIDTH,
+} from './mapGen';
 import {
   Building,
   Civilian,
@@ -44,11 +53,62 @@ export class RTSRenderer {
   // Trench strips are static between progress buckets: pre-render each segment
   // once per 5% bucket instead of re-stroking mounds/bags/boards every frame.
   private trenchSpriteCache = new Map<number, { bucket: number; canvas: HTMLCanvasElement }>();
+  // Round D: static urban-building bodies (facades/roof/wear) and crater
+  // sprites are painted once and blitted; only garrison figures, smoke and
+  // the occupation badge stay dynamic per frame.
+  private urbanSpriteCache = new Map<string, HTMLCanvasElement>();
+  private craterSpriteCache = new Map<string, HTMLCanvasElement>();
+  private houseFenceIds = new Set<number>();
+
+  /** Deterministic 0..1 hash so painted wear never flickers between frames. */
+  private hash01(seed: number): number {
+    let n = Math.imul(seed | 0, 374761393) ^ 0x5bf03635;
+    n = Math.imul(n ^ (n >>> 13), 1274126177);
+    return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+  }
+
+  /** Irregular closed blob path (mud, brush, canopy, crater rim): no circles. */
+  private blobPath(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    rx: number,
+    ry: number,
+    seed: number,
+    wobble = 0.34
+  ) {
+    const pts = 9;
+    ctx.beginPath();
+    for (let i = 0; i < pts; i++) {
+      const a = (i / pts) * Math.PI * 2;
+      const r = 1 - wobble * 0.5 + this.hash01(seed + i * 17) * wobble;
+      const x = cx + Math.cos(a) * rx * r;
+      const y = cy + Math.sin(a) * ry * r;
+      if (i === 0) ctx.moveTo(x, y);
+      else {
+        const pa = ((i - 0.5) / pts) * Math.PI * 2;
+        ctx.quadraticCurveTo(
+          cx + Math.cos(pa) * rx * (r + 0.08),
+          cy + Math.sin(pa) * ry * (r + 0.08),
+          x,
+          y
+        );
+      }
+    }
+    ctx.closePath();
+  }
 
   constructor(engine: RTSGameEngine) {
     this.terrainCanvas = document.createElement('canvas');
     this.terrainCanvas.width = Math.round(WORLD_WIDTH * TERRAIN_SCALE);
     this.terrainCanvas.height = Math.round(WORLD_HEIGHT * TERRAIN_SCALE);
+    for (const p of engine.props) {
+      if (p.kind !== 'fence') continue;
+      const nearHouse = engine.urbanBuildings.some(
+        (ub) => Math.abs(p.x - ub.x) < ub.width * 0.5 + 24 && Math.abs(p.y - ub.y) < ub.height * 0.5 + 24
+      );
+      if (nearHouse) this.houseFenceIds.add(p.id);
+    }
     this.bakeTerrain(engine);
 
     this.fogCanvas = document.createElement('canvas');
@@ -296,6 +356,203 @@ export class RTSRenderer {
       ctx.stroke();
     }
 
+
+    // --- Round D: lived-in ground, all baked once into the terrain canvas ---
+    // Quintais + muros around every urban building (drawn before the roads so
+    // asphalt cleanly cuts any yard that reaches a street edge).
+    for (const ub of engine.urbanBuildings) {
+      if (ub.kind === 'praca') continue;
+      const hw = ub.width * 0.5;
+      const hh = ub.height * 0.5;
+      const x0 = ub.x - hw - 12;
+      const x1 = ub.x + hw + 16;
+      const y0 = ub.y - hh - 9;
+      const y1 = ub.y + hh + 19;
+      const j = (n: number) => (this.hash01(ub.id * 131 + n) - 0.5) * 7;
+      // Worn dirt/grass yard with jittered (non-rectangular, non-circular) edge
+      ctx.fillStyle = this.hash01(ub.id * 7) < 0.5 ? 'rgba(96, 82, 54, 0.55)' : 'rgba(74, 84, 50, 0.55)';
+      ctx.beginPath();
+      ctx.moveTo(x0 + j(1), y0 + j(2));
+      ctx.lineTo(ub.x + j(3), y0 - 2 + j(4));
+      ctx.lineTo(x1 + j(5), y0 + j(6));
+      ctx.lineTo(x1 + 2 + j(7), ub.y + j(8));
+      ctx.lineTo(x1 + j(9), y1 + j(10));
+      ctx.lineTo(ub.x + j(11), y1 + 2 + j(12));
+      ctx.lineTo(x0 + j(13), y1 + j(14));
+      ctx.lineTo(x0 - 2 + j(15), ub.y + j(16));
+      ctx.closePath();
+      ctx.fill();
+      // Beaten path from the south door to the gate
+      ctx.fillStyle = 'rgba(140, 118, 84, 0.5)';
+      ctx.beginPath();
+      ctx.moveTo(ub.x - 6, ub.y + hh);
+      ctx.lineTo(ub.x + 6, ub.y + hh);
+      ctx.lineTo(ub.x + 9, y1);
+      ctx.lineTo(ub.x - 9, y1);
+      ctx.closePath();
+      ctx.fill();
+      // Muro (south + east, gate gap at the door) or hedge for some houses
+      const hedge = ub.kind === 'casa' && this.hash01(ub.id * 19) < 0.35;
+      ctx.lineCap = 'round';
+      if (hedge) {
+        ctx.strokeStyle = 'rgba(38, 56, 30, 0.9)';
+        ctx.lineWidth = 6;
+        ctx.setLineDash([7, 3]);
+      } else {
+        ctx.strokeStyle = 'rgba(10, 10, 8, 0.35)';
+        ctx.lineWidth = 4.5;
+        ctx.beginPath();
+        ctx.moveTo(x0 + 3, y1 + 3);
+        ctx.lineTo(ub.x - 8, y1 + 3);
+        ctx.moveTo(ub.x + 8, y1 + 3);
+        ctx.lineTo(x1 + 3, y1 + 3);
+        ctx.lineTo(x1 + 3, y0 + 6);
+        ctx.stroke();
+        ctx.strokeStyle = this.hash01(ub.id * 23) < 0.5 ? '#8a8478' : '#77685a';
+        ctx.lineWidth = 3.2;
+      }
+      ctx.beginPath();
+      ctx.moveTo(x0, y1);
+      ctx.lineTo(ub.x - 8, y1);
+      ctx.moveTo(ub.x + 8, y1);
+      ctx.lineTo(x1, y1);
+      ctx.lineTo(x1, y0 + 4);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      if (!hedge) {
+        ctx.fillStyle = '#5d574e';
+        for (const [px, py] of [[x0, y1], [ub.x - 8, y1], [ub.x + 8, y1], [x1, y1], [x1, y0 + 4]] as const) {
+          ctx.fillRect(px - 2, py - 2, 4, 4);
+        }
+      }
+      // Bushes in the yard corners + a water barrel / plant pots on the east side
+      for (let bIdx = 0; bIdx < 3; bIdx++) {
+        if (this.hash01(ub.id * 29 + bIdx) < 0.3) continue;
+        const bx = bIdx === 0 ? x0 + 8 : bIdx === 1 ? x1 - 8 : ub.x - hw + 6;
+        const by = bIdx === 2 ? y1 - 7 : y0 + 8 + this.hash01(ub.id + bIdx) * 10;
+        ctx.fillStyle = 'rgba(10, 10, 8, 0.3)';
+        this.blobPath(ctx, bx + 3, by + 4, 8, 5.5, ub.id * 37 + bIdx);
+        ctx.fill();
+        ctx.fillStyle = bIdx === 1 ? '#3d5a2e' : '#334e28';
+        this.blobPath(ctx, bx, by, 8, 5.5, ub.id * 37 + bIdx);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(140, 164, 96, 0.5)';
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.moveTo(bx - 4, by - 2);
+        ctx.lineTo(bx - 2, by - 5);
+        ctx.moveTo(bx + 2, by - 1);
+        ctx.lineTo(bx + 4, by - 4);
+        ctx.stroke();
+      }
+      if (this.hash01(ub.id * 41) < 0.55) {
+        ctx.fillStyle = 'rgba(10, 10, 8, 0.35)';
+        ctx.fillRect(ub.x + hw + 4, ub.y + 4, 7, 7);
+        ctx.fillStyle = '#2c5a78';
+        ctx.fillRect(ub.x + hw + 2, ub.y + 1, 7, 7);
+        ctx.strokeStyle = '#183647';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(ub.x + hw + 2, ub.y + 1, 7, 7);
+      }
+      // Varal (clothesline) in some house yards: two posts, sagging line, cloth
+      if (ub.kind === 'casa' && this.hash01(ub.id * 43) < 0.4) {
+        const lx = ub.x - hw - 4;
+        const ly = ub.y + hh + 12;
+        ctx.strokeStyle = 'rgba(220, 216, 200, 0.55)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(lx, ly);
+        ctx.quadraticCurveTo(lx + 13, ly + 3, lx + 26, ly);
+        ctx.stroke();
+        ctx.fillStyle = 'rgba(196, 190, 172, 0.85)';
+        ctx.fillRect(lx + 4, ly + 1, 7, 6);
+        ctx.fillStyle = 'rgba(122, 140, 158, 0.85)';
+        ctx.fillRect(lx + 15, ly + 1.5, 6, 5);
+      }
+    }
+
+    // Wet mud (lama): elongated irregular puddles hugging road shoulders and
+    // river banks, with a dull sky streak instead of a circular shine.
+    const mudPuddle = (mx: number, my: number, ang: number, len: number, seed: number) => {
+      ctx.save();
+      ctx.translate(mx, my);
+      ctx.rotate(ang);
+      ctx.fillStyle = 'rgba(52, 40, 26, 0.72)';
+      this.blobPath(ctx, 0, 0, len, len * 0.34, seed, 0.42);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(74, 60, 40, 0.65)';
+      this.blobPath(ctx, -len * 0.15, -len * 0.06, len * 0.68, len * 0.2, seed + 5, 0.42);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(168, 176, 168, 0.28)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(-len * 0.55, -len * 0.1);
+      ctx.quadraticCurveTo(0, -len * 0.22, len * 0.5, -len * 0.08);
+      ctx.stroke();
+      ctx.restore();
+    };
+    let mudSeed = 7000;
+    for (const r of MAIN_ROADS) {
+      const dx = r.x2 - r.x1;
+      const dy = r.y2 - r.y1;
+      const len = Math.max(1, Math.hypot(dx, dy));
+      const nx = -dy / len;
+      const ny = dx / len;
+      const steps = Math.floor(len / 190);
+      for (let k = 0; k < steps; k++) {
+        if (rand() < 0.35) continue;
+        const t = (k + rand()) / Math.max(1, steps);
+        const side = rand() < 0.5 ? 1 : -1;
+        const off = (r.width * 0.5 + 12 + rand() * 26) * side;
+        mudPuddle(r.x1 + dx * t + nx * off, r.y1 + dy * t + ny * off, Math.atan2(dy, dx), 22 + rand() * 30, mudSeed += 13);
+      }
+    }
+    for (let y = 120; y < WORLD_HEIGHT - 80; y += 150) {
+      if (rand() < 0.3) continue;
+      const side = rand() < 0.5 ? 1 : -1;
+      mudPuddle(
+        getRiverCenterX(y) + side * (RIVER_WIDTH * 0.5 + 24 + rand() * 30),
+        y + rand() * 60,
+        Math.PI / 2 + (rand() - 0.5) * 0.5,
+        24 + rand() * 30,
+        mudSeed += 13
+      );
+    }
+
+    // Mato: scrub clusters off-road + weeds/rubble in vacant city lots.
+    for (let i = 0; i < 300; i++) {
+      const mx = 90 + rand() * (WORLD_WIDTH - 180);
+      const my = 90 + rand() * (WORLD_HEIGHT - 180);
+      const inCity = mx > 1950 && mx < 3010 && my > 560 && my < 2160;
+      if (isPointInRiver(mx, my) || isOnRoad(mx, my, inCity ? 8 : 26)) continue;
+      if (inCity && rand() < 0.55) continue;
+      if (engine.urbanBuildings.some((ub) => Math.abs(mx - ub.x) < ub.width * 0.5 + 22 && Math.abs(my - ub.y) < ub.height * 0.5 + 22)) continue;
+      const r = (inCity ? 7 : 11) + rand() * 13;
+      ctx.fillStyle = 'rgba(10, 10, 8, 0.28)';
+      this.blobPath(ctx, mx + r * 0.35, my + r * 0.4, r, r * 0.62, 9000 + i * 7, 0.45);
+      ctx.fill();
+      ctx.fillStyle = rand() < 0.5 ? 'rgba(52, 70, 36, 0.85)' : 'rgba(66, 80, 40, 0.85)';
+      this.blobPath(ctx, mx, my, r, r * 0.62, 9000 + i * 7, 0.45);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(150, 148, 92, 0.45)';
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      for (let tIdx = 0; tIdx < 5; tIdx++) {
+        const tx = mx + (rand() - 0.5) * r * 1.4;
+        const ty = my + (rand() - 0.5) * r * 0.7;
+        ctx.moveTo(tx, ty);
+        ctx.lineTo(tx - 2.4, ty - 5);
+        ctx.moveTo(tx, ty);
+        ctx.lineTo(tx + 2.2, ty - 4.4);
+      }
+      ctx.stroke();
+      if (inCity && rand() < 0.5) {
+        ctx.fillStyle = 'rgba(112, 104, 94, 0.8)';
+        ctx.fillRect(mx + r * 0.4, my + 2, 5 + rand() * 6, 3.5);
+        ctx.fillRect(mx - r * 0.6, my + r * 0.3, 4 + rand() * 5, 3);
+      }
+    }
+
     // Roads (gravel shoulders, twin mud/tire ruts & cracked weathered asphalt)
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
@@ -435,25 +692,14 @@ export class RTSRenderer {
     // 2. River current ripples
     this.drawRiverRipples(ctx, engine.time, cam, viewHalfH);
 
-    // 3. Persistent Shell Craters
+    // 3. Persistent Shell Craters (cached irregular sprites, no circles)
     for (const cr of engine.craters) {
-      if (!inView(cr.x, cr.y, 40)) continue;
+      if (!inView(cr.x, cr.y, 60)) continue;
+      const sprite = this.getCraterSprite(cr.radius, cr.x, cr.y);
       ctx.save();
       ctx.translate(cr.x, cr.y);
       ctx.rotate(cr.rotation);
-      ctx.fillStyle = 'rgba(46, 35, 24, 0.72)';
-      ctx.beginPath();
-      ctx.ellipse(0, 0, cr.radius * 1.12, cr.radius * 0.92, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = 'rgba(20, 16, 12, 0.80)';
-      ctx.beginPath();
-      ctx.arc(1.2, 1.0, cr.radius * 0.56, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(104, 83, 58, 0.48)';
-      ctx.lineWidth = 1.8;
-      ctx.beginPath();
-      ctx.arc(0, 0, cr.radius * 0.92, 0, Math.PI * 2);
-      ctx.stroke();
+      ctx.drawImage(sprite, -sprite.width * 0.5, -sprite.height * 0.5);
       ctx.restore();
     }
 
@@ -597,7 +843,7 @@ export class RTSRenderer {
       } else if (p.kind === 'crates') {
         this.drawCrates(ctx, p.x, p.y, p.rotation);
       } else if (p.kind === 'fence') {
-        this.drawFence(ctx, p.x, p.y, p.rotation, p.scale);
+        if (!this.houseFenceIds.has(p.id)) this.drawFence(ctx, p.x, p.y, p.rotation, p.scale);
       }
     }
 
@@ -624,6 +870,9 @@ export class RTSRenderer {
     // 10. Squads & Soldiers
     for (const sq of engine.squads) {
       if (sq.embarkedVehicleId !== null) continue;
+      // Garrisoned squads are drawn by their building (figures in the
+      // openings + occupation badge), not standing on the roof.
+      if (sq.garrisonId !== null) continue;
       if (!inView(sq.x, sq.y, 150)) continue;
 
       const visible =
@@ -823,6 +1072,65 @@ export class RTSRenderer {
     }
   }
 
+  /** One crater painted per (radius bucket, variant): scorched irregular rim,
+   *  dark bowl offset toward the light, ejecta streaks thrown outward. */
+  private getCraterSprite(radius: number, x: number, y: number): HTMLCanvasElement {
+    const bucket = Math.max(8, Math.round(radius / 6) * 6);
+    const variant = Math.abs(Math.floor(x * 0.37 + y * 0.73)) % 3;
+    const key = `${bucket}:${variant}`;
+    const cached = this.craterSpriteCache.get(key);
+    if (cached) return cached;
+    const pad = bucket * 0.85;
+    const c = document.createElement('canvas');
+    c.width = Math.ceil((bucket + pad) * 2);
+    c.height = Math.ceil((bucket * 0.82 + pad) * 2);
+    const g = c.getContext('2d');
+    if (g) {
+      const cx = c.width * 0.5;
+      const cy = c.height * 0.5;
+      const seed = 4000 + variant * 101 + bucket;
+      // Ejecta streaks
+      g.strokeStyle = 'rgba(96, 76, 50, 0.5)';
+      g.lineCap = 'round';
+      for (let i = 0; i < 11; i++) {
+        const a = this.hash01(seed + i * 13) * Math.PI * 2;
+        const r0 = bucket * (0.95 + this.hash01(seed + i * 29) * 0.25);
+        const r1 = r0 + bucket * (0.35 + this.hash01(seed + i * 43) * 0.55);
+        g.lineWidth = 1.6 + this.hash01(seed + i * 7) * 2.4;
+        g.beginPath();
+        g.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0 * 0.82);
+        g.lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1 * 0.82);
+        g.stroke();
+      }
+      // Raised rim (lit NW lip, shadowed SE lip)
+      g.fillStyle = 'rgba(104, 84, 56, 0.85)';
+      this.blobPath(g, cx, cy, bucket * 1.14, bucket * 0.94, seed, 0.3);
+      g.fill();
+      g.fillStyle = 'rgba(58, 44, 28, 0.92)';
+      this.blobPath(g, cx + bucket * 0.06, cy + bucket * 0.08, bucket * 0.98, bucket * 0.8, seed + 3, 0.3);
+      g.fill();
+      // Bowl
+      g.fillStyle = 'rgba(24, 19, 13, 0.94)';
+      this.blobPath(g, cx + bucket * 0.1, cy + bucket * 0.13, bucket * 0.62, bucket * 0.5, seed + 6, 0.36);
+      g.fill();
+      g.strokeStyle = 'rgba(150, 124, 84, 0.55)';
+      g.lineWidth = 2;
+      g.beginPath();
+      g.arc(cx, cy, bucket * 0.92, Math.PI * 0.95, Math.PI * 1.55);
+      g.stroke();
+      // Scattered clods
+      g.fillStyle = 'rgba(70, 54, 34, 0.9)';
+      for (let i = 0; i < 9; i++) {
+        const a = this.hash01(seed + 200 + i * 19) * Math.PI * 2;
+        const rr = bucket * (1.05 + this.hash01(seed + 300 + i * 23) * 0.6);
+        const sz = 2 + this.hash01(seed + 400 + i) * 3.4;
+        g.fillRect(cx + Math.cos(a) * rr - sz * 0.5, cy + Math.sin(a) * rr * 0.82 - sz * 0.35, sz, sz * 0.7);
+      }
+    }
+    this.craterSpriteCache.set(key, c);
+    return c;
+  }
+
   private drawRiverRipples(ctx: CanvasRenderingContext2D, time: number, cam: CameraState, viewHalfH: number) {
     ctx.save();
     ctx.strokeStyle = 'rgba(162, 186, 188, 0.20)';
@@ -912,22 +1220,37 @@ export class RTSRenderer {
     color: string
   ) {
     ctx.save();
-    ctx.translate(x, y);
+    ctx.translate(x + 5, y + 7);
     ctx.rotate(rotation);
     ctx.fillStyle = 'rgba(10, 10, 8, 0.42)';
-    ctx.fillRect(-13, -5, 31, 18);
+    ctx.fillRect(-14, -8, 28, 16);
+    ctx.restore();
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(rotation);
 
     // Tires
     ctx.fillStyle = '#171717';
     ctx.fillRect(-11, -9, 6, 18);
     ctx.fillRect(5, -9, 6, 18);
 
-    // Body
+    // Body with shaded south flank (same NW sun as the buildings)
     ctx.fillStyle = wreck ? '#45413c' : color;
     ctx.strokeStyle = '#171815';
     ctx.lineWidth = 1.1;
     ctx.fillRect(-14, -8, 28, 16);
     ctx.strokeRect(-14, -8, 28, 16);
+    ctx.fillStyle = 'rgba(14, 13, 11, 0.34)';
+    ctx.fillRect(-14, 4.5, 28, 3.5);
+    ctx.fillStyle = 'rgba(255, 250, 235, 0.16)';
+    ctx.fillRect(-14, -8, 28, 2);
+    // Headlights / taillights
+    ctx.fillStyle = wreck ? '#3a3630' : '#e8dfae';
+    ctx.fillRect(12.6, -6.4, 1.8, 3.2);
+    ctx.fillRect(12.6, 3.2, 1.8, 3.2);
+    ctx.fillStyle = wreck ? '#33251f' : '#8c3226';
+    ctx.fillRect(-14.4, -6.4, 1.6, 3.2);
+    ctx.fillRect(-14.4, 3.2, 1.6, 3.2);
 
     // Windshield + Cabin roof
     ctx.fillStyle = wreck ? '#181818' : '#35404a';
@@ -936,10 +1259,22 @@ export class RTSRenderer {
     ctx.fillRect(-4, -5, 8, 10);
 
     if (wreck) {
-      ctx.fillStyle = 'rgba(15, 14, 12, 0.55)';
-      ctx.beginPath();
-      ctx.arc(4, 0, 7, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(15, 14, 12, 0.6)';
+      this.blobPath(ctx, 4, 0, 7.5, 6, Math.abs(Math.floor(x + y)), 0.42);
       ctx.fill();
+      ctx.fillStyle = 'rgba(122, 72, 40, 0.65)';
+      this.blobPath(ctx, -8, 3, 5, 3.4, Math.abs(Math.floor(x * 2 + y)), 0.42);
+      ctx.fill();
+      // Sprung-open door
+      ctx.strokeStyle = '#2c2926';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(-2, 8);
+      ctx.lineTo(-7, 13.5);
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = 'rgba(190, 212, 220, 0.4)';
+      ctx.fillRect(-5, -5.4, 5, 3);
     }
     ctx.restore();
   }
@@ -947,14 +1282,14 @@ export class RTSRenderer {
   private drawLampPole(ctx: CanvasRenderingContext2D, x: number, y: number, rotation: number, isNight: boolean) {
     ctx.save();
     ctx.translate(x, y);
-    ctx.rotate(rotation);
-    // Projected shadow
+    // Projected shadow falls SE in world space, whatever the arm direction
     ctx.strokeStyle = 'rgba(10, 10, 8, 0.36)';
     ctx.lineWidth = 2.6;
     ctx.beginPath();
     ctx.moveTo(0, 0);
-    ctx.lineTo(14, 16);
+    ctx.lineTo(13, 16);
     ctx.stroke();
+    ctx.rotate(rotation);
 
     // Concrete pole base + vertical post + street arm
     ctx.fillStyle = '#4f524e';
@@ -1002,7 +1337,8 @@ export class RTSRenderer {
     ctx.save();
     ctx.translate(x, y);
     ctx.rotate(rotation);
-    const len = 36 * scale;
+    // mapGen passes fence scale as an absolute length in world units.
+    const len = scale > 3 ? scale : 36 * scale;
     ctx.strokeStyle = 'rgba(10, 10, 8, 0.30)';
     ctx.lineWidth = 3;
     ctx.beginPath();
@@ -1102,313 +1438,755 @@ export class RTSRenderer {
     }
   }
 
-  private drawUrbanBuilding(ctx: CanvasRenderingContext2D, ub: UrbanBuilding, engine: RTSGameEngine) {
-    if (ub.kind === 'praca') {
-      ctx.save();
-      ctx.translate(ub.x, ub.y);
-      ctx.fillStyle = '#62635e';
-      ctx.fillRect(-ub.width * 0.5, -ub.height * 0.5, ub.width, ub.height);
-      ctx.strokeStyle = '#3a3b37';
-      ctx.lineWidth = 1.5;
-      ctx.strokeRect(-ub.width * 0.5, -ub.height * 0.5, ub.width, ub.height);
-      ctx.fillStyle = '#435135';
-      ctx.fillRect(-ub.width * 0.4, -ub.height * 0.4, ub.width * 0.8, ub.height * 0.8);
-      ctx.fillStyle = '#385866';
-      ctx.beginPath();
-      ctx.arc(0, 0, 18, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = '#535652';
-      ctx.lineWidth = 3;
-      ctx.stroke();
-      ctx.restore();
-      return;
-    }
+  // --- Round D: consistent high-camera perspective for urban buildings ---
+  // Sun from the NW: the roof sits on the NW of the footprint, the south and
+  // east facades show as shaded bands (east darker), shadow falls to the SE.
+  // Footprint and garrison rules are untouched; only the painting changed.
+  private urbanFacade(ub: UrbanBuilding): { facadeH: number; eastW: number } {
+    return {
+      facadeH: ub.kind === 'apartamento' ? 24 : ub.kind === 'casa' ? 14 : 16,
+      eastW: ub.kind === 'apartamento' ? 13 : 10,
+    };
+  }
 
-    const garrisonedByPlayer = ub.garrisonSquadIds.some((id) => {
-      const sq = engine.squads.find((s) => s.id === id);
-      return sq?.team === 'player';
-    });
-
+  /** Window/door openings in building-local coords, shared by the static
+   *  painter and the dynamic garrison figures so they always line up. */
+  private urbanOpenings(ub: UrbanBuilding): Array<{ x: number; y: number; side: 'south' | 'east' | 'door' }> {
     const hw = ub.width * 0.5;
     const hh = ub.height * 0.5;
-    const damaged = ub.damageState === 'danificado';
+    const { facadeH, eastW } = this.urbanFacade(ub);
+    const out: Array<{ x: number; y: number; side: 'south' | 'east' | 'door' }> = [];
+    const cols = Math.max(2, Math.floor((ub.width - eastW) / 20));
+    for (let i = 0; i < cols; i++) {
+      const x = -hw + ((i + 0.5) * (ub.width - eastW)) / cols;
+      if (Math.abs(x) < 9) continue; // centre bay is the door
+      out.push({ x, y: hh - facadeH * 0.42, side: 'south' });
+    }
+    const eastRows = Math.max(1, Math.floor((ub.height - facadeH) / 24));
+    for (let i = 0; i < eastRows; i++) {
+      const y = -hh + ((i + 0.5) * (ub.height - facadeH)) / eastRows;
+      out.push({ x: hw - eastW * 0.5, y, side: 'east' });
+    }
+    out.push({ x: 0, y: hh - facadeH * 0.5, side: 'door' });
+    return out;
+  }
+
+  private getUrbanSprite(ub: UrbanBuilding, roofAlpha: number): HTMLCanvasElement {
+    const key = `${ub.id}:${ub.damageState}:${roofAlpha}`;
+    const cached = this.urbanSpriteCache.get(key);
+    if (cached) return cached;
+    if (this.urbanSpriteCache.size > 320) this.urbanSpriteCache.clear();
+    const padL = 10;
+    const padT = 20;
+    const c = document.createElement('canvas');
+    c.width = Math.ceil(ub.width + padL + 28);
+    c.height = Math.ceil(ub.height + padT + 26);
+    const g = c.getContext('2d');
+    if (g) {
+      g.translate(padL + ub.width * 0.5, padT + ub.height * 0.5);
+      this.paintUrbanBody(g, ub, roofAlpha);
+    }
+    this.urbanSpriteCache.set(key, c);
+    return c;
+  }
+
+  private drawUrbanBuilding(ctx: CanvasRenderingContext2D, ub: UrbanBuilding, engine: RTSGameEngine) {
+    const hw = ub.width * 0.5;
+    const hh = ub.height * 0.5;
+    const garrisonSquads = ub.garrisonSquadIds
+      .map((id) => engine.squads.find((s) => s.id === id))
+      .filter((s): s is Squad => !!s);
+    const garrisonSquad = garrisonSquads[0];
+    const occupiedVisible =
+      !!garrisonSquad && (garrisonSquad.team === 'player' || engine.isVisibleTo('player', ub.x, ub.y));
+    const selected = garrisonSquads.some((s) => s.selected && s.team === 'player');
+    // Roof cutaway: occupied buildings show their interior, a selected
+    // garrison cuts deeper. Unseen enemy occupation stays opaque.
+    const roofAlpha = selected ? 0.22 : garrisonSquad?.team === 'player' ? 0.34 : occupiedVisible ? 0.55 : 1;
+
+    const sprite = this.getUrbanSprite(ub, roofAlpha);
+    ctx.drawImage(sprite, ub.x - hw - 10, ub.y - hh - 20);
 
     ctx.save();
     ctx.translate(ub.x, ub.y);
 
-    // Long late-afternoon cast shadow
-    ctx.fillStyle = 'rgba(10, 10, 8, 0.38)';
-    ctx.fillRect(-hw + 12, -hh + 14, ub.width, ub.height);
+    if (selected) this.drawSelectionBrackets(ctx, ub.width + 10, ub.height + 10);
 
-    // Ruina state (same exact footprint)
-    if (ub.damageState === 'ruina') {
-      ctx.fillStyle = '#494742';
+    // Door stands open while a squad files in or out through it.
+    const transitioning = engine.squads.some(
+      (s) =>
+        (s.targetBuildingId === ub.id && s.garrisonTransition === 'entering') ||
+        (s.garrisonId === ub.id && s.garrisonTransition === 'exiting')
+    );
+    if (transitioning && ub.kind !== 'praca' && ub.damageState !== 'ruina') {
+      const { facadeH } = this.urbanFacade(ub);
+      ctx.fillStyle = '#140f0a';
+      ctx.fillRect(-4.5, hh - facadeH + 2, 9, facadeH - 2);
+    }
+
+    // Garrison figures in the openings, rifles following each soldier's aim,
+    // muzzle flash on the recoil peak. Extra soldiers show as silhouettes
+    // inside the cutaway roof.
+    if (occupiedVisible && garrisonSquad && ub.damageState !== 'ruina') {
+      const alive = garrisonSquad.soldiers.filter((s) => s.state === 'alive');
+      const openings = this.urbanOpenings(ub);
+      const uniform =
+        garrisonSquad.faction === 'rebel' ? '#5e503d' : FACTIONS[garrisonSquad.faction].uniformColor;
+      alive.forEach((sol, i) => {
+        const helmet =
+          sol.role === 'medico'
+            ? '#dce0e2'
+            : sol.role === 'engenheiro'
+            ? '#cf9728'
+            : garrisonSquad.faction === 'rebel'
+            ? '#493c2c'
+            : FACTIONS[garrisonSquad.faction].helmetColor;
+        const op = openings[i];
+        if (!op) {
+          if (roofAlpha < 1) {
+            ctx.fillStyle = 'rgba(20, 20, 16, 0.75)';
+            ctx.beginPath();
+            ctx.arc(sol.x - ub.x, sol.y - ub.y, 3.4, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = helmet;
+            ctx.beginPath();
+            ctx.arc(sol.x - ub.x, sol.y - ub.y - 0.6, 2.5, Math.PI, Math.PI * 2);
+            ctx.fill();
+          }
+          return;
+        }
+        // Torso + helmet filling the opening
+        ctx.fillStyle = uniform;
+        ctx.fillRect(op.x - 3, op.y - 0.5, 6, 5.5);
+        ctx.fillStyle = sol.skinTone || '#8b6a4e';
+        ctx.beginPath();
+        ctx.arc(op.x, op.y - 2.2, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = helmet;
+        ctx.beginPath();
+        ctx.arc(op.x, op.y - 2.9, 2.9, Math.PI * 0.95, Math.PI * 2.05);
+        ctx.lineTo(op.x + 2.8, op.y - 2.4);
+        ctx.lineTo(op.x - 2.8, op.y - 2.4);
+        ctx.closePath();
+        ctx.fill();
+        if (sol.role === 'medico') {
+          ctx.fillStyle = '#991b1b';
+          ctx.fillRect(op.x - 0.5, op.y - 5.4, 1, 2);
+          ctx.fillRect(op.x - 1, op.y - 4.9, 2, 1);
+        }
+        // Rifle along the soldier's real aim (y squashed by the high camera)
+        const aimX = Math.cos(sol.angle);
+        const aimY = Math.sin(sol.angle) * 0.62;
+        const gunLen = sol.role === 'rocket' || sol.role === 'rebelde_rpg' ? 11 : 9;
+        const tipX = op.x + aimX * gunLen;
+        const tipY = op.y + aimY * gunLen;
+        ctx.strokeStyle = '#14150f';
+        ctx.lineWidth = sol.role === 'rocket' || sol.role === 'rebelde_rpg' ? 3.4 : 2;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(op.x - aimX * 2, op.y - aimY * 2);
+        ctx.lineTo(tipX, tipY);
+        ctx.stroke();
+        if (sol.recoilTimer > 0.08) {
+          ctx.fillStyle = '#f59e0b';
+          ctx.beginPath();
+          ctx.arc(tipX, tipY, 2.4, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#fef3c7';
+          ctx.beginPath();
+          ctx.arc(tipX, tipY, 1.1, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      });
+    }
+
+    // Damaged: lightweight rising smoke (no shadowBlur, no allocation)
+    if (ub.damageState === 'danificado') {
+      for (let i = 0; i < 3; i++) {
+        const phase = (engine.time * 0.45 + ub.id * 0.31 + i * 0.33) % 1;
+        const sx = -6 + Math.sin(engine.time * 1.4 + i * 2) * 5 + phase * 12;
+        const sy = -8 - phase * 28;
+        ctx.fillStyle = `rgba(54, 52, 48, ${(1 - phase) * 0.42})`;
+        ctx.beginPath();
+        ctx.arc(sx, sy, 5 + phase * 10, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Occupation badge at the NW corner: house glyph + alive count, team
+    // colour, cream edge when the garrison is selected. Never covers the roof.
+    if (occupiedVisible && garrisonSquad) {
+      const aliveCount = garrisonSquads.reduce(
+        (acc, s) => acc + s.soldiers.filter((sol) => sol.state === 'alive').length,
+        0
+      );
+      const bx = -hw - 2;
+      const by = -hh - 19;
+      ctx.fillStyle =
+        garrisonSquad.team === 'player' ? '#365e8c' : garrisonSquad.team === 'enemy' ? '#8f2d2d' : '#9c6e26';
+      ctx.fillRect(bx, by, 32, 16);
+      ctx.strokeStyle = selected ? '#f0d98c' : '#e5e0d0';
+      ctx.lineWidth = selected ? 1.8 : 1.1;
+      ctx.strokeRect(bx, by, 32, 16);
+      ctx.strokeStyle = '#f5f2e8';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(bx + 4, by + 8);
+      ctx.lineTo(bx + 9, by + 3.5);
+      ctx.lineTo(bx + 14, by + 8);
+      ctx.moveTo(bx + 6, by + 7);
+      ctx.lineTo(bx + 6, by + 12.5);
+      ctx.lineTo(bx + 12, by + 12.5);
+      ctx.lineTo(bx + 12, by + 7);
+      ctx.stroke();
+      ctx.fillStyle = '#f5f2e8';
+      ctx.font = 'bold 11px "Barlow Condensed", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`${aliveCount}`, bx + 23, by + 8.5);
+    }
+
+    ctx.restore();
+  }
+
+  /** Static building body in local coords (origin = footprint centre). */
+  private paintUrbanBody(ctx: CanvasRenderingContext2D, ub: UrbanBuilding, roofAlpha: number) {
+    const hw = ub.width * 0.5;
+    const hh = ub.height * 0.5;
+    const damaged = ub.damageState === 'danificado';
+    const h01 = (n: number) => this.hash01(ub.id * 101 + n);
+
+    if (ub.kind === 'praca') {
+      ctx.fillStyle = 'rgba(10, 10, 8, 0.3)';
+      ctx.fillRect(-hw + 9, -hh + 11, ub.width, ub.height);
+      ctx.fillStyle = '#62635e';
       ctx.fillRect(-hw, -hh, ub.width, ub.height);
-      ctx.fillStyle = '#252320';
-      ctx.fillRect(-hw + 5, -hh + 5, ub.width - 10, ub.height - 10);
-
-      // Broken perimeter wall stubs
-      ctx.fillStyle = '#6e6a62';
-      ctx.strokeStyle = '#181714';
-      ctx.lineWidth = 1.1;
-      ctx.fillRect(-hw, -hh, ub.width * 0.48, 5);
-      ctx.strokeRect(-hw, -hh, ub.width * 0.48, 5);
-      ctx.fillRect(4, hh - 5, ub.width * 0.4, 5);
-      ctx.strokeRect(4, hh - 5, ub.width * 0.4, 5);
-      ctx.fillRect(-hw, -hh + 8, 5, ub.height * 0.45);
-
-      // Rubble chunks & charred beams
-      ctx.fillStyle = '#736d65';
-      ctx.fillRect(-16, -9, 12, 9);
-      ctx.fillRect(6, 2, 14, 10);
-      ctx.fillRect(-6, 8, 10, 8);
-      ctx.fillStyle = '#5c3c28';
-      ctx.fillRect(-10, -2, 20, 3);
-      ctx.fillStyle = '#1a1816';
-      ctx.fillRect(-2, -12, 8, 6);
-      ctx.restore();
+      ctx.strokeStyle = 'rgba(34, 35, 32, 0.5)';
+      ctx.lineWidth = 1;
+      for (let gx = -hw + 16; gx < hw; gx += 16) {
+        ctx.beginPath();
+        ctx.moveTo(gx, -hh);
+        ctx.lineTo(gx, hh);
+        ctx.stroke();
+      }
+      for (let gy = -hh + 16; gy < hh; gy += 16) {
+        ctx.beginPath();
+        ctx.moveTo(-hw, gy);
+        ctx.lineTo(hw, gy);
+        ctx.stroke();
+      }
+      // Grass quadrants with worn irregular edges, cross paths, fountain
+      for (const [qx, qy] of [[-hw * 0.52, -hh * 0.52], [hw * 0.52, -hh * 0.52], [-hw * 0.52, hh * 0.52], [hw * 0.52, hh * 0.52]] as const) {
+        ctx.fillStyle = '#435135';
+        this.blobPath(ctx, qx, qy, hw * 0.36, hh * 0.36, ub.id * 7 + qx, 0.22);
+        ctx.fill();
+      }
+      ctx.fillStyle = '#385866';
+      ctx.beginPath();
+      ctx.arc(0, 0, 17, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#535652';
+      ctx.lineWidth = 3.5;
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(190, 210, 210, 0.5)';
+      ctx.beginPath();
+      ctx.arc(-4, -4, 6, 0, Math.PI * 2);
+      ctx.fill();
+      // Benches + lamp posts with SE shadows
+      ctx.fillStyle = '#5c4630';
+      for (const [bx, by] of [[-26, 0], [26, 0], [0, -26], [0, 26]] as const) {
+        ctx.fillRect(bx - 7, by - 2, 14, 4);
+      }
+      for (const [lx, ly] of [[-hw + 10, -hh + 10], [hw - 10, -hh + 10], [-hw + 10, hh - 10], [hw - 10, hh - 10]] as const) {
+        ctx.strokeStyle = 'rgba(10, 10, 8, 0.4)';
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.moveTo(lx, ly);
+        ctx.lineTo(lx + 11, ly + 13);
+        ctx.stroke();
+        ctx.fillStyle = '#4f524e';
+        ctx.beginPath();
+        ctx.arc(lx, ly, 2.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.strokeStyle = '#2c2d2a';
+      ctx.lineWidth = 1.4;
+      ctx.strokeRect(-hw, -hh, ub.width, ub.height);
       return;
     }
 
-    // Weathered concrete sidewalk / yard apron
+    // Projected shadow to the SE (two soft steps, no blur)
+    ctx.fillStyle = 'rgba(10, 10, 8, 0.22)';
+    ctx.fillRect(-hw + 8, -hh + 10, ub.width, ub.height);
+    ctx.fillStyle = 'rgba(10, 10, 8, 0.3)';
+    ctx.fillRect(-hw + 14, -hh + 16, ub.width, ub.height);
+
+    if (ub.damageState === 'ruina') {
+      // Same footprint: slab, dark interior, S/E wall stubs with lit top edge
+      ctx.fillStyle = '#55524c';
+      ctx.fillRect(-hw, -hh, ub.width, ub.height);
+      ctx.fillStyle = '#292622';
+      ctx.fillRect(-hw + 5, -hh + 5, ub.width - 10, ub.height - 10);
+      ctx.fillStyle = 'rgba(18, 16, 13, 0.65)';
+      this.blobPath(ctx, -4, 2, hw * 0.55, hh * 0.5, ub.id * 13, 0.4);
+      ctx.fill();
+      const stub = (x: number, y: number, w: number, h: number) => {
+        ctx.fillStyle = ub.wallColor;
+        ctx.fillRect(x, y, w, h);
+        ctx.fillStyle = 'rgba(30, 26, 20, 0.45)';
+        ctx.fillRect(x, y, w, h);
+        ctx.fillStyle = '#9a948a';
+        ctx.fillRect(x, y, w, 2);
+        ctx.strokeStyle = '#181714';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(x, y, w, h);
+      };
+      stub(-hw, hh - 6, ub.width * 0.42, 6);
+      stub(6, hh - 6, ub.width * 0.36, 6);
+      stub(hw - 6, -hh + 8, 6, ub.height * 0.4);
+      stub(hw - 6, 8, 6, ub.height * 0.3);
+      stub(-hw, -hh, ub.width * 0.5, 5);
+      stub(-hw, -hh + 5, 5, ub.height * 0.42);
+      // Rubble, charred beams, rebar, weeds reclaiming the slab
+      for (let i = 0; i < 12; i++) {
+        const rx = -hw + 8 + h01(i * 3) * (ub.width - 18);
+        const ry = -hh + 8 + h01(i * 3 + 1) * (ub.height - 18);
+        ctx.fillStyle = i % 3 === 0 ? '#7a746a' : i % 3 === 1 ? '#655f56' : '#4c463e';
+        ctx.fillRect(rx, ry, 5 + h01(i * 3 + 2) * 9, 4 + h01(i + 40) * 6);
+      }
+      ctx.strokeStyle = '#3a2a1c';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(-hw * 0.6, hh * 0.3);
+      ctx.lineTo(hw * 0.25, -hh * 0.35);
+      ctx.moveTo(-hw * 0.2, hh * 0.55);
+      ctx.lineTo(hw * 0.55, -hh * 0.1);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(150, 90, 60, 0.8)';
+      ctx.lineWidth = 1.1;
+      for (let i = 0; i < 5; i++) {
+        const rx = -hw + 10 + h01(80 + i) * (ub.width - 20);
+        ctx.beginPath();
+        ctx.moveTo(rx, hh - 6);
+        ctx.lineTo(rx + (h01(90 + i) - 0.5) * 8, hh - 15 - h01(95 + i) * 7);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = 'rgba(110, 130, 70, 0.75)';
+      for (let i = 0; i < 6; i++) {
+        const wx = -hw + 8 + h01(120 + i) * (ub.width - 16);
+        const wy = -hh + 8 + h01(130 + i) * (ub.height - 16);
+        ctx.beginPath();
+        ctx.moveTo(wx, wy);
+        ctx.lineTo(wx - 2.4, wy - 5);
+        ctx.moveTo(wx, wy);
+        ctx.lineTo(wx + 2.2, wy - 4.4);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = '#181815';
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(-hw, -hh, ub.width, ub.height);
+      return;
+    }
+
+    const { facadeH, eastW } = this.urbanFacade(ub);
+    const roofW = ub.width - eastW;
+    const roofH = ub.height - facadeH;
+    const southY = hh - facadeH;
+    const eastX = hw - eastW;
+
+    // Sidewalk apron
     ctx.fillStyle = '#5e5f5a';
     ctx.fillRect(-hw - 4, -hh - 4, ub.width + 8, ub.height + 8);
     ctx.strokeStyle = 'rgba(22, 22, 20, 0.45)';
     ctx.lineWidth = 1;
     ctx.strokeRect(-hw - 4, -hh - 4, ub.width + 8, ub.height + 8);
 
-    // 3/4 Front Wall Band + Desaturated Brazilian Wall Color
+    // Walls: base colour everywhere, south in light shade, east darker
     ctx.fillStyle = ub.wallColor;
     ctx.fillRect(-hw, -hh, ub.width, ub.height);
-    // Desaturating & grime wash over wall
-    ctx.fillStyle = 'rgba(54, 48, 40, 0.24)';
+    ctx.fillStyle = 'rgba(54, 48, 40, 0.2)';
     ctx.fillRect(-hw, -hh, ub.width, ub.height);
-    // Bottom damp dirt/grime band along front facade
-    ctx.fillStyle = 'rgba(32, 27, 22, 0.35)';
-    ctx.fillRect(-hw, hh - 8, ub.width, 8);
-
-    // Windows & Door on lower front wall strip (always legible from 3/4 RTS angle)
-    const winCount = Math.max(2, Math.floor(ub.width / 22));
-    const winStart = -hw + 8;
-    const winStep = (ub.width - 16) / winCount;
-    const garrisonSquad = ub.garrisonSquadIds.length > 0 ? engine.squads.find((s) => s.id === ub.garrisonSquadIds[0]) : undefined;
-    const showGarrisonAtWindows =
-      !!garrisonSquad &&
-      (garrisonSquad.team === 'player' || engine.isVisibleTo('player', ub.x, ub.y));
-
-    for (let i = 0; i < winCount; i++) {
-      const wx = winStart + i * winStep;
-      if (i === Math.floor(winCount / 2)) {
-        // Front door
-        ctx.fillStyle = garrisonSquad?.garrisonTransition === 'entering' || garrisonSquad?.garrisonTransition === 'exiting'
-          ? '#1e1610'
-          : '#3d281c';
-        ctx.fillRect(wx, hh - 10, 7, 10);
-        ctx.strokeStyle = '#1a1410';
-        ctx.lineWidth = 0.8;
-        ctx.strokeRect(wx, hh - 10, 7, 10);
-      } else {
-        // Recessed window (dark broken glass if damaged)
-        ctx.fillStyle = damaged ? '#111110' : '#2a3742';
-        ctx.fillRect(wx, hh - 9, 6.5, 5.5);
-        ctx.strokeStyle = '#cdc7b8';
-        ctx.lineWidth = 0.7;
-        ctx.strokeRect(wx, hh - 9, 6.5, 5.5);
-        if (damaged) {
-          ctx.strokeStyle = '#52524c';
-          ctx.beginPath();
-          ctx.moveTo(wx, hh - 9);
-          ctx.lineTo(wx + 6, hh - 4);
-          ctx.stroke();
-        }
-        // Garrisoning soldier peeking out of window with helmet & rifle barrel
-        if (showGarrisonAtWindows && garrisonSquad) {
-          const helmetCol =
-            garrisonSquad.faction === 'rebel' ? '#493c2c' : FACTIONS[garrisonSquad.faction].helmetColor;
-          ctx.fillStyle = helmetCol;
-          ctx.beginPath();
-          ctx.arc(wx + 3.2, hh - 6.6, 2.3, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.fillStyle = '#1a1b18';
-          ctx.fillRect(wx + 3.0, hh - 5.2, 1.4, 5.6);
-        }
+    ctx.fillStyle = 'rgba(24, 20, 16, 0.16)';
+    ctx.fillRect(-hw, southY, ub.width, facadeH);
+    ctx.fillStyle = 'rgba(18, 16, 13, 0.38)';
+    ctx.fillRect(eastX, -hh, eastW, ub.height);
+    // Damp grime at the foot of both facades + rain streaks + plaster patches
+    ctx.fillStyle = 'rgba(32, 27, 22, 0.38)';
+    ctx.fillRect(-hw, hh - 4, ub.width, 4);
+    ctx.fillRect(hw - 3, -hh, 3, ub.height);
+    ctx.fillStyle = 'rgba(40, 36, 30, 0.3)';
+    for (let i = 0; i < 4; i++) {
+      const sx = -hw + 6 + h01(10 + i) * (roofW - 14);
+      ctx.fillRect(sx, southY + 1, 2.2, facadeH - 3);
+    }
+    if (h01(20) < 0.6) {
+      ctx.fillStyle = 'rgba(150, 142, 128, 0.55)';
+      ctx.fillRect(-hw + 5 + h01(21) * (roofW * 0.5), southY + 3, 9, facadeH - 7);
+    }
+    if (ub.kind === 'casa' && h01(22) < 0.45) {
+      // Exposed brick where the render fell off
+      const bx = hw - eastW - 16 - h01(23) * 14;
+      ctx.fillStyle = '#7c4634';
+      ctx.fillRect(bx, southY + 3, 11, facadeH - 6);
+      ctx.strokeStyle = 'rgba(40, 24, 16, 0.6)';
+      ctx.lineWidth = 0.7;
+      for (let ly = southY + 6; ly < hh - 3; ly += 3) {
+        ctx.beginPath();
+        ctx.moveTo(bx, ly);
+        ctx.lineTo(bx + 11, ly);
+        ctx.stroke();
       }
     }
 
-    // Roof (semi-transparent when player garrisons)
-    ctx.globalAlpha = garrisonedByPlayer ? 0.36 : 1.0;
+    // Interior floor + partitions, revealed by the cutaway roof
+    if (roofAlpha < 1) {
+      ctx.fillStyle = ub.kind === 'casa' ? '#6e5a42' : '#5d5a52';
+      ctx.fillRect(-hw + 3, -hh + 3, roofW - 6, roofH - 6);
+      ctx.strokeStyle = 'rgba(30, 26, 20, 0.55)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(-hw + roofW * 0.45, -hh + 3);
+      ctx.lineTo(-hw + roofW * 0.45, -hh + roofH * 0.62);
+      ctx.lineTo(-hw + 3, -hh + roofH * 0.62);
+      ctx.moveTo(-hw + roofW * 0.45, -hh + roofH * 0.4);
+      ctx.lineTo(eastX - 3, -hh + roofH * 0.4);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(44, 40, 34, 0.8)';
+      ctx.fillRect(-hw + 7, -hh + 7, 15, 8); // bed / counter
+      ctx.fillRect(eastX - 17, southY - 13, 11, 8); // table
+      ctx.fillStyle = 'rgba(96, 84, 62, 0.9)';
+      ctx.fillRect(-hw + roofW * 0.55, -hh + 8, 9, 6);
+    }
 
-    if (ub.kind === 'casa') {
-      const roofH = ub.height - 9;
-      const roofTop = -hh;
-      // 2-slope weathered clay tile roof
-      ctx.fillStyle = '#8b4330';
-      ctx.fillRect(-hw + 1, roofTop, ub.width - 2, roofH * 0.52);
-      ctx.fillStyle = '#6f3323';
-      ctx.fillRect(-hw + 1, roofTop + roofH * 0.52, ub.width - 2, roofH * 0.48);
-
-      // Clay tile ribs
-      ctx.strokeStyle = 'rgba(32, 14, 10, 0.34)';
-      ctx.lineWidth = 1;
-      for (let tx = -hw + 6; tx <= hw - 6; tx += 7) {
+    // --- South facade: door, windows, shutters/AC/balconies, signs ---
+    const openings = this.urbanOpenings(ub);
+    const winW = ub.kind === 'apartamento' ? 8 : 7;
+    const winH = ub.kind === 'apartamento' ? 7 : 6;
+    const paintWindow = (x: number, y: number, w: number, h: number, broken: boolean) => {
+      ctx.fillStyle = '#cdc7b8';
+      ctx.fillRect(x - w * 0.5 - 1, y - h * 0.5 - 1, w + 2, h + 2);
+      ctx.fillStyle = broken ? '#100f0e' : '#2a3742';
+      ctx.fillRect(x - w * 0.5, y - h * 0.5, w, h);
+      if (!broken) {
+        ctx.fillStyle = 'rgba(170, 196, 205, 0.35)';
+        ctx.fillRect(x - w * 0.5 + 1, y - h * 0.5 + 1, w * 0.42, h * 0.4);
+        ctx.strokeStyle = 'rgba(20, 22, 24, 0.7)';
+        ctx.lineWidth = 0.8;
         ctx.beginPath();
-        ctx.moveTo(tx, roofTop);
-        ctx.lineTo(tx, roofTop + roofH);
+        ctx.moveTo(x, y - h * 0.5);
+        ctx.lineTo(x, y + h * 0.5);
+        ctx.stroke();
+      } else {
+        ctx.strokeStyle = '#6a6a62';
+        ctx.lineWidth = 0.8;
+        ctx.beginPath();
+        ctx.moveTo(x - w * 0.5, y - h * 0.5);
+        ctx.lineTo(x + w * 0.3, y + h * 0.2);
+        ctx.lineTo(x + w * 0.5, y - h * 0.1);
         ctx.stroke();
       }
-      // Ridge cap
-      ctx.strokeStyle = '#a3543d';
-      ctx.lineWidth = 2.4;
-      ctx.beginPath();
-      ctx.moveTo(-hw + 1, roofTop + roofH * 0.52);
-      ctx.lineTo(hw - 1, roofTop + roofH * 0.52);
-      ctx.stroke();
+      ctx.fillStyle = 'rgba(10, 10, 8, 0.35)';
+      ctx.fillRect(x - w * 0.5 - 1, y + h * 0.5 + 1, w + 2, 1.6); // sill shadow
+    };
 
-      // Desaturated blue water tank (caixa d'agua)
+    if (ub.kind === 'apartamento') {
+      // Upper floor row (balconies on two bays) above the ground-floor row
+      const cols = Math.max(2, Math.floor(roofW / 20));
+      for (let i = 0; i < cols; i++) {
+        const x = -hw + ((i + 0.5) * roofW) / cols;
+        paintWindow(x, southY + 6, winW, winH, damaged && h01(30 + i) < 0.5);
+        if (i % 2 === 0) {
+          ctx.fillStyle = '#6c6e69';
+          ctx.fillRect(x - 9, southY + 10, 18, 4);
+          ctx.strokeStyle = '#252624';
+          ctx.lineWidth = 1;
+          ctx.strokeRect(x - 9, southY + 10, 18, 4);
+          ctx.fillStyle = '#1f201d';
+          for (let bx = x - 8; bx <= x + 8; bx += 3.2) ctx.fillRect(bx, southY + 7.5, 1.1, 3);
+        } else if (h01(40 + i) < 0.7) {
+          // Split AC unit under the window
+          ctx.fillStyle = '#b9bcb6';
+          ctx.fillRect(x - 4, southY + 10.5, 8, 4.5);
+          ctx.strokeStyle = '#55584f';
+          ctx.lineWidth = 0.8;
+          ctx.strokeRect(x - 4, southY + 10.5, 8, 4.5);
+        }
+      }
+    }
+    for (const op of openings) {
+      if (op.side === 'south') {
+        paintWindow(op.x, op.y, winW, winH, damaged && h01(50 + op.x) < 0.55);
+        if (ub.kind === 'casa' && h01(60 + op.x) < 0.5) {
+          ctx.fillStyle = 'rgba(70, 84, 66, 0.9)'; // wooden shutters
+          ctx.fillRect(op.x - winW * 0.5 - 4, op.y - winH * 0.5 - 1, 3, winH + 2);
+          ctx.fillRect(op.x + winW * 0.5 + 1, op.y - winH * 0.5 - 1, 3, winH + 2);
+        }
+      } else if (op.side === 'east') {
+        paintWindow(op.x, op.y, 5, 7.5, damaged && h01(70 + op.y) < 0.55);
+      }
+    }
+    // Sign bands / awnings for services
+    if (ub.kind === 'mercado' || ub.kind === 'escola' || ub.kind === 'posto_saude') {
+      ctx.fillStyle = ub.kind === 'mercado' ? '#7c2d2a' : ub.kind === 'escola' ? '#33526e' : '#d8d8d2';
+      ctx.fillRect(-hw + 3, southY + 1, roofW - 6, 4.5);
+      if (ub.kind === 'mercado') {
+        ctx.fillStyle = 'rgba(232, 224, 200, 0.75)';
+        for (let sx = -hw + 6; sx < eastX - 8; sx += 9) ctx.fillRect(sx, southY + 1, 4, 4.5);
+      }
+      if (ub.kind === 'posto_saude') {
+        ctx.fillStyle = '#992222';
+        ctx.fillRect(-1.6, southY + 1.4, 3.2, 3.8);
+        ctx.fillRect(-2.8, southY + 2.6, 5.6, 1.4);
+      }
+    }
+    if (ub.kind === 'igreja') {
+      // Arched stained window over the door
+      ctx.fillStyle = '#3d4a63';
+      ctx.beginPath();
+      ctx.arc(0, southY + 4.5, 4, Math.PI, 0);
+      ctx.lineTo(4, southY + 10);
+      ctx.lineTo(-4, southY + 10);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#cdc7b8';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+
+    // Front door (centre bay, where the engine sends garrisons) + step
+    const doorH = facadeH - 2;
+    ctx.fillStyle = '#8a8478';
+    ctx.fillRect(-6.5, hh - 2.5, 13, 2.5);
+    ctx.fillStyle = '#3d281c';
+    ctx.fillRect(-4.5, hh - doorH, 9, doorH);
+    ctx.strokeStyle = '#1a1410';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(-4.5, hh - doorH, 9, doorH);
+    ctx.strokeStyle = 'rgba(20, 14, 10, 0.6)';
+    ctx.beginPath();
+    ctx.moveTo(0, hh - doorH);
+    ctx.lineTo(0, hh);
+    ctx.stroke();
+    ctx.fillStyle = '#c9a84c';
+    ctx.fillRect(2.4, hh - doorH * 0.52, 1.6, 1.6);
+    if (ub.kind === 'casa' && h01(24) < 0.5) {
+      // Varanda: porch slab over the door on two posts
+      ctx.fillStyle = '#7e3b2b';
+      ctx.fillRect(-12, southY + 1, 24, 5);
+      ctx.fillStyle = 'rgba(20, 12, 8, 0.4)';
+      ctx.fillRect(-12, southY + 5, 24, 1.6);
+      ctx.fillStyle = '#4a3826';
+      ctx.fillRect(-11, southY + 6, 2, facadeH - 6);
+      ctx.fillRect(9, southY + 6, 2, facadeH - 6);
+    }
+
+    // --- Roof (NW of the footprint), semi-transparent in cutaway ---
+    ctx.save();
+    ctx.globalAlpha = roofAlpha;
+    const rx = -hw;
+    const ry = -hh;
+    const eaveShadow = () => {
+      ctx.fillStyle = 'rgba(12, 10, 8, 0.45)';
+      ctx.fillRect(rx, southY - 2.5, roofW, 2.5);
+      ctx.fillRect(eastX - 2.5, ry, 2.5, roofH);
+    };
+    const waterTankRound = (tx: number, ty: number, r: number) => {
       ctx.fillStyle = 'rgba(10, 10, 8, 0.35)';
       ctx.beginPath();
-      ctx.arc(hw * 0.45 + 2, -hh * 0.25 + 2, 5.8, 0, Math.PI * 2);
+      ctx.ellipse(tx + 3, ty + 5, r, r * 0.72, 0, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = '#295b78';
+      ctx.fillStyle = '#1f4a63';
+      ctx.fillRect(tx - r, ty, r * 2, r * 0.85);
+      ctx.fillStyle = '#2c6284';
       ctx.beginPath();
-      ctx.arc(hw * 0.45, -hh * 0.25, 5.5, 0, Math.PI * 2);
+      ctx.ellipse(tx, ty, r, r * 0.72, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.strokeStyle = '#183647';
       ctx.lineWidth = 1;
       ctx.stroke();
-
-      // Thin rooftop TV antenna
-      ctx.strokeStyle = '#9ca3af';
-      ctx.lineWidth = 1.0;
+      ctx.fillStyle = 'rgba(190, 215, 225, 0.35)';
       ctx.beginPath();
-      ctx.moveTo(-hw * 0.45, -hh * 0.3);
-      ctx.lineTo(-hw * 0.45, -hh * 0.3 - 10);
-      ctx.moveTo(-hw * 0.45 - 4, -hh * 0.3 - 8);
-      ctx.lineTo(-hw * 0.45 + 4, -hh * 0.3 - 8);
-      ctx.stroke();
-    } else if (ub.kind === 'apartamento') {
-      const roofH = ub.height - 11;
-      // Concrete slab (laje) + raised parapet
-      ctx.fillStyle = '#5c5e5a';
-      ctx.fillRect(-hw + 1, -hh, ub.width - 2, roofH);
-      ctx.strokeStyle = '#3d3f3c';
-      ctx.lineWidth = 2.2;
-      ctx.strokeRect(-hw + 3, -hh + 2, ub.width - 6, roofH - 4);
-
-      // Vertical grime streaks on concrete walls & upper facade windows
-      ctx.fillStyle = 'rgba(28, 26, 23, 0.32)';
-      ctx.fillRect(-hw + 6, -hh + 4, 4, ub.height - 8);
-      ctx.fillRect(hw - 14, -hh + 5, 5, ub.height - 10);
-
-      // Protruding balconies (sacadas) on front facade
-      ctx.fillStyle = '#6c6e69';
-      ctx.strokeStyle = '#252624';
-      ctx.lineWidth = 1;
-      for (const bx of [-hw * 0.55, hw * 0.2]) {
-        ctx.fillRect(bx, hh - 13, 18, 6);
-        ctx.strokeRect(bx, hh - 13, 18, 6);
-        // Balcony railing bars
-        ctx.fillStyle = '#1f201d';
-        ctx.fillRect(bx, hh - 8, 18, 1.5);
-        ctx.fillStyle = '#6c6e69';
-      }
-
-      // Faded red awning
-      ctx.fillStyle = '#7c2d2a';
-      ctx.fillRect(-hw * 0.35, hh - 5, ub.width * 0.7, 5);
-
-      // Rooftop water tank + stair bulkhead + antenna
-      ctx.fillStyle = '#295b78';
-      ctx.fillRect(-13, -10, 14, 13);
-      ctx.strokeStyle = '#18374a';
-      ctx.lineWidth = 1;
-      ctx.strokeRect(-13, -10, 14, 13);
-
-      ctx.fillStyle = '#737570';
-      ctx.fillRect(10, -10, 9, 8);
-      ctx.strokeStyle = '#a3a8ad';
-      ctx.beginPath();
-      ctx.moveTo(14, -6);
-      ctx.lineTo(14, -17);
-      ctx.moveTo(10, -15);
-      ctx.lineTo(18, -15);
-      ctx.stroke();
-    } else if (ub.kind === 'igreja') {
-      ctx.fillStyle = '#8b4e38';
-      ctx.fillRect(-hw + 1, -hh, ub.width - 2, ub.height - 8);
-      ctx.fillStyle = '#d1ccc0';
-      ctx.fillRect(-3, -13, 6, 21);
-      ctx.fillRect(-9, -7, 18, 5);
-    } else if (ub.kind === 'posto_saude') {
-      ctx.fillStyle = '#a6aaa6';
-      ctx.fillRect(-hw + 1, -hh, ub.width - 2, ub.height - 8);
-      ctx.fillStyle = '#992222';
-      ctx.fillRect(-3, -10, 6, 18);
-      ctx.fillRect(-9, -4, 18, 6);
-    } else {
-      ctx.fillStyle = ub.roofColor;
-      ctx.fillRect(-hw + 1, -hh, ub.width - 2, ub.height - 8);
-      ctx.fillStyle = 'rgba(24, 22, 18, 0.25)';
-      ctx.fillRect(-hw + 1, -hh, ub.width - 2, ub.height - 8);
-      // Water tank
-      ctx.fillStyle = '#295b78';
-      ctx.beginPath();
-      ctx.arc(hw * 0.4, -hh * 0.3, 5, 0, Math.PI * 2);
+      ctx.ellipse(tx - r * 0.35, ty - r * 0.25, r * 0.4, r * 0.26, -0.4, 0, Math.PI * 2);
       ctx.fill();
+    };
+    const antenna = (ax: number, ay: number) => {
+      ctx.strokeStyle = 'rgba(10, 10, 8, 0.35)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(ax + 9, ay + 11);
+      ctx.stroke();
+      ctx.strokeStyle = '#9ca3af';
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(ax, ay - 11);
+      ctx.moveTo(ax - 4.5, ay - 9);
+      ctx.lineTo(ax + 4.5, ay - 9);
+      ctx.moveTo(ax - 3, ay - 6);
+      ctx.lineTo(ax + 3, ay - 6);
+      ctx.stroke();
+    };
+
+    if (ub.kind === 'casa' || ub.kind === 'igreja') {
+      const ridgeY = ry + roofH * 0.46;
+      ctx.fillStyle = ub.kind === 'igreja' ? '#8b4e38' : '#8b4330';
+      ctx.fillRect(rx, ry, roofW, ridgeY - ry);
+      ctx.fillStyle = ub.kind === 'igreja' ? '#6f3c2a' : '#6f3323';
+      ctx.fillRect(rx, ridgeY, roofW, southY - ridgeY);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(rx, ry, roofW, roofH);
+      ctx.clip();
+      ctx.strokeStyle = 'rgba(32, 14, 10, 0.34)';
+      ctx.lineWidth = 1;
+      for (let tx = rx + 5; tx < eastX; tx += 7) {
+        ctx.beginPath();
+        ctx.moveTo(tx, ry);
+        ctx.lineTo(tx, southY);
+        ctx.stroke();
+      }
+      // Weather stains running down the south slope
+      ctx.fillStyle = 'rgba(40, 26, 18, 0.28)';
+      for (let i = 0; i < 3; i++) {
+        const sx = rx + 8 + h01(100 + i) * (roofW - 18);
+        ctx.fillRect(sx, ridgeY + 2, 3.5, roofH * 0.4);
+      }
+      ctx.restore();
+      ctx.strokeStyle = '#a3543d';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.moveTo(rx, ridgeY);
+      ctx.lineTo(eastX, ridgeY);
+      ctx.stroke();
+      if (ub.kind === 'casa') {
+        waterTankRound(rx + roofW * (0.68 + h01(25) * 0.14), ry + roofH * 0.3, 6);
+        antenna(rx + roofW * 0.22, ry + roofH * 0.34);
+        if (h01(26) < 0.35) {
+          // Rooftop solar panel
+          const px = rx + roofW * 0.38;
+          const py = ridgeY + 4;
+          ctx.fillStyle = '#22384e';
+          ctx.fillRect(px, py, 16, 10);
+          ctx.strokeStyle = 'rgba(150, 180, 200, 0.55)';
+          ctx.lineWidth = 0.8;
+          ctx.strokeRect(px, py, 16, 10);
+          ctx.beginPath();
+          ctx.moveTo(px + 8, py);
+          ctx.lineTo(px + 8, py + 10);
+          ctx.moveTo(px, py + 5);
+          ctx.lineTo(px + 16, py + 5);
+          ctx.stroke();
+        }
+      } else {
+        // Church cross on the ridge
+        ctx.fillStyle = '#d1ccc0';
+        ctx.strokeStyle = 'rgba(30, 26, 20, 0.6)';
+        ctx.lineWidth = 0.8;
+        ctx.fillRect(-2.5, ridgeY - 13, 5, 17);
+        ctx.strokeRect(-2.5, ridgeY - 13, 5, 17);
+        ctx.fillRect(-7, ridgeY - 8, 14, 4);
+        ctx.strokeRect(-7, ridgeY - 8, 14, 4);
+      }
+    } else {
+      // Flat laje (apartamento / mercado / escola / posto) with parapet
+      ctx.fillStyle = ub.kind === 'apartamento' ? '#5c5e5a' : ub.roofColor;
+      ctx.fillRect(rx, ry, roofW, roofH);
+      ctx.fillStyle = 'rgba(24, 22, 18, 0.22)';
+      ctx.fillRect(rx, ry, roofW, roofH);
+      if (ub.kind === 'mercado' || ub.kind === 'escola') {
+        ctx.strokeStyle = 'rgba(18, 22, 26, 0.4)';
+        ctx.lineWidth = 1;
+        for (let ly = ry + 6; ly < southY; ly += 7) {
+          ctx.beginPath();
+          ctx.moveTo(rx, ly);
+          ctx.lineTo(eastX, ly);
+          ctx.stroke();
+        }
+      }
+      ctx.strokeStyle = '#3d3f3c';
+      ctx.lineWidth = 2.4;
+      ctx.strokeRect(rx + 2.5, ry + 2.5, roofW - 5, roofH - 5);
+      ctx.fillStyle = 'rgba(28, 26, 23, 0.3)';
+      this.blobPath(ctx, rx + roofW * 0.3, ry + roofH * 0.6, roofW * 0.22, roofH * 0.2, ub.id * 17, 0.4);
+      ctx.fill();
+      if (ub.kind === 'apartamento') {
+        // Stair bulkhead, rectangular caixa d'agua, roof clothesline, AC boxes
+        ctx.fillStyle = '#737570';
+        ctx.fillRect(rx + roofW * 0.58, ry + 6, 15, 12);
+        ctx.strokeStyle = '#3d3f3c';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(rx + roofW * 0.58, ry + 6, 15, 12);
+        ctx.fillStyle = '#295b78';
+        ctx.fillRect(rx + 7, ry + 6, 15, 13);
+        ctx.strokeStyle = '#18374a';
+        ctx.strokeRect(rx + 7, ry + 6, 15, 13);
+        ctx.fillStyle = 'rgba(190, 215, 225, 0.3)';
+        ctx.fillRect(rx + 7, ry + 6, 15, 3.5);
+        antenna(rx + roofW * 0.82, ry + roofH * 0.4);
+        ctx.strokeStyle = 'rgba(220, 216, 200, 0.5)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(rx + 8, southY - 8);
+        ctx.quadraticCurveTo(rx + roofW * 0.3, southY - 5, rx + roofW * 0.52, southY - 8);
+        ctx.stroke();
+        ctx.fillStyle = 'rgba(196, 190, 172, 0.85)';
+        ctx.fillRect(rx + 14, southY - 7.5, 7, 5.5);
+        ctx.fillStyle = 'rgba(150, 90, 80, 0.85)';
+        ctx.fillRect(rx + 26, southY - 6.5, 6, 5);
+        ctx.fillStyle = '#b9bcb6';
+        ctx.fillRect(eastX - 13, southY - 11, 9, 6);
+        ctx.strokeStyle = '#55584f';
+        ctx.strokeRect(eastX - 13, southY - 11, 9, 6);
+      } else {
+        waterTankRound(rx + roofW * 0.74, ry + roofH * 0.32, 5.5);
+        antenna(rx + roofW * 0.2, ry + roofH * 0.36);
+        if (ub.kind === 'posto_saude') {
+          ctx.fillStyle = '#e3e3dc';
+          ctx.fillRect(-13, ry + roofH * 0.32, 26, 15);
+          ctx.fillStyle = '#992222';
+          ctx.fillRect(-2.5, ry + roofH * 0.32 + 2, 5, 11);
+          ctx.fillRect(-6.5, ry + roofH * 0.32 + 5, 13, 4);
+        }
+      }
     }
 
-    ctx.globalAlpha = 1.0;
-
-    // Outer thin dark border for crisp Warfare 1917/1944 painted edge
-    ctx.strokeStyle = '#181815';
-    ctx.lineWidth = 1.2;
-    ctx.strokeRect(-hw, -hh, ub.width, ub.height);
-
-    // Damaged scorch marks, cracked wall + lightweight animated smoke wisps
     if (damaged) {
-      ctx.fillStyle = 'rgba(22, 20, 18, 0.56)';
-      ctx.beginPath();
-      ctx.arc(-8, -4, 14, 0, Math.PI * 2);
+      // Hole punched in the roof + scorch + facade cracks
+      ctx.fillStyle = '#141210';
+      this.blobPath(ctx, -6, -6, Math.min(17, roofW * 0.26), Math.min(12, roofH * 0.3), ub.id * 31, 0.42);
       ctx.fill();
+      ctx.strokeStyle = 'rgba(120, 70, 44, 0.85)';
+      ctx.lineWidth = 1.6;
+      for (let i = 0; i < 5; i++) {
+        const a = h01(140 + i) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.moveTo(-6 + Math.cos(a) * 8, -6 + Math.sin(a) * 6);
+        ctx.lineTo(-6 + Math.cos(a) * 16, -6 + Math.sin(a) * 11);
+        ctx.stroke();
+      }
+      ctx.fillStyle = 'rgba(22, 20, 18, 0.5)';
+      this.blobPath(ctx, 10, 4, 13, 9, ub.id * 37, 0.4);
+      ctx.fill();
+    }
+    eaveShadow();
+    ctx.restore();
+
+    if (damaged) {
       ctx.strokeStyle = '#141311';
       ctx.lineWidth = 1.2;
       ctx.beginPath();
-      ctx.moveTo(-14, -10);
-      ctx.lineTo(-4, 0);
-      ctx.lineTo(4, -5);
+      ctx.moveTo(-hw + 8, southY + 1);
+      ctx.lineTo(-hw + 14, hh - 4);
+      ctx.lineTo(-hw + 20, southY + 4);
+      ctx.moveTo(eastX + 2, -hh + 10);
+      ctx.lineTo(hw - 3, -hh + 20);
       ctx.stroke();
-
-      // 3 lightweight rising smoke puffs (zero shadowBlur, zero allocation)
-      for (let i = 0; i < 3; i++) {
-        const phase = (engine.time * 0.45 + ub.id * 0.31 + i * 0.33) % 1;
-        const sx = -6 + Math.sin(engine.time * 1.4 + i * 2) * 5 + phase * 10;
-        const sy = -6 - phase * 26;
-        const sr = 5 + phase * 10;
-        ctx.fillStyle = `rgba(54, 52, 48, ${(1 - phase) * 0.42})`;
-        ctx.beginPath();
-        ctx.arc(sx, sy, sr, 0, Math.PI * 2);
-        ctx.fill();
-      }
     }
 
-    // Garrison indicator
-    if (ub.garrisonSquadIds.length > 0) {
-      const sq = engine.squads.find((s) => s.id === ub.garrisonSquadIds[0]);
-      if (sq && (sq.team === 'player' || engine.isVisibleTo('player', ub.x, ub.y))) {
-        ctx.fillStyle = sq.team === 'player' ? '#365e8c' : sq.team === 'enemy' ? '#8f2d2d' : '#9c6e26';
-        ctx.fillRect(-11, -11, 22, 22);
-        ctx.strokeStyle = '#e5e0d0';
-        ctx.lineWidth = 1.2;
-        ctx.strokeRect(-11, -11, 22, 22);
-        ctx.fillStyle = '#f5f2e8';
-        ctx.font = 'bold 11px "Barlow Condensed", sans-serif';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(`${sq.soldiers.filter((s) => s.state === 'alive').length}`, 0, 1);
-      }
-    }
-
-    ctx.restore();
+    ctx.strokeStyle = '#181815';
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(-hw, -hh, ub.width, ub.height);
   }
 
   private drawHescoWall(ctx: CanvasRenderingContext2D, w: number, h: number) {
@@ -2298,34 +3076,92 @@ export class RTSRenderer {
 
       // 2. Backpack / MG Ammo Box / Radio Whip
       const torsoTop = -13.8 + crouch - bob * 0.5;
-      const packX = -3.7 * facing - 1.6 + leanX;
+      const packX = -3.7 * facing - 1.9 + leanX;
+      const packH = sol.packVariant === 1 ? 7.4 : 6.4;
       ctx.fillStyle = '#121410';
-      ctx.fillRect(packX - 0.6, torsoTop + 0.3, 4.1, sol.packVariant === 1 ? 6.8 : 6.0);
+      ctx.fillRect(packX - 0.7, torsoTop + 0.1, 4.7, packH + 1.1);
       ctx.fillStyle = packColor;
-      ctx.fillRect(packX, torsoTop + 0.8, 3.0, sol.packVariant === 1 ? 5.8 : 5.0);
+      ctx.fillRect(packX, torsoTop + 0.7, 3.5, packH);
+      if (sol.packVariant === 2 && sol.role !== 'medico' && sol.role !== 'fpv') {
+        // Bedroll strapped on top of the pack
+        ctx.fillStyle = '#121410';
+        ctx.fillRect(packX - 0.4, torsoTop - 1.7, 4.3, 2.2);
+        ctx.fillStyle = '#565040';
+        ctx.fillRect(packX, torsoTop - 1.4, 3.5, 1.6);
+      }
 
       if (sol.role === 'medico') {
+        // Big white aid pack, cross readable from across the street
         ctx.fillStyle = '#991b1b';
-        ctx.fillRect(packX + 0.8, torsoTop + 1.8, 1.4, 3.2);
-        ctx.fillRect(packX + 0.2, torsoTop + 2.7, 2.6, 1.4);
+        ctx.fillRect(packX + 1.15, torsoTop + 1.5, 1.5, 4.4);
+        ctx.fillRect(packX + 0.25, torsoTop + 2.95, 3.3, 1.5);
+      } else if (sol.role === 'fpv') {
+        // Hard drone case on the back: grey shell, lid seam, X brace
+        ctx.fillStyle = '#3c4145';
+        ctx.fillRect(packX, torsoTop + 0.7, 3.5, packH);
+        ctx.strokeStyle = '#191b1c';
+        ctx.lineWidth = 0.8;
+        ctx.strokeRect(packX, torsoTop + 0.7, 3.5, packH);
+        ctx.beginPath();
+        ctx.moveTo(packX, torsoTop + 0.7);
+        ctx.lineTo(packX + 3.5, torsoTop + 0.7 + packH);
+        ctx.moveTo(packX + 3.5, torsoTop + 0.7);
+        ctx.lineTo(packX, torsoTop + 0.7 + packH);
+        ctx.stroke();
+      } else if (sol.role === 'engenheiro') {
+        // Tool roll: orange stripe + wrench handle poking out of the pack
+        ctx.fillStyle = '#c46a1e';
+        ctx.fillRect(packX, torsoTop + 3.4, 3.5, 1.5);
+        ctx.strokeStyle = '#8f979c';
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.moveTo(packX + 1.7, torsoTop + 0.7);
+        ctx.lineTo(packX + 0.6, torsoTop - 2.6);
+        ctx.stroke();
+      } else if (sol.role === 'morteiro') {
+        // Mortar tube slung diagonally across the back
+        ctx.strokeStyle = '#121410';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(packX + 0.4, torsoTop + packH);
+        ctx.lineTo(packX + 3.4, torsoTop - 3.4);
+        ctx.stroke();
+        ctx.strokeStyle = '#3e4a34';
+        ctx.lineWidth = 1.9;
+        ctx.stroke();
       }
 
       if (sol.role === 'mg') {
+        // Ammo box riding the hip on the gun side, brass belt on top
+        const boxX = 2.6 * facing - 1.9 + leanX;
         ctx.fillStyle = '#121410';
-        ctx.fillRect(1.2 * facing - 1.6 + leanX, torsoTop + 3.2, 4.2, 3.4);
+        ctx.fillRect(boxX - 0.5, torsoTop + 3.4, 4.6, 3.9);
         ctx.fillStyle = '#4a5730';
-        ctx.fillRect(1.2 * facing - 1.2 + leanX, torsoTop + 3.6, 3.4, 2.6);
+        ctx.fillRect(boxX, torsoTop + 3.9, 3.7, 3.0);
         ctx.fillStyle = '#b48c36';
-        ctx.fillRect(1.2 * facing - 1.2 + leanX, torsoTop + 3.6, 3.4, 0.8);
+        for (let bIdx = 0; bIdx < 4; bIdx++) ctx.fillRect(boxX + 0.3 + bIdx * 0.95, torsoTop + 3.9, 0.6, 1.1);
       }
 
       if (sol.role === 'comandante' || sol.role === 'fpv') {
-        ctx.strokeStyle = '#9ca3af';
-        ctx.lineWidth = 0.9;
+        // Whip antenna; the FPV operator's is taller with a crossbar tip
+        const antTop = sol.role === 'fpv' ? torsoTop - 10.5 : torsoTop - 7.4;
+        ctx.strokeStyle = '#121410';
+        ctx.lineWidth = 1.7;
         ctx.beginPath();
         ctx.moveTo(-3.2 * facing + leanX, torsoTop + 1);
-        ctx.lineTo(-3.9 * facing + leanX, torsoTop - 7.4);
+        ctx.lineTo(-4.1 * facing + leanX, antTop);
         ctx.stroke();
+        ctx.strokeStyle = '#aeb4ba';
+        ctx.lineWidth = 0.9;
+        ctx.stroke();
+        if (sol.role === 'fpv') {
+          ctx.beginPath();
+          ctx.moveTo(-4.1 * facing + leanX - 1.8, antTop + 1.2);
+          ctx.lineTo(-4.1 * facing + leanX + 1.8, antTop + 1.2);
+          ctx.stroke();
+          ctx.fillStyle = '#c23b2e';
+          ctx.fillRect(-4.1 * facing + leanX - 0.7, antTop - 1.2, 1.4, 1.4);
+        }
       }
 
       // 3. Torso & Vest with country camouflage pattern & thin dark outline
@@ -2355,6 +3191,21 @@ export class RTSRenderer {
       // Plate carrier / tactical rig
       ctx.fillStyle = sol.role === 'sniper' ? '#1c2119' : sol.role === 'medico' ? '#aeb4b6' : '#2e3324';
       ctx.fillRect(-2.3 + leanX, torsoTop + 1.1, 4.6, 4.0);
+
+      if (sol.role === 'granadeiro') {
+        ctx.fillStyle = '#1c1e18';
+        for (let gIdx = 0; gIdx < 4; gIdx++) {
+          ctx.beginPath();
+          ctx.arc(-1.8 + leanX + gIdx * 1.25, torsoTop + 1.7 + gIdx * 0.85, 0.85, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.fillStyle = '#5c6636';
+        for (let gIdx = 0; gIdx < 4; gIdx++) {
+          ctx.beginPath();
+          ctx.arc(-1.8 + leanX + gIdx * 1.25, torsoTop + 1.6 + gIdx * 0.85, 0.6, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
 
       // Country/faction shoulder flag patch or armband
       if (sq.faction === 'brasil' && !isRebel && sol.role !== 'medico') {
@@ -2410,6 +3261,23 @@ export class RTSRenderer {
         ctx.closePath();
         ctx.fill();
 
+        if (!isRebel && sol.role !== 'medico' && sol.role !== 'engenheiro') {
+          // Country band around the helmet shell
+          const band =
+            sq.faction === 'brasil'
+              ? '#2f6d34'
+              : sq.faction === 'eua'
+              ? '#8a7f5c'
+              : sq.faction === 'russia'
+              ? '#5e2a24'
+              : '#7c2d2a';
+          ctx.fillStyle = band;
+          ctx.fillRect(-2.75 + leanX, headY - 1.15, 5.5, 1.15);
+          if (sq.faction === 'brasil') {
+            ctx.fillStyle = '#d4b038';
+            ctx.fillRect(-2.75 + leanX, headY - 0.55, 5.5, 0.5);
+          }
+        }
         if (sol.helmetVariant === 1 && sol.role !== 'medico' && sol.role !== 'engenheiro') {
           // Helmet scrim band
           ctx.fillStyle = 'rgba(28, 30, 22, 0.55)';
@@ -2648,10 +3516,36 @@ export class RTSRenderer {
           ctx.lineTo(tipX, tipY);
           ctx.stroke();
 
+          // Warhead cone at the muzzle, bell at the back of the tube
+          const perpX = -aimY;
+          const perpY = aimX;
+          ctx.fillStyle = '#5c6636';
+          ctx.strokeStyle = '#121410';
+          ctx.lineWidth = 0.8;
+          ctx.beginPath();
+          ctx.moveTo(tipX + aimX * 3.4, tipY + aimY * 3.4);
+          ctx.lineTo(tipX + perpX * 1.9, tipY + perpY * 1.9);
+          ctx.lineTo(tipX - perpX * 1.9, tipY - perpY * 1.9);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
           ctx.fillStyle = '#262920';
           ctx.beginPath();
-          ctx.arc(tipX, tipY, 1.7, 0, Math.PI * 2);
+          ctx.moveTo(backX - aimX * 2.2, backY - aimY * 2.2);
+          ctx.lineTo(backX + perpX * 2.1, backY + perpY * 2.1);
+          ctx.lineTo(backX - perpX * 2.1, backY - perpY * 2.1);
+          ctx.closePath();
           ctx.fill();
+          if (sol.recoilTimer > 0.08) {
+            // Backblast cone behind the tube
+            ctx.fillStyle = 'rgba(232, 196, 120, 0.75)';
+            ctx.beginPath();
+            ctx.moveTo(backX - aimX * 2, backY - aimY * 2);
+            ctx.lineTo(backX - aimX * 10 + perpX * 3.4, backY - aimY * 10 + perpY * 3.4);
+            ctx.lineTo(backX - aimX * 10 - perpX * 3.4, backY - aimY * 10 - perpY * 3.4);
+            ctx.closePath();
+            ctx.fill();
+          }
         } else {
           ctx.strokeStyle = '#121410';
           ctx.lineWidth = sol.role === 'mg' ? 3.2 : 2.6;
@@ -3012,43 +3906,63 @@ export class RTSRenderer {
     ctx.save();
     ctx.translate(x, y);
     ctx.scale(scale, scale);
+    const seed = Math.abs(Math.floor(x * 0.61 + y * 1.37));
 
-    // Long late-afternoon tree shadow
-    ctx.fillStyle = 'rgba(10, 10, 8, 0.34)';
-    ctx.beginPath();
-    ctx.ellipse(12, 14, kind === 'palm' ? 13 : 17, kind === 'palm' ? 9 : 13, 0.55, 0, Math.PI * 2);
+    // Canopy shadow thrown to the SE, elongated like every other shadow
+    ctx.fillStyle = 'rgba(10, 10, 8, 0.32)';
+    this.blobPath(ctx, 13, 15, kind === 'palm' ? 14 : 18, kind === 'palm' ? 9 : 12, seed, 0.3);
     ctx.fill();
 
     if (kind === 'palm') {
+      // Curved trunk rising to the NW, fronds as tapered drooping blades
+      ctx.strokeStyle = '#53341b';
+      ctx.lineWidth = 3;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(2, 4);
+      ctx.quadraticCurveTo(0, -2, -3, -6);
+      ctx.stroke();
+      ctx.translate(-3, -6);
       ctx.rotate(rot);
-      ctx.fillStyle = '#3a5429';
-      for (let i = 0; i < 6; i++) {
-        ctx.rotate(Math.PI / 3);
+      for (let i = 0; i < 7; i++) {
+        ctx.rotate((Math.PI * 2) / 7);
+        const droop = 3.5 + this.hash01(seed + i * 11) * 3;
+        ctx.fillStyle = i % 2 === 0 ? '#3a5429' : '#2f4722';
         ctx.beginPath();
-        ctx.ellipse(9, 0, 10, 3, 0, 0, Math.PI * 2);
+        ctx.moveTo(0, 0);
+        ctx.quadraticCurveTo(9, -3.4, 17, droop);
+        ctx.quadraticCurveTo(9, 1.2, 0, 1.8);
+        ctx.closePath();
         ctx.fill();
       }
-      ctx.fillStyle = '#53341b';
+      ctx.fillStyle = '#6b4a26';
       ctx.beginPath();
-      ctx.arc(0, 0, 2.8, 0, Math.PI * 2);
+      ctx.arc(0, 0, 2.6, 0, Math.PI * 2);
       ctx.fill();
     } else {
-      ctx.fillStyle = '#25341c';
-      ctx.beginPath();
-      ctx.arc(3, 3, 13, 0, Math.PI * 2);
+      // Trunk stub at the SE foot of the canopy
+      ctx.fillStyle = '#4a3420';
+      ctx.fillRect(1.5, 3, 3.4, 6);
+      // Layered irregular canopy: dark under-mass, mid tone, lit NW crown
+      ctx.fillStyle = '#22331a';
+      this.blobPath(ctx, 3, 4, 14.5, 11.5, seed + 3, 0.36);
       ctx.fill();
-
       ctx.fillStyle = color;
-      ctx.beginPath();
-      ctx.arc(-4, -3, 11, 0, Math.PI * 2);
-      ctx.arc(5, -4, 9.5, 0, Math.PI * 2);
-      ctx.arc(-1, 5, 10, 0, Math.PI * 2);
+      this.blobPath(ctx, -1, -1, 13.5, 10.5, seed + 7, 0.36);
       ctx.fill();
-
-      ctx.fillStyle = 'rgba(128, 152, 86, 0.24)';
-      ctx.beginPath();
-      ctx.arc(-5, -5, 6.5, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(128, 152, 86, 0.4)';
+      this.blobPath(ctx, -5, -5, 7.5, 5.5, seed + 11, 0.4);
       ctx.fill();
+      ctx.strokeStyle = 'rgba(24, 34, 18, 0.55)';
+      ctx.lineWidth = 1.1;
+      for (let i = 0; i < 4; i++) {
+        const bx = -7 + this.hash01(seed + 20 + i) * 13;
+        const by = -5 + this.hash01(seed + 30 + i) * 10;
+        ctx.beginPath();
+        ctx.moveTo(bx, by);
+        ctx.lineTo(bx + 3.5, by + 2.4);
+        ctx.stroke();
+      }
     }
 
     ctx.restore();
