@@ -1,0 +1,4649 @@
+import { tacticalAudio } from './audio';
+import { BUILDING_SPECS, PHILOSOPHY_INFO } from './buildings';
+import {
+  createUniqueSoldierProfile,
+  FACTIONS,
+  FPV_SQUAD_SPECS,
+  getSquadTemplateForFaction,
+  REBEL_TECHNICAL_SPEC,
+  ROLE_STATS,
+  SQUAD_TEMPLATES,
+} from './factions';
+import {
+  BRIDGES,
+  CITY_ZONE_RADIUS,
+  generateBrazilianMap,
+  getRiverCenterX,
+  isOnBridge,
+  isOnRoad,
+  isPointInRiver,
+  WORLD_HEIGHT,
+  WORLD_WIDTH,
+} from './mapGen';
+import {
+  AircraftSortie,
+  BattleStats,
+  Building,
+  BuildingKind,
+  CapturePoint,
+  CityZone,
+  Civilian,
+  Crater,
+  EconomyState,
+  FactionId,
+  FarmSite,
+  FpvDrone,
+  GameConfig,
+  HUDNotification,
+  Particle,
+  PlacementState,
+  Projectile,
+  PropItem,
+  SmokeCloud,
+  Soldier,
+  SoldierRole,
+  Squad,
+  SquadKind,
+  Stance,
+  TeamId,
+  TrenchDrawPreview,
+  TrenchSegment,
+  UrbanBuilding,
+  Vehicle,
+  VehicleSpec,
+  VeterancyRank,
+} from './types';
+
+export const FOG_CELL = 40;
+export const FOG_COLS = Math.ceil(WORLD_WIDTH / FOG_CELL);
+export const FOG_ROWS = Math.ceil(WORLD_HEIGHT / FOG_CELL);
+export const MAX_SQUADS = 12;
+export const MAX_VEHICLES = 8;
+
+export class RTSGameEngine {
+  public config: GameConfig;
+  public time = 0; // seconds elapsed
+  public timeOfDay = 16.5; // 16:30 Brazilian golden afternoon -> cycles smoothly
+  public paused = false;
+  public speedMultiplier: 1 | 2 = 1;
+  public gameOver: { winner: TeamId; reason: string } | null = null;
+
+  public playerTickets = 500;
+  public enemyTickets = 500;
+  public waveNumber = 1;
+  public waveTimer = 45;
+
+  public economy: Record<'player' | 'enemy', EconomyState>;
+  public buildings: Building[] = [];
+  public trenchSegments: TrenchSegment[] = [];
+  public cityZones: Record<'player' | 'enemy', CityZone> = {
+    player: { team: 'player', side: 'west', x: 500, y: 1400, radius: CITY_ZONE_RADIUS },
+    enemy: { team: 'enemy', side: 'east', x: 4260, y: 1400, radius: CITY_ZONE_RADIUS },
+  };
+  public urbanBuildings: UrbanBuilding[] = [];
+  public farms: FarmSite[] = [];
+  public capturePoints: CapturePoint[] = [];
+  public props: PropItem[] = [];
+  public civilians: Civilian[] = [];
+  public squads: Squad[] = [];
+  public vehicles: Vehicle[] = [];
+  public aircraft: AircraftSortie[] = [];
+  public fpvDrones: FpvDrone[] = [];
+  public projectiles: Projectile[] = [];
+  public particles: Particle[] = [];
+  public smokes: SmokeCloud[] = [];
+  public craters: Crater[] = [];
+  public intelReveals: Array<{ team: TeamId; x: number; y: number; radius: number; timer: number }> = [];
+
+  public fogPlayer: Uint8Array;
+  public fogEnemy: Uint8Array;
+  private fogTick = 0;
+
+  public airCooldowns: Record<'player' | 'enemy', Record<string, number>> = {
+    player: {},
+    enemy: {},
+  };
+
+  public rebelDiplomacy: {
+    relation: 'hostile' | 'truce' | 'allied';
+    trust: number; // 0..100
+    bribeCooldown: number;
+  } = {
+    relation: 'hostile',
+    trust: 10,
+    bribeCooldown: 0,
+  };
+
+  public stats: BattleStats = {
+    playerSoldiersLost: 0,
+    enemySoldiersLost: 0,
+    rebelSoldiersLost: 0,
+    playerVehiclesLost: 0,
+    enemyVehiclesLost: 0,
+    convoysIntercepted: 0,
+    foodHarvested: 0,
+    buildingsBuilt: 0,
+    aircraftShotDown: 0,
+    fpvDronesLaunched: 0,
+    fpvDronesShotDown: 0,
+    prisonersCaptured: 0,
+  };
+
+  public notifications: HUDNotification[] = [];
+  private nextId = 1000;
+  private aiTimer = 0;
+  private aiMemory = {
+    playerArmorSightings: 0,
+    playerAirSightings: 0,
+    lastAttackLane: 'north' as 'north' | 'south',
+    scoutSentAt: -99,
+  };
+
+  public westBase = { x: 500, y: 1400 };
+  public eastBase = { x: 4260, y: 1400 };
+  public cameraInit = { x: 500, y: 1400 };
+
+  private convoyRateTracker: Record<'player' | 'enemy', number> = {
+    player: 0,
+    enemy: 0,
+  };
+
+  constructor(config: GameConfig) {
+    this.config = config;
+    this.fogPlayer = new Uint8Array(FOG_COLS * FOG_ROWS);
+    this.fogEnemy = new Uint8Array(FOG_COLS * FOG_ROWS);
+
+    const startSupply = config.philosophy === 'economica' ? 490 : 450;
+    const startFood = config.philosophy === 'economica' ? 130 : 100;
+    const startFuel = 80;
+
+    this.economy = {
+      player: {
+        supply: startSupply,
+        food: startFood,
+        fuel: startFuel,
+        maxSupply: 900,
+        supplyIncomePerMin: 0,
+        foodIncomePerMin: 0,
+        fuelIncomePerMin: 15,
+        nationDropCooldown: 0,
+        nationDropsUsed: 0,
+        nationDropMax: 3,
+      },
+      enemy: {
+        supply: 450,
+        food: 100,
+        fuel: 80,
+        maxSupply: 900,
+        supplyIncomePerMin: 0,
+        foodIncomePerMin: 0,
+        fuelIncomePerMin: 15,
+        nationDropCooldown: 0,
+        nationDropsUsed: 0,
+        nationDropMax: 3,
+      },
+    };
+
+    this.initWorld();
+  }
+
+  private uid(): number {
+    return this.nextId++;
+  }
+
+  public notify(text: string, tone: HUDNotification['tone'] = 'info') {
+    this.notifications.unshift({
+      id: this.uid(),
+      text,
+      tone,
+      time: this.time,
+    });
+    if (this.notifications.length > 6) {
+      this.notifications.length = 6;
+    }
+  }
+
+  private initWorld() {
+    const map = generateBrazilianMap(this.config.playerSide);
+    this.urbanBuildings = map.urbanBuildings;
+    this.farms = map.farms;
+    this.capturePoints = map.capturePoints;
+    this.props = map.props;
+    this.civilians = map.civilians;
+    this.westBase = map.westBase;
+    this.eastBase = map.eastBase;
+
+    const pBase = this.config.playerSide === 'west' ? this.westBase : this.eastBase;
+    const eBase = this.config.playerSide === 'west' ? this.eastBase : this.westBase;
+    const pDir = this.config.playerSide === 'west' ? 1 : -1;
+    const eDir = -pDir;
+
+    this.cityZones = {
+      player: {
+        team: 'player',
+        side: this.config.playerSide,
+        x: pBase.x,
+        y: pBase.y,
+        radius: CITY_ZONE_RADIUS,
+      },
+      enemy: {
+        team: 'enemy',
+        side: this.config.playerSide === 'west' ? 'east' : 'west',
+        x: eBase.x,
+        y: eBase.y,
+        radius: CITY_ZONE_RADIUS,
+      },
+    };
+
+    this.cameraInit = { x: pBase.x + pDir * 140, y: pBase.y };
+
+    // Symmetric Start: Mini-city (13 houses each), HQ, Galpão, and 1 operational Quartel per side
+    this.createBuilding('player', 'hq', pBase.x, pBase.y, true);
+    this.createBuilding('player', 'galpao', pBase.x - pDir * 130, pBase.y - 135, true);
+    this.createBuilding('player', 'quartel', pBase.x + pDir * 165, pBase.y, true);
+
+    this.createBuilding('enemy', 'hq', eBase.x, eBase.y, true);
+    this.createBuilding('enemy', 'galpao', eBase.x - eDir * 130, eBase.y + 135, true);
+    this.createBuilding('enemy', 'quartel', eBase.x + eDir * 165, eBase.y, true);
+
+    // Symmetric Start: 1 initial Fuzileiros squad per side with mixed ranks (veterans + experienced + recruits)
+    const initialRanks: VeterancyRank[] = [
+      'veterano',
+      'experiente',
+      'recruta',
+      'recruta',
+      'recruta',
+      'experiente',
+      'veterano',
+      'experiente',
+      'recruta',
+      'recruta',
+    ];
+    this.spawnCustomSquad(
+      'player',
+      this.config.playerFaction,
+      'fuzileiros',
+      SQUAD_TEMPLATES.fuzileiros.name,
+      pBase.x + pDir * 270,
+      pBase.y + 20,
+      SQUAD_TEMPLATES.fuzileiros.roles,
+      300,
+      undefined,
+      undefined,
+      initialRanks
+    );
+
+    this.spawnCustomSquad(
+      'enemy',
+      this.config.enemyFaction,
+      'fuzileiros',
+      SQUAD_TEMPLATES.fuzileiros.name,
+      eBase.x + eDir * 270,
+      eBase.y + 20,
+      SQUAD_TEMPLATES.fuzileiros.roles,
+      300,
+      undefined,
+      undefined,
+      initialRanks
+    );
+
+    // Neutral City Rebels around A, B, C
+    this.spawnRebelForce();
+    this.updateFogOfWar();
+
+    const facName = FACTIONS[this.config.playerFaction].shortName;
+    const philName = PHILOSOPHY_INFO[this.config.philosophy].name;
+    this.notify(
+      `Operação iniciada · ${facName} (${philName}). Mini-cidade com Quartel e 1 Pelotão prontos; envie tropas para construir obras!`,
+      'info'
+    );
+  }
+
+  private spawnRebelForce() {
+    const rebelPosts = [
+      { x: 2400, y: 780, roles: ['rebelde_ak', 'rebelde_ak', 'rebelde_ak', 'rebelde_rpg', 'rebelde_aa', 'fpv'] as SoldierRole[], name: 'Célula Praça Norte', kind: 'fuzileiros' as SquadKind },
+      { x: 2400, y: 1400, roles: ['rebelde_ak', 'rebelde_ak', 'rebelde_rpg', 'rebelde_aa', 'fpv', 'rebelde_ak', 'rebelde_rpg'] as SoldierRole[], name: 'Guarda Central Rebelde', kind: 'fuzileiros' as SquadKind },
+      { x: 2400, y: 1940, roles: ['rebelde_ak', 'rebelde_ak', 'rebelde_rpg', 'rebelde_aa', 'rebelde_ak'] as SoldierRole[], name: 'Célula Distrito Sul', kind: 'fuzileiros' as SquadKind },
+      { x: 2050, y: 810, roles: ['rebelde_ak', 'rebelde_ak', 'rebelde_rpg', 'rebelde_ak'] as SoldierRole[], name: 'Barricada Oeste-Norte', kind: 'fuzileiros' as SquadKind },
+      { x: 2770, y: 1890, roles: ['rebelde_ak', 'rebelde_ak', 'rebelde_rpg', 'rebelde_ak'] as SoldierRole[], name: 'Barricada Leste-Sul', kind: 'fuzileiros' as SquadKind },
+      { x: 2310, y: 1320, roles: ['fpv', 'rebelde_ak', 'rebelde_ak'] as SoldierRole[], name: 'FPV Improvisado Rebelde', kind: 'fpv_rebel' as SquadKind },
+    ];
+
+    for (const post of rebelPosts) {
+      this.spawnCustomSquad('rebel', 'rebel', post.kind, post.name, post.x, post.y, post.roles, 340);
+    }
+
+    // Rebel Technical Patrol Pickup
+    this.vehicles.push({
+      id: this.uid(),
+      team: 'rebel',
+      faction: 'rebel',
+      spec: REBEL_TECHNICAL_SPEC,
+      x: 2400,
+      y: 1310,
+      angle: 0,
+      turretAngle: 0,
+      targetX: 2400,
+      targetY: 1310,
+      hp: REBEL_TECHNICAL_SPEC.maxHp,
+      fuel: 100,
+      selected: false,
+      passengerSquadIds: [],
+      fireCooldown: 0,
+      isMoving: false,
+      inWater: false,
+      xp: 0,
+      veterancy: 0,
+      order: 'idle',
+    });
+  }
+
+  public createBuilding(
+    team: TeamId,
+    kind: BuildingKind,
+    x: number,
+    y: number,
+    instant = false
+  ): Building {
+    const spec = BUILDING_SPECS[kind];
+    const dir = team === 'player'
+      ? (this.config.playerSide === 'west' ? 1 : -1)
+      : (this.config.playerSide === 'west' ? -1 : 1);
+
+    const homeHub =
+      this.buildings.find((hb) => hb.team === team && hb.kind === 'galpao' && hb.progress >= 100) ||
+      this.buildings.find((hb) => hb.team === team && hb.kind === 'hq');
+
+    const b: Building = {
+      id: this.uid(),
+      team,
+      kind,
+      name: spec.name,
+      x,
+      y,
+      width: spec.width,
+      height: spec.height,
+      hp: instant ? spec.maxHp : Math.floor(spec.maxHp * 0.25),
+      maxHp: spec.maxHp,
+      progress: instant ? 100 : 2,
+      underFirePaused: false,
+      activeWorkers: 0,
+      rallyX: x + dir * (spec.width * 0.8 + 75),
+      rallyY: y + 18,
+      sightRange: spec.sightRange,
+      garrisonSquadIds: [],
+      productionQueue: [],
+      workTimer: 0,
+      fireCooldown: 0,
+      selected: false,
+      fobSupply:
+        kind === 'base_avancada'
+          ? {
+              truckX: homeHub?.x ?? x,
+              truckY: homeHub?.y ?? y,
+              truckAngle: dir > 0 ? 0 : Math.PI,
+              truckHp: 300,
+              truckMaxHp: 300,
+              truckState: 'at_city',
+              cargo: 0,
+              maxCargo: 42,
+              respawnTimer: 0,
+              fobAmmo: instant ? 100 : 65,
+              maxFobAmmo: 100,
+              supplyCut: false,
+              cutTimer: 0,
+            }
+          : undefined,
+    };
+    this.buildings.push(b);
+
+    // Connect nearby drawn trenches to newly built posto_mg / bunker_aa
+    if (kind === 'posto_mg' || kind === 'bunker_aa') {
+      for (const seg of this.trenchSegments) {
+        if (seg.team !== team) continue;
+        const d1 = Math.hypot(seg.x1 - x, seg.y1 - y);
+        const d2 = Math.hypot(seg.x2 - x, seg.y2 - y);
+        if ((d1 <= 85 || d2 <= 85) && !seg.connectedBuildingIds.includes(b.id)) {
+          seg.connectedBuildingIds.push(b.id);
+        }
+      }
+    }
+
+    return b;
+  }
+
+  public validatePlacement(team: 'player' | 'enemy', kind: BuildingKind, x: number, y: number): PlacementState {
+    const spec = BUILDING_SPECS[kind];
+    const econ = this.economy[team];
+
+    // Check maxCount
+    if (spec.maxCount) {
+      const existing = this.buildings.filter((b) => b.team === team && b.kind === kind).length;
+      if (existing >= spec.maxCount) {
+        return { kind, x, y, valid: false, reason: `Limite atingido (${spec.maxCount}/${spec.maxCount})` };
+      }
+    }
+
+    // Check prerequisites
+    if (spec.requires) {
+      for (const req of spec.requires) {
+        const hasCompleted = this.buildings.some(
+          (b) => b.team === team && b.kind === req && b.progress >= 100
+        );
+        if (!hasCompleted) {
+          return {
+            kind,
+            x,
+            y,
+            valid: false,
+            reason: `Pré-requisito: ${BUILDING_SPECS[req].name}`,
+          };
+        }
+      }
+    }
+
+    // Check resources
+    if (econ.supply < spec.costSupply || econ.food < spec.costFood) {
+      return {
+        kind,
+        x,
+        y,
+        valid: false,
+        reason: `Recursos insuficientes (${spec.costSupply} Sup / ${spec.costFood} Alim)`,
+      };
+    }
+
+    // Map bounds
+    if (x < 90 || x > WORLD_WIDTH - 90 || y < 90 || y > WORLD_HEIGHT - 90) {
+      return { kind, x, y, valid: false, reason: 'Fora dos limites do teatro de operações' };
+    }
+
+    // River / Water check
+    if (isPointInRiver(x, y) || isPointInRiver(x - spec.width * 0.4, y) || isPointInRiver(x + spec.width * 0.4, y)) {
+      return { kind, x, y, valid: false, reason: 'Terreno aquático — impossível construir' };
+    }
+
+    // Road overlap
+    if (isOnRoad(x, y, Math.max(spec.width, spec.height) * 0.35)) {
+      return { kind, x, y, valid: false, reason: 'Via logística deve permanecer desobstruída' };
+    }
+
+    // City-only restriction (Quartel, Fábrica, Oficina, Fazenda, Galpão, Heliponto, Pista)
+    const cityZone = this.cityZones[team];
+    const distToCity = Math.hypot(x - cityZone.x, y - cityZone.y);
+    if (spec.cityOnly && distToCity > cityZone.radius) {
+      return {
+        kind,
+        x,
+        y,
+        valid: false,
+        reason: `${spec.name} só pode ser construída dentro da mini-cidade amiga (${cityZone.radius}m)`,
+      };
+    }
+
+    // Mini Base Avançada must be built outside the friendly city
+    if (kind === 'base_avancada' && distToCity < cityZone.radius - 40) {
+      return {
+        kind,
+        x,
+        y,
+        valid: false,
+        reason: 'Mini Base Avançada deve ficar fora da cidade amiga',
+      };
+    }
+
+    // HQ radius check unless frontline placement is allowed
+    const hq = this.buildings.find((b) => b.team === team && b.kind === 'hq');
+    if (hq && spec.buildRadiusFromHQ && !spec.allowsFrontlinePlacement) {
+      if (Math.hypot(x - hq.x, y - hq.y) > spec.buildRadiusFromHQ) {
+        return {
+          kind,
+          x,
+          y,
+          valid: false,
+          reason: `Fora do raio do Centro de Comando (${spec.buildRadiusFromHQ}m)`,
+        };
+      }
+    }
+
+    // Frontline placement still requires friendly unit/building vision
+    if (spec.allowsFrontlinePlacement && team === 'player') {
+      const col = Math.floor(x / FOG_CELL);
+      const row = Math.floor(y / FOG_CELL);
+      const idx = row * FOG_COLS + col;
+      if (this.fogPlayer[idx] === 0) {
+        return { kind, x, y, valid: false, reason: 'Setor sob névoa de guerra não explorada' };
+      }
+    }
+
+    // Collision with existing buildings
+    for (const b of this.buildings) {
+      if (
+        Math.abs(x - b.x) < (spec.width + b.width) * 0.5 + 18 &&
+        Math.abs(y - b.y) < (spec.height + b.height) * 0.5 + 18
+      ) {
+        return { kind, x, y, valid: false, reason: 'Área ocupada por outra instalação' };
+      }
+    }
+
+    // Collision with urban buildings
+    for (const ub of this.urbanBuildings) {
+      if (
+        Math.abs(x - ub.x) < (spec.width + ub.width) * 0.5 + 12 &&
+        Math.abs(y - ub.y) < (spec.height + ub.height) * 0.5 + 12
+      ) {
+        return { kind, x, y, valid: false, reason: 'Área ocupada por edificação urbana' };
+      }
+    }
+
+    // Collision with drawn trenches (except mg/aa posts that connect to ends)
+    if (kind !== 'posto_mg' && kind !== 'bunker_aa') {
+      for (const seg of this.trenchSegments) {
+        const info = this.pointToSegmentInfo(x, y, seg.x1, seg.y1, seg.x2, seg.y2);
+        if (info.dist < Math.max(spec.width, spec.height) * 0.45 + 14) {
+          return { kind, x, y, valid: false, reason: 'Local ocupado por linha de trincheira' };
+        }
+      }
+    }
+
+    return { kind, x, y, valid: true, reason: null };
+  }
+
+  public placeBuilding(team: 'player' | 'enemy', kind: BuildingKind, x: number, y: number): boolean {
+    const check = this.validatePlacement(team, kind, x, y);
+    if (!check.valid) {
+      if (team === 'player') {
+        tacticalAudio.playError();
+        this.notify(check.reason || 'Local inválido para construção', 'warn');
+      }
+      return false;
+    }
+
+    const spec = BUILDING_SPECS[kind];
+    this.economy[team].supply -= spec.costSupply;
+    this.economy[team].food -= spec.costFood;
+    const built = this.createBuilding(team, kind, x, y, false);
+
+    if (team === 'player') {
+      this.stats.buildingsBuilt++;
+      tacticalAudio.playOrder();
+      // Auto-dispatch selected builder/nearby idle engineer if available; building will never build without workers
+      const selectedBuilders = this.squads.filter(
+        (s) => s.selected && s.team === 'player' && !s.surrendered && s.embarkedVehicleId === null
+      );
+      const autoWorker =
+        selectedBuilders.find((s) => s.kind === 'engenharia') ??
+        this.squads.find(
+          (s) =>
+            s.team === 'player' &&
+            !s.surrendered &&
+            s.embarkedVehicleId === null &&
+            s.order === 'idle' &&
+            Math.hypot(s.x - x, s.y - y) < 380
+        );
+      if (autoWorker) {
+        this.assignSquadToBuild(autoWorker, built);
+        this.notify(`Canteiro iniciado: ${spec.name} · ${autoWorker.name} enviado para construir.`, 'success');
+      } else {
+        this.notify(`Canteiro iniciado: ${spec.name} — envie soldados/engenheiros (clique direito) para construir!`, 'success');
+      }
+    }
+    return true;
+  }
+
+  private pointToSegmentInfo(px: number, py: number, x1: number, y1: number, x2: number, y2: number) {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq < 0.001) {
+      return { dist: Math.hypot(px - x1, py - y1), t: 0, cx: x1, cy: y1 };
+    }
+    const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+    const cx = x1 + t * dx;
+    const cy = y1 + t * dy;
+    return { dist: Math.hypot(px - cx, py - cy), t, cx, cy };
+  }
+
+  public validateTrenchLine(
+    team: 'player' | 'enemy',
+    rawX1: number,
+    rawY1: number,
+    rawX2: number,
+    rawY2: number
+  ): TrenchDrawPreview {
+    const dx = rawX2 - rawX1;
+    const dy = rawY2 - rawY1;
+    const rawLen = Math.hypot(dx, dy);
+    const maxLen = 240;
+    const minLen = 55;
+    const clampScale = rawLen > maxLen ? maxLen / rawLen : 1;
+    const x1 = rawX1;
+    const y1 = rawY1;
+    const x2 = rawX1 + dx * clampScale;
+    const y2 = rawY1 + dy * clampScale;
+    const length = Math.hypot(x2 - x1, y2 - y1);
+    const cost = Math.round(30 + Math.max(minLen, length) * 0.28);
+
+    // Find snapped posto_mg / bunker_aa within 85px of either endpoint
+    const snappedBuildingIds: number[] = [];
+    for (const b of this.buildings) {
+      if (b.team !== team) continue;
+      if (b.kind !== 'posto_mg' && b.kind !== 'bunker_aa') continue;
+      if (Math.hypot(b.x - x1, b.y - y1) <= 85 || Math.hypot(b.x - x2, b.y - y2) <= 85) {
+        snappedBuildingIds.push(b.id);
+      }
+    }
+
+    if (length < minLen) {
+      return {
+        x1,
+        y1,
+        x2,
+        y2,
+        cost,
+        valid: false,
+        reason: 'Arraste pelo menos 55m para traçar a trincheira',
+        snappedBuildingIds,
+      };
+    }
+
+    if (
+      x1 < 90 ||
+      x1 > WORLD_WIDTH - 90 ||
+      x2 < 90 ||
+      x2 > WORLD_WIDTH - 90 ||
+      y1 < 90 ||
+      y1 > WORLD_HEIGHT - 90 ||
+      y2 < 90 ||
+      y2 > WORLD_HEIGHT - 90
+    ) {
+      return { x1, y1, x2, y2, cost, valid: false, reason: 'Fora dos limites do mapa', snappedBuildingIds };
+    }
+
+    const samples = 7;
+    for (let i = 0; i <= samples; i++) {
+      const t = i / samples;
+      const sx = x1 + (x2 - x1) * t;
+      const sy = y1 + (y2 - y1) * t;
+      if (isPointInRiver(sx, sy)) {
+        return { x1, y1, x2, y2, cost, valid: false, reason: 'Trincheira não pode atravessar o rio', snappedBuildingIds };
+      }
+      if (isOnRoad(sx, sy, 8)) {
+        return { x1, y1, x2, y2, cost, valid: false, reason: 'Mantenha a estrada livre de valas', snappedBuildingIds };
+      }
+      for (const b of this.buildings) {
+        if (b.kind === 'trincheira') continue;
+        if (Math.abs(sx - b.x) <= b.width * 0.5 + 10 && Math.abs(sy - b.y) <= b.height * 0.5 + 10) {
+          return { x1, y1, x2, y2, cost, valid: false, reason: 'Bloqueado por construção existente', snappedBuildingIds };
+        }
+      }
+      for (const ub of this.urbanBuildings) {
+        if (ub.kind === 'praca') continue;
+        if (Math.abs(sx - ub.x) <= ub.width * 0.5 + 8 && Math.abs(sy - ub.y) <= ub.height * 0.5 + 8) {
+          return { x1, y1, x2, y2, cost, valid: false, reason: 'Bloqueado por edificação urbana', snappedBuildingIds };
+        }
+      }
+    }
+
+    if (team === 'player') {
+      const midX = (x1 + x2) * 0.5;
+      const midY = (y1 + y2) * 0.5;
+      const col = Math.max(0, Math.min(FOG_COLS - 1, Math.floor(midX / FOG_CELL)));
+      const row = Math.max(0, Math.min(FOG_ROWS - 1, Math.floor(midY / FOG_CELL)));
+      if (this.fogPlayer[row * FOG_COLS + col] === 0) {
+        return { x1, y1, x2, y2, cost, valid: false, reason: 'Setor sob névoa de guerra', snappedBuildingIds };
+      }
+    }
+
+    if (this.economy[team].supply < cost) {
+      return {
+        x1,
+        y1,
+        x2,
+        y2,
+        cost,
+        valid: false,
+        reason: `Supply insuficiente (${cost} necessários)`,
+        snappedBuildingIds,
+      };
+    }
+
+    return { x1, y1, x2, y2, cost, valid: true, reason: null, snappedBuildingIds };
+  }
+
+  public placeTrenchLine(
+    team: 'player' | 'enemy',
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number
+  ): TrenchSegment | null {
+    const check = this.validateTrenchLine(team, x1, y1, x2, y2);
+    if (!check.valid) {
+      if (team === 'player') {
+        tacticalAudio.playError();
+        this.notify(check.reason || 'Traçado de trincheira inválido', 'warn');
+      }
+      return null;
+    }
+
+    this.economy[team].supply -= check.cost;
+    const dx = check.x2 - check.x1;
+    const dy = check.y2 - check.y1;
+    const length = Math.max(1, Math.hypot(dx, dy));
+    const seg: TrenchSegment = {
+      id: this.uid(),
+      team,
+      x1: check.x1,
+      y1: check.y1,
+      x2: check.x2,
+      y2: check.y2,
+      length,
+      normalX: -dy / length,
+      normalY: dx / length,
+      progress: 0,
+      hp: 150,
+      maxHp: 680,
+      activeWorkers: 0,
+      underFirePaused: false,
+      connectedBuildingIds: [...check.snappedBuildingIds],
+    };
+    this.trenchSegments.push(seg);
+
+    if (team === 'player') {
+      tacticalAudio.playOrder();
+      const midX = (seg.x1 + seg.x2) * 0.5;
+      const midY = (seg.y1 + seg.y2) * 0.5;
+      const selBuilders = this.squads.filter(
+        (s) => s.selected && s.team === 'player' && !s.surrendered && s.embarkedVehicleId === null
+      );
+      if (selBuilders.length > 0) {
+        for (const sq of selBuilders) this.assignSquadToTrench(sq, seg);
+      } else {
+        const nearestIdle = this.squads.find(
+          (s) =>
+            s.team === 'player' &&
+            !s.surrendered &&
+            s.embarkedVehicleId === null &&
+            s.order === 'idle' &&
+            Math.hypot(s.x - midX, s.y - midY) < 420
+        );
+        if (nearestIdle) {
+          this.assignSquadToTrench(nearestIdle, seg);
+        } else {
+          this.notify('Traçado marcado! Envie soldados ou engenheiros para cavar a trincheira.', 'info');
+        }
+      }
+    }
+
+    return seg;
+  }
+
+  public assignSquadToBuild(sq: Squad, b: Building) {
+    if (sq.garrisonId !== null) this.ungarrisonSquad(sq);
+    sq.order = 'build';
+    sq.targetBuildingId = b.id;
+    sq.targetTrenchId = null;
+    sq.targetVehicleId = null;
+    sq.targetX = b.x;
+    sq.targetY = b.y;
+    sq.isRetreating = false;
+    sq.speechText = 'Construindo obra!';
+    sq.speechTimer = 2.0;
+  }
+
+  public assignSquadToTrench(sq: Squad, seg: TrenchSegment) {
+    if (sq.garrisonId !== null) this.ungarrisonSquad(sq);
+    sq.order = 'dig';
+    sq.targetTrenchId = seg.id;
+    sq.targetBuildingId = null;
+    sq.targetVehicleId = null;
+    sq.targetX = (seg.x1 + seg.x2) * 0.5;
+    sq.targetY = (seg.y1 + seg.y2) * 0.5;
+    sq.isRetreating = false;
+    sq.speechText = 'Cavando trincheira!';
+    sq.speechTimer = 2.0;
+  }
+
+  public getTeamSquadUsage(team: 'player' | 'enemy'): { active: number; queued: number; total: number; cap: number } {
+    const active = this.squads.filter((s) => s.team === team).length;
+    const queued = this.buildings
+      .filter((b) => b.team === team && b.kind === 'quartel')
+      .reduce((acc, b) => acc + b.productionQueue.filter((q) => q.type === 'squad').length, 0);
+    return { active, queued, total: active + queued, cap: MAX_SQUADS };
+  }
+
+  public queueSquad(team: 'player' | 'enemy', kind: SquadKind): boolean {
+    const faction: FactionId | 'rebel' =
+      kind === 'fpv_rebel' ? 'rebel' : team === 'player' ? this.config.playerFaction : this.config.enemyFaction;
+    const tpl = getSquadTemplateForFaction(kind, faction);
+    const econ = this.economy[team];
+    const usage = this.getTeamSquadUsage(team);
+    if (usage.total >= usage.cap) {
+      if (team === 'player') {
+        tacticalAudio.playError();
+        this.notify(`Teto de pelotões atingido (${usage.total}/${usage.cap}).`, 'warn');
+      }
+      return false;
+    }
+
+    const quartel = this.buildings
+      .filter((b) => b.team === team && b.kind === 'quartel' && b.progress >= 100)
+      .sort((a, b) => a.productionQueue.length - b.productionQueue.length)[0];
+
+    if (!quartel) {
+      if (team === 'player') {
+        tacticalAudio.playError();
+        this.notify('Construa e conclua um Quartel de Infantaria primeiro.', 'warn');
+      }
+      return false;
+    }
+    if (quartel.productionQueue.length >= 5) {
+      if (team === 'player') {
+        tacticalAudio.playError();
+        this.notify('Fila de recrutamento do Quartel cheia (máx. 5).', 'warn');
+      }
+      return false;
+    }
+    if (econ.supply < tpl.costSupply || econ.food < tpl.costFood) {
+      if (team === 'player') {
+        tacticalAudio.playError();
+        this.notify(`Recursos insuficientes para ${tpl.name} (${tpl.costSupply} Sup / ${tpl.costFood} Alim).`, 'warn');
+      }
+      return false;
+    }
+
+    econ.supply -= tpl.costSupply;
+    econ.food -= tpl.costFood;
+    const speedFactor = team === 'player' && this.config.philosophy === 'economica' ? 1.08 : 1.0;
+    const time = tpl.buildTime * speedFactor;
+
+    quartel.productionQueue.push({
+      type: 'squad',
+      key: kind,
+      label: tpl.name,
+      remaining: time,
+      total: time,
+    });
+
+    if (team === 'player') {
+      tacticalAudio.playClick();
+    }
+    return true;
+  }
+
+  public queueVehicle(team: 'player' | 'enemy', vehicleId: string): boolean {
+    const factionId = team === 'player' ? this.config.playerFaction : this.config.enemyFaction;
+    const spec = FACTIONS[factionId].vehicles.find((v) => v.id === vehicleId);
+    if (!spec) return false;
+
+    const activeVeh = this.vehicles.filter((v) => v.team === team).length;
+    const queuedVeh = this.buildings
+      .filter((b) => b.team === team && b.kind === 'oficina')
+      .reduce((acc, b) => acc + b.productionQueue.filter((q) => q.type === 'vehicle').length, 0);
+    if (activeVeh + queuedVeh >= MAX_VEHICLES) {
+      if (team === 'player') {
+        tacticalAudio.playError();
+        this.notify(`Teto de blindados atingido (${MAX_VEHICLES}/${MAX_VEHICLES}).`, 'warn');
+      }
+      return false;
+    }
+
+    const oficina = this.buildings
+      .filter((b) => b.team === team && b.kind === 'oficina' && b.progress >= 100)
+      .sort((a, b) => a.productionQueue.length - b.productionQueue.length)[0];
+
+    if (!oficina) {
+      if (team === 'player') {
+        tacticalAudio.playError();
+        this.notify('Oficina Blindada operacional necessária (requer Quartel + Fábrica).', 'warn');
+      }
+      return false;
+    }
+    if (oficina.productionQueue.length >= 4) {
+      if (team === 'player') {
+        tacticalAudio.playError();
+        this.notify('Fila da Oficina cheia.', 'warn');
+      }
+      return false;
+    }
+    const econ = this.economy[team];
+    if (econ.supply < spec.costSupply || econ.fuel < spec.costFuel) {
+      if (team === 'player') {
+        tacticalAudio.playError();
+        this.notify(`Falta Supply (${spec.costSupply}) ou Combustível (${spec.costFuel}) para ${spec.name}.`, 'warn');
+      }
+      return false;
+    }
+
+    econ.supply -= spec.costSupply;
+    econ.fuel -= spec.costFuel;
+    oficina.productionQueue.push({
+      type: 'vehicle',
+      key: vehicleId,
+      label: spec.name,
+      remaining: spec.buildTime,
+      total: spec.buildTime,
+    });
+    if (team === 'player') tacticalAudio.playClick();
+    return true;
+  }
+
+  public callAircraft(team: 'player' | 'enemy', aircraftId: string, targetX: number, targetY: number): boolean {
+    const hasHeliponto = this.buildings.some(
+      (b) => b.team === team && (b.kind === 'heliponto' || b.kind === 'pista') && b.progress >= 100
+    );
+    if (!hasHeliponto) {
+      if (team === 'player') {
+        tacticalAudio.playError();
+        this.notify('Construa um Heliponto & Pista Tática para liberar apoio aéreo.', 'warn');
+      }
+      return false;
+    }
+
+    const factionId = team === 'player' ? this.config.playerFaction : this.config.enemyFaction;
+    const spec = FACTIONS[factionId].aircraft.find((a) => a.id === aircraftId);
+    if (!spec) return false;
+
+    const cd = this.airCooldowns[team][aircraftId] ?? 0;
+    if (cd > 0) {
+      if (team === 'player') {
+        tacticalAudio.playError();
+        this.notify(`${spec.name} em recarga (${Math.ceil(cd)}s).`, 'warn');
+      }
+      return false;
+    }
+
+    const econ = this.economy[team];
+    if (econ.supply < spec.costSupply || econ.fuel < spec.costFuel) {
+      if (team === 'player') {
+        tacticalAudio.playError();
+        this.notify(`Recursos insuficientes para chamar ${spec.name}.`, 'warn');
+      }
+      return false;
+    }
+
+    econ.supply -= spec.costSupply;
+    econ.fuel -= spec.costFuel;
+
+    const hasPista = this.buildings.some((b) => b.team === team && b.kind === 'pista' && b.progress >= 100);
+    this.airCooldowns[team][aircraftId] = hasPista ? spec.cooldown * 0.7 : spec.cooldown;
+
+    const fromLeft = team === 'player' ? this.config.playerSide === 'west' : this.config.playerSide === 'east';
+    const startX = fromLeft ? -160 : WORLD_WIDTH + 160;
+    const endX = fromLeft ? WORLD_WIDTH + 220 : -220;
+    const startY = Math.max(200, Math.min(WORLD_HEIGHT - 200, targetY + (Math.random() - 0.5) * 400));
+    const endY = Math.max(200, Math.min(WORLD_HEIGHT - 200, targetY + (Math.random() - 0.5) * 400));
+
+    this.aircraft.push({
+      id: this.uid(),
+      team,
+      spec,
+      x: startX,
+      y: startY,
+      startX,
+      startY,
+      targetX,
+      targetY,
+      endX,
+      endY,
+      angle: Math.atan2(targetY - startY, targetX - startX),
+      hp: spec.maxHp,
+      maxHp: spec.maxHp,
+      payloadDelivered: false,
+      progress: 0,
+      alive: true,
+    });
+
+    if (team === 'player') {
+      tacticalAudio.playOrder();
+      this.notify(`${spec.name} em rota para coordenadas (${Math.round(targetX)}, ${Math.round(targetY)}).`, 'info');
+    }
+    return true;
+  }
+
+  public callNationSupplyDrop(team: 'player' | 'enemy'): boolean {
+    const econ = this.economy[team];
+    if (econ.nationDropsUsed >= econ.nationDropMax) {
+      if (team === 'player') {
+        tacticalAudio.playError();
+        this.notify('Teto de suprimentos de emergência da nação atingido (3/3).', 'warn');
+      }
+      return false;
+    }
+    if (econ.nationDropCooldown > 0) {
+      if (team === 'player') {
+        tacticalAudio.playError();
+        this.notify(`Aguarde ${Math.ceil(econ.nationDropCooldown)}s para próximo comboio nacional.`, 'warn');
+      }
+      return false;
+    }
+    if (econ.food < 40) {
+      if (team === 'player') {
+        tacticalAudio.playError();
+        this.notify('Requer 40 de Alimento para requisitar carga aérea nacional.', 'warn');
+      }
+      return false;
+    }
+
+    econ.food -= 40;
+    econ.supply = Math.min(econ.maxSupply, econ.supply + 210);
+    econ.nationDropsUsed++;
+    econ.nationDropCooldown = 55;
+    if (team === 'player') {
+      tacticalAudio.playAlert();
+      this.notify(`Suprimento nacional entregue (+210 Supply). Restam ${econ.nationDropMax - econ.nationDropsUsed}.`, 'success');
+    }
+    return true;
+  }
+
+  public negotiateRebels(): boolean {
+    if (this.config.philosophy === 'implacavel') {
+      tacticalAudio.playError();
+      this.notify('Doutrina Implacável bloqueia negociações com rebeldes.', 'warn');
+      return false;
+    }
+    if (this.rebelDiplomacy.relation === 'allied') {
+      this.notify('Rebeldes já operam como aliados táticos.', 'info');
+      return false;
+    }
+    if (this.rebelDiplomacy.bribeCooldown > 0) {
+      tacticalAudio.playError();
+      this.notify(`Canal diplomático em espera (${Math.ceil(this.rebelDiplomacy.bribeCooldown)}s).`, 'warn');
+      return false;
+    }
+
+    const discount = this.config.philosophy === 'humanitaria' ? 0.7 : 1.0;
+    const costSupply = Math.round(130 * discount);
+    const costFood = Math.round(60 * discount);
+
+    if (this.economy.player.supply < costSupply || this.economy.player.food < costFood) {
+      tacticalAudio.playError();
+      this.notify(`Acordo requer ${costSupply} Supply e ${costFood} Alimento.`, 'warn');
+      return false;
+    }
+
+    this.economy.player.supply -= costSupply;
+    this.economy.player.food -= costFood;
+    this.rebelDiplomacy.bribeCooldown = 25;
+    this.rebelDiplomacy.trust = Math.min(100, this.rebelDiplomacy.trust + 45);
+
+    if (this.rebelDiplomacy.trust >= 90) {
+      this.rebelDiplomacy.relation = 'allied';
+      this.notify('Aliança Rebelde firmada! Guerrilheiros agora defendem suas posições.', 'success');
+    } else if (this.rebelDiplomacy.trust >= 45) {
+      this.rebelDiplomacy.relation = 'truce';
+      this.notify('Trégua com Rebeldes! Eles não abrirão fogo contra suas tropas.', 'success');
+    }
+    tacticalAudio.playOrder();
+    return true;
+  }
+
+  public spawnStressSquads(count = 20) {
+    const pBase = this.config.playerSide === 'west' ? this.westBase : this.eastBase;
+    const dir = this.config.playerSide === 'west' ? 1 : -1;
+    for (let i = 0; i < count; i++) {
+      const col = i % 5;
+      const row = Math.floor(i / 5);
+      const sx = pBase.x + dir * (220 + col * 85);
+      const sy = pBase.y - 260 + row * 95;
+      this.spawnSquad('player', i % 4 === 0 ? 'morteiros' : 'fuzileiros', sx, sy);
+    }
+    this.notify(`Reforço de estresse implantado (+${count * 10} soldados ativos).`, 'info');
+  }
+
+  public spawnSquad(team: TeamId, kind: SquadKind, x: number, y: number, rallyX?: number, rallyY?: number): Squad {
+    const faction: FactionId | 'rebel' =
+      kind === 'fpv_rebel' ? 'rebel' : team === 'player' ? this.config.playerFaction : this.config.enemyFaction;
+    const tpl = getSquadTemplateForFaction(kind, faction);
+    return this.spawnCustomSquad(team, faction, kind, tpl.name, x, y, tpl.roles, 300, rallyX, rallyY);
+  }
+
+  private spawnCustomSquad(
+    team: TeamId,
+    faction: FactionId | 'rebel',
+    kind: SquadKind,
+    name: string,
+    x: number,
+    y: number,
+    roles: SoldierRole[],
+    alertRadius: number,
+    rallyX?: number,
+    rallyY?: number,
+    forcedRanks?: VeterancyRank[]
+  ): Squad {
+    const squadId = this.uid();
+    const soldiers: Soldier[] = roles.map((role, idx) => {
+      const stats = ROLE_STATS[role];
+      const profile = createUniqueSoldierProfile(faction, role, forcedRanks?.[idx], idx);
+      const maxMag =
+        role === 'mg'
+          ? 28
+          : role === 'sniper'
+          ? 5
+          : role === 'rocket' || role === 'manpads' || role === 'rebelde_rpg' || role === 'rebelde_aa' || role === 'morteiro' || role === 'fpv'
+          ? 1
+          : role === 'granadeiro'
+          ? 6
+          : 12;
+      const cols = Math.min(4, Math.max(2, Math.ceil(roles.length / 2)));
+      const col = idx % cols;
+      const row = Math.floor(idx / cols);
+      const stagger = row % 2 === 1 ? 8 : -4;
+      const ox = (col - (cols - 1) / 2) * 19 + stagger + (Math.random() - 0.5) * 9;
+      const oy = (row - 0.5) * 18 + (Math.random() - 0.5) * 8;
+      const baseAngle = team === 'enemy' ? Math.PI : 0;
+      return {
+        id: this.uid(),
+        squadId,
+        team,
+        role,
+        name: profile.name,
+        rank: profile.rank,
+        xp: profile.xp,
+        moral: profile.moral,
+        accuracy: profile.accuracy,
+        courage: profile.courage,
+        trait: profile.trait,
+        skinTone: profile.skinTone,
+        helmetVariant: profile.helmetVariant,
+        packVariant: profile.packVariant,
+        action: 'idle',
+        recoilTimer: 0,
+        reloadTimer: 0,
+        ammoInMag: maxMag,
+        maxMag,
+        workAnimPhase: Math.random() * Math.PI * 2,
+        dragTargetId: null,
+        x: x + ox,
+        y: y + oy,
+        vx: 0,
+        vy: 0,
+        angle: baseAngle + (Math.random() - 0.5) * 0.5,
+        hp: stats.hp,
+        maxHp: stats.hp,
+        state: 'alive',
+        downedTimer: 0,
+        inCover: false,
+        directionalCover: 0,
+        suppressed: 0,
+        fireCooldown: Math.random() * 0.5,
+        walkPhase: Math.random() * Math.PI * 2,
+        heightScale: 0.94 + Math.random() * 0.14,
+        colorJitter: (Math.random() - 0.5) * 0.12,
+        healingTargetId: null,
+        droneStock: role === 'fpv' ? (faction === 'china' ? 4 : 3) : 0,
+        droneRecharge: 0,
+      };
+    });
+
+    const hasRally = rallyX !== undefined && rallyY !== undefined;
+    const baseMoral = team === 'player' && this.config.philosophy === 'implacavel' ? 90 : 100;
+
+    const squad: Squad = {
+      id: squadId,
+      team,
+      faction,
+      kind,
+      name,
+      soldiers,
+      x,
+      y,
+      targetX: hasRally ? rallyX : x,
+      targetY: hasRally ? rallyY : y,
+      order: hasRally ? 'attack_move' : 'idle',
+      stance: 'agressiva',
+      moral: baseMoral,
+      ammo: 100,
+      maxAmmo: 100,
+      xp: 0,
+      veterancy: 0,
+      selected: false,
+      garrisonId: null,
+      garrisonTransition: 'none',
+      garrisonDoorX: x,
+      garrisonDoorY: y,
+      garrisonTransitionTimer: 0,
+      embarkedVehicleId: null,
+      smokeCooldown: 0,
+      digProgress: 0,
+      targetBuildingId: null,
+      targetTrenchId: null,
+      targetVehicleId: null,
+      homePostX: x,
+      homePostY: y,
+      alertRadius,
+      isRetreating: false,
+      surrendered: false,
+      prisonerOwner: null,
+      prisonerEscapeTimer: 0,
+      prisonerRewarded: false,
+      speechText: null,
+      speechTimer: 0,
+    };
+
+    this.squads.push(squad);
+    return squad;
+  }
+
+  public spawnVehicle(team: 'player' | 'enemy', spec: VehicleSpec, x: number, y: number, rallyX?: number, rallyY?: number): Vehicle {
+    const faction = team === 'player' ? this.config.playerFaction : this.config.enemyFaction;
+    const v: Vehicle = {
+      id: this.uid(),
+      team,
+      faction,
+      spec,
+      x,
+      y,
+      angle: team === 'enemy' ? Math.PI : 0,
+      turretAngle: team === 'enemy' ? Math.PI : 0,
+      targetX: rallyX ?? x,
+      targetY: rallyY ?? y,
+      hp: spec.maxHp,
+      fuel: spec.fuelCapacity,
+      selected: false,
+      passengerSquadIds: [],
+      fireCooldown: 0,
+      isMoving: rallyX !== undefined,
+      inWater: false,
+      xp: 0,
+      veterancy: 0,
+      order: rallyX !== undefined ? 'attack_move' : 'idle',
+    };
+    this.vehicles.push(v);
+    return v;
+  }
+
+  // Player selection & commands
+  public clearSelection() {
+    for (const s of this.squads) s.selected = false;
+    for (const v of this.vehicles) v.selected = false;
+    for (const b of this.buildings) b.selected = false;
+  }
+
+  public selectSquadById(id: number, additive = false) {
+    if (!additive) this.clearSelection();
+    const sq = this.squads.find((s) => s.id === id && s.team === 'player');
+    if (sq) {
+      sq.selected = true;
+      tacticalAudio.playClick();
+    }
+  }
+
+  public selectVehicleById(id: number, additive = false) {
+    if (!additive) this.clearSelection();
+    const veh = this.vehicles.find((v) => v.id === id && v.team === 'player');
+    if (veh) {
+      veh.selected = true;
+      tacticalAudio.playClick();
+    }
+  }
+
+  public selectInBox(x1: number, y1: number, x2: number, y2: number, additive: boolean) {
+    const minX = Math.min(x1, x2);
+    const maxX = Math.max(x1, x2);
+    const minY = Math.min(y1, y2);
+    const maxY = Math.max(y1, y2);
+    const isClick = maxX - minX < 14 && maxY - minY < 14;
+
+    if (!additive) this.clearSelection();
+
+    let hitAnything = false;
+
+    if (isClick) {
+      const cx = (x1 + x2) * 0.5;
+      const cy = (y1 + y2) * 0.5;
+
+      // Priority 1: Player vehicles
+      for (const v of this.vehicles) {
+        if (v.team !== 'player') continue;
+        if (Math.hypot(v.x - cx, v.y - cy) <= 28) {
+          v.selected = true;
+          hitAnything = true;
+          break;
+        }
+      }
+      // Priority 2: Player squads
+      if (!hitAnything) {
+        let bestSq: Squad | null = null;
+        let bestD = 42;
+        for (const s of this.squads) {
+          if (s.team !== 'player' || s.embarkedVehicleId !== null) continue;
+          const d = Math.hypot(s.x - cx, s.y - cy);
+          if (d < bestD) {
+            bestD = d;
+            bestSq = s;
+          }
+        }
+        if (bestSq) {
+          bestSq.selected = true;
+          hitAnything = true;
+        }
+      }
+      // Priority 3: Player buildings
+      if (!hitAnything) {
+        for (const b of this.buildings) {
+          if (b.team !== 'player') continue;
+          if (Math.abs(cx - b.x) <= b.width * 0.55 && Math.abs(cy - b.y) <= b.height * 0.55) {
+            b.selected = true;
+            hitAnything = true;
+            break;
+          }
+        }
+      }
+    } else {
+      for (const s of this.squads) {
+        if (s.team !== 'player' || s.embarkedVehicleId !== null) continue;
+        if (s.x >= minX && s.x <= maxX && s.y >= minY && s.y <= maxY) {
+          s.selected = true;
+          hitAnything = true;
+        }
+      }
+      for (const v of this.vehicles) {
+        if (v.team !== 'player') continue;
+        if (v.x >= minX && v.x <= maxX && v.y >= minY && v.y <= maxY) {
+          v.selected = true;
+          hitAnything = true;
+        }
+      }
+    }
+
+    if (hitAnything) tacticalAudio.playClick();
+  }
+
+  public issueRightClickOrder(wx: number, wy: number, attackMove = false) {
+    const selSquads = this.squads.filter((s) => s.selected && s.team === 'player');
+    const selVehicles = this.vehicles.filter((v) => v.selected && v.team === 'player');
+    const selBuildings = this.buildings.filter((b) => b.selected && b.team === 'player');
+
+    if (selSquads.length === 0 && selVehicles.length === 0 && selBuildings.length > 0) {
+      for (const b of selBuildings) {
+        b.rallyX = Math.max(60, Math.min(WORLD_WIDTH - 60, wx));
+        b.rallyY = Math.max(60, Math.min(WORLD_HEIGHT - 60, wy));
+      }
+      tacticalAudio.playOrder();
+      this.spawnPing(wx, wy, '#e0b83a');
+      return;
+    }
+
+    if (selSquads.length === 0 && selVehicles.length === 0) return;
+
+    // Check if right-clicked a friendly transport vehicle to embark!
+    const targetTransport = this.vehicles.find(
+      (v) =>
+        v.team === 'player' &&
+        v.spec.capacity > 0 &&
+        v.passengerSquadIds.length < v.spec.capacity &&
+        Math.hypot(v.x - wx, v.y - wy) < 34
+    );
+
+    if (targetTransport && selSquads.length > 0) {
+      const sq = selSquads[0];
+      if (sq.garrisonId !== null) this.ungarrisonSquad(sq);
+      sq.order = 'embark';
+      sq.targetVehicleId = targetTransport.id;
+      sq.targetBuildingId = null;
+      sq.speechText = 'Embarcando!';
+      sq.speechTimer = 2.0;
+      tacticalAudio.playOrder();
+      this.spawnPing(targetTransport.x, targetTransport.y, '#38bdf8');
+      return;
+    }
+
+    // Check if right-clicked an unfinished friendly building to construct it!
+    const unfinishedBuilding = this.buildings.find(
+      (b) =>
+        b.team === 'player' &&
+        b.progress < 100 &&
+        Math.abs(wx - b.x) <= b.width * 0.65 &&
+        Math.abs(wy - b.y) <= b.height * 0.65
+    );
+    if (unfinishedBuilding && selSquads.length > 0 && !attackMove) {
+      for (const sq of selSquads) {
+        this.assignSquadToBuild(sq, unfinishedBuilding);
+      }
+      tacticalAudio.playOrder();
+      this.spawnPing(unfinishedBuilding.x, unfinishedBuilding.y, '#f59e0b');
+      return;
+    }
+
+    // Check if right-clicked a drawn trench segment (unfinished -> dig, completed -> man the trench)
+    const clickedTrench = this.trenchSegments.find(
+      (seg) =>
+        seg.team === 'player' &&
+        this.pointToSegmentInfo(wx, wy, seg.x1, seg.y1, seg.x2, seg.y2).dist <= 26
+    );
+    if (clickedTrench && selSquads.length > 0 && !attackMove) {
+      if (clickedTrench.progress < 100) {
+        for (const sq of selSquads) {
+          this.assignSquadToTrench(sq, clickedTrench);
+        }
+        tacticalAudio.playOrder();
+        this.spawnPing((clickedTrench.x1 + clickedTrench.x2) * 0.5, (clickedTrench.y1 + clickedTrench.y2) * 0.5, '#d97706');
+        return;
+      }
+      for (const sq of selSquads) {
+        if (sq.garrisonId !== null) this.ungarrisonSquad(sq);
+        sq.targetX = (clickedTrench.x1 + clickedTrench.x2) * 0.5;
+        sq.targetY = (clickedTrench.y1 + clickedTrench.y2) * 0.5;
+        sq.order = 'move';
+        sq.targetTrenchId = clickedTrench.id;
+        sq.targetBuildingId = null;
+        sq.targetVehicleId = null;
+      }
+      tacticalAudio.playOrder();
+      this.spawnPing(wx, wy, '#4ade80');
+      return;
+    }
+
+    // Check if right-clicked an urban building to garrison via its doorway!
+    const targetUrban = this.urbanBuildings.find(
+      (ub) =>
+        ub.kind !== 'praca' &&
+        ub.damageState !== 'ruina' &&
+        ub.garrisonSquadIds.length === 0 &&
+        Math.abs(wx - ub.x) <= ub.width * 0.55 &&
+        Math.abs(wy - ub.y) <= ub.height * 0.55
+    );
+
+    if (targetUrban && selSquads.length > 0 && !attackMove) {
+      const sq = selSquads[0];
+      if (sq.garrisonId !== null) this.ungarrisonSquad(sq);
+      const doorX = targetUrban.x;
+      const doorY = targetUrban.y + targetUrban.height * 0.5 + 12;
+      sq.order = 'garrison';
+      sq.targetBuildingId = targetUrban.id;
+      sq.targetTrenchId = null;
+      sq.garrisonDoorX = doorX;
+      sq.garrisonDoorY = doorY;
+      sq.garrisonTransition = 'none';
+      sq.targetX = doorX;
+      sq.targetY = doorY;
+      sq.speechText = 'Entrando pela porta!';
+      sq.speechTimer = 2.2;
+      tacticalAudio.playOrder();
+      this.spawnPing(doorX, doorY, '#60a5fa');
+      return;
+    }
+
+    // Formation spread for multiple selected squads/vehicles
+    const total = selSquads.length + selVehicles.length;
+    let idx = 0;
+
+    for (const sq of selSquads) {
+      if (sq.garrisonId !== null) this.ungarrisonSquad(sq);
+      const offsetAngle = total > 1 ? (idx / total) * Math.PI * 2 : 0;
+      const offsetDist = total > 1 ? 48 : 0;
+      sq.targetX = Math.max(50, Math.min(WORLD_WIDTH - 50, wx + Math.cos(offsetAngle) * offsetDist));
+      sq.targetY = Math.max(50, Math.min(WORLD_HEIGHT - 50, wy + Math.sin(offsetAngle) * offsetDist));
+      sq.order = attackMove ? 'attack_move' : 'move';
+      sq.targetBuildingId = null;
+      sq.targetTrenchId = null;
+      sq.targetVehicleId = null;
+      sq.isRetreating = false;
+      idx++;
+    }
+
+    for (const v of selVehicles) {
+      const offsetAngle = total > 1 ? (idx / total) * Math.PI * 2 : 0;
+      const offsetDist = total > 1 ? 58 : 0;
+      v.targetX = Math.max(50, Math.min(WORLD_WIDTH - 50, wx + Math.cos(offsetAngle) * offsetDist));
+      v.targetY = Math.max(50, Math.min(WORLD_HEIGHT - 50, wy + Math.sin(offsetAngle) * offsetDist));
+      v.order = attackMove ? 'attack_move' : 'move';
+      v.isMoving = true;
+      idx++;
+    }
+
+    tacticalAudio.playOrder();
+    this.spawnPing(wx, wy, attackMove ? '#ef4444' : '#4ade80');
+  }
+
+  public setSelectedStance(stance: Stance) {
+    for (const s of this.squads) {
+      if (s.selected && s.team === 'player') {
+        s.stance = stance;
+        s.speechText =
+          stance === 'agressiva' ? 'Fogo livre!' : stance === 'defensiva' ? 'Manter posição' : 'Furtivo';
+        s.speechTimer = 1.8;
+      }
+    }
+    tacticalAudio.playClick();
+  }
+
+  public triggerSelectedSmoke() {
+    let used = false;
+    for (const s of this.squads) {
+      if (s.selected && s.team === 'player' && s.smokeCooldown <= 0 && s.embarkedVehicleId === null) {
+        s.smokeCooldown = 28;
+        this.smokes.push({
+          x: s.x,
+          y: s.y,
+          radius: 92,
+          life: 11,
+          maxLife: 11,
+        });
+        s.speechText = 'Fumaça lançada!';
+        s.speechTimer = 2.0;
+        used = true;
+      }
+    }
+    if (used) tacticalAudio.playOrder();
+  }
+
+  public triggerSelectedUngarrisonOrDisembark() {
+    for (const s of this.squads) {
+      if (s.selected && s.team === 'player' && s.garrisonId !== null) {
+        this.ungarrisonSquad(s);
+      }
+    }
+    for (const v of this.vehicles) {
+      if (v.selected && v.team === 'player' && v.passengerSquadIds.length > 0) {
+        this.disembarkVehicle(v);
+      }
+    }
+    tacticalAudio.playOrder();
+  }
+
+  public triggerEngineerDigTrench() {
+    for (const s of this.squads) {
+      if (s.selected && s.team === 'player' && s.kind === 'engenharia' && s.embarkedVehicleId === null) {
+        const seg = this.placeTrenchLine('player', s.x - 45, s.y, s.x + 45, s.y);
+        if (seg) {
+          this.assignSquadToTrench(s, seg);
+        }
+        return;
+      }
+    }
+  }
+
+  private ungarrisonSquad(sq: Squad) {
+    if (sq.garrisonId === null) return;
+    const ub = this.urbanBuildings.find((u) => u.id === sq.garrisonId);
+    if (ub) {
+      ub.garrisonSquadIds = ub.garrisonSquadIds.filter((id) => id !== sq.id);
+      const doorX = ub.x;
+      const doorY = ub.y + ub.height * 0.5 + 10;
+      const exitY = doorY + 22;
+      sq.x = doorX;
+      sq.y = exitY;
+      sq.targetX = doorX;
+      sq.targetY = exitY + 10;
+      sq.garrisonDoorX = doorX;
+      sq.garrisonDoorY = doorY;
+      sq.garrisonTransition = 'exiting';
+      sq.garrisonTransitionTimer = 0.6;
+      for (let i = 0; i < sq.soldiers.length; i++) {
+        if (sq.soldiers[i].state === 'alive') {
+          sq.soldiers[i].x = doorX + ((i % 3) - 1) * 7;
+          sq.soldiers[i].y = doorY + (i * 2.5);
+          sq.soldiers[i].action = 'exiting';
+        }
+      }
+    }
+    sq.garrisonId = null;
+    sq.order = 'idle';
+  }
+
+  private disembarkVehicle(v: Vehicle) {
+    if (v.inWater) {
+      this.notify('Aguarde o blindado sair da água para desembarcar o pelotão.', 'warn');
+      return;
+    }
+    for (const sqId of v.passengerSquadIds) {
+      const sq = this.squads.find((s) => s.id === sqId);
+      if (!sq) continue;
+      sq.embarkedVehicleId = null;
+      const dropX = v.x - Math.cos(v.angle) * 42;
+      const dropY = v.y - Math.sin(v.angle) * 42;
+      sq.x = dropX;
+      sq.y = dropY;
+      sq.targetX = dropX;
+      sq.targetY = dropY;
+      sq.order = 'idle';
+      sq.selected = true;
+      for (let i = 0; i < sq.soldiers.length; i++) {
+        const sol = sq.soldiers[i];
+        if (sol.state !== 'dead') {
+          sol.x = dropX + ((i % 5) - 2) * 14;
+          sol.y = dropY + Math.floor(i / 5) * 14;
+        }
+      }
+    }
+    v.passengerSquadIds = [];
+  }
+
+  private spawnPing(x: number, y: number, color: string) {
+    this.particles.push({
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      size: 6,
+      endSize: 38,
+      color,
+      alpha: 0.9,
+      life: 0.45,
+      maxLife: 0.45,
+      kind: 'ring',
+    });
+  }
+
+  // Main fixed simulation tick
+  public update(rawDt: number) {
+    if (this.paused || this.gameOver) return;
+    const dt = Math.min(0.05, rawDt) * this.speedMultiplier;
+    this.time += dt;
+    this.timeOfDay = (this.timeOfDay + dt * 0.018) % 24;
+
+    this.updateEconomyAndBuildings(dt);
+    this.updateFarms(dt);
+    this.updateSquads(dt);
+    this.updateVehicles(dt);
+    this.updateAircraft(dt);
+    this.updateFpvDrones(dt);
+    this.updateProjectiles(dt);
+    this.updateParticlesAndSmokes(dt);
+    this.updateIntelReveals(dt);
+    this.updateCapturePointsAndTickets(dt);
+    this.updateCivilians(dt);
+    this.updateAICommander(dt);
+
+    this.fogTick++;
+    if (this.fogTick % 4 === 0) {
+      this.updateFogOfWar();
+    }
+
+    this.checkVictory();
+  }
+
+  private updateEconomyAndBuildings(dt: number) {
+    for (const team of ['player', 'enemy'] as const) {
+      const econ = this.economy[team];
+      econ.nationDropCooldown = Math.max(0, econ.nationDropCooldown - dt);
+
+      for (const key of Object.keys(this.airCooldowns[team])) {
+        this.airCooldowns[team][key] = Math.max(0, this.airCooldowns[team][key] - dt);
+      }
+
+      const galpoes = this.buildings.filter((b) => b.team === team && b.kind === 'galpao' && b.progress >= 100).length;
+      const pistas = this.buildings.filter((b) => b.team === team && b.kind === 'pista' && b.progress >= 100).length;
+      const fabricas = this.buildings.filter((b) => b.team === team && b.kind === 'fabrica_municao' && b.progress >= 100);
+
+      econ.maxSupply = 900 + galpoes * 250;
+      econ.fuelIncomePerMin = 15 + pistas * 10;
+      econ.fuel = Math.min(400, econ.fuel + (econ.fuelIncomePerMin / 60) * dt);
+
+      // Decay recent physical convoy rate tracker smoothly (60s rolling average)
+      this.convoyRateTracker[team] = Math.max(0, this.convoyRateTracker[team] * Math.exp(-dt / 45));
+
+      // Munition factories refine physically delivered Food -> extra Supply (NO passive free supply trickle!)
+      let factoryRatePerMin = 0;
+      for (const _fab of fabricas) {
+        if (econ.food > 0.5) {
+          const foodConsumed = Math.min(econ.food, (22 / 60) * dt);
+          econ.food -= foodConsumed;
+          factoryRatePerMin += 70;
+          econ.supply = Math.min(econ.maxSupply, econ.supply + (70 / 60) * dt);
+        }
+      }
+      econ.supplyIncomePerMin = Math.round(factoryRatePerMin + this.convoyRateTracker[team]);
+    }
+
+    if (this.rebelDiplomacy.bribeCooldown > 0) {
+      this.rebelDiplomacy.bribeCooldown = Math.max(0, this.rebelDiplomacy.bribeCooldown - dt);
+    }
+
+    // Update worker-only building construction, production queues, and defensive turrets
+    for (const b of this.buildings) {
+      if (b.progress < 100) {
+        const spec = BUILDING_SPECS[b.kind];
+        const econBonus = b.team === 'player' && this.config.philosophy === 'economica' ? 1.2 : 1.0;
+
+        let activeWorkers = 0;
+        let totalWorkerWeight = 0;
+        let pausedUnderFire = false;
+
+        for (const sq of this.squads) {
+          if (sq.team !== b.team || sq.surrendered || sq.isRetreating || sq.embarkedVehicleId !== null || sq.garrisonId !== null) {
+            continue;
+          }
+          const assignedToThis = sq.order === 'build' && sq.targetBuildingId === b.id;
+          const idleNearby = sq.order === 'idle' && Math.hypot(sq.x - b.x, sq.y - b.y) < 120;
+          if (!assignedToThis && !idleNearby) continue;
+
+          for (const sol of sq.soldiers) {
+            if (sol.state !== 'alive') continue;
+            const d = Math.hypot(sol.x - b.x, sol.y - b.y);
+            if (d > Math.max(b.width, b.height) * 0.65 + 75) continue;
+
+            const pauseThresh =
+              sol.trait === 'nervoso'
+                ? 0.22
+                : sol.trait === 'calmo_sob_fogo' || sol.trait === 'veterano_trincheira'
+                ? 0.72
+                : 0.45;
+            if (sol.suppressed > pauseThresh) {
+              pausedUnderFire = true;
+              continue;
+            }
+
+            const rankMult = sol.rank === 'recruta' ? 0.62 : sol.rank === 'experiente' ? 1.0 : 1.55;
+            const roleMult = sol.role === 'engenheiro' ? 1.85 : 1.0;
+            const traitMult = sol.trait === 'veterano_trincheira' ? 1.25 : 1.0;
+            activeWorkers++;
+            totalWorkerWeight += rankMult * roleMult * traitMult;
+          }
+        }
+
+        b.activeWorkers = activeWorkers;
+        b.underFirePaused = pausedUnderFire && activeWorkers === 0;
+
+        if (activeWorkers > 0) {
+          const workerFactor = Math.min(2.4, totalWorkerWeight * 0.22);
+          const rate = (100 / Math.max(2, spec.buildTime)) * econBonus * workerFactor;
+          b.progress = Math.min(100, b.progress + rate * dt);
+          b.hp = Math.min(b.maxHp, b.hp + (b.maxHp * 0.75 * rate * dt) / 100);
+          if (b.progress >= 100) {
+            if (b.team === 'player') {
+              this.notify(`${b.name} concluída e operacional.`, 'success');
+            }
+            for (const sq of this.squads) {
+              if (sq.order === 'build' && sq.targetBuildingId === b.id) {
+                sq.order = 'idle';
+                sq.targetBuildingId = null;
+              }
+            }
+          }
+        }
+        continue;
+      }
+
+      b.activeWorkers = 0;
+      b.underFirePaused = false;
+
+      // Production queue
+      if (b.productionQueue.length > 0) {
+        const item = b.productionQueue[0];
+        item.remaining -= dt;
+        if (item.remaining <= 0) {
+          b.productionQueue.shift();
+          const spawnX = b.x + (b.rallyX >= b.x ? b.width * 0.6 + 22 : -(b.width * 0.6 + 22));
+          const spawnY = b.y + 12;
+          if (item.type === 'squad') {
+            this.spawnSquad(b.team, item.key as SquadKind, spawnX, spawnY, b.rallyX, b.rallyY);
+            if (b.team === 'player') this.notify(`${item.label} pronto e marchando para o Rally.`, 'info');
+          } else {
+            const factionId = b.team === 'player' ? this.config.playerFaction : this.config.enemyFaction;
+            const vSpec = FACTIONS[factionId].vehicles.find((v) => v.id === item.key);
+            if (vSpec) {
+              this.spawnVehicle(b.team as 'player' | 'enemy', vSpec, spawnX, spawnY, b.rallyX, b.rallyY);
+              if (b.team === 'player') this.notify(`${item.label} saiu da Oficina.`, 'info');
+            }
+          }
+        }
+      }
+
+      // Medical station healing
+      if (b.kind === 'estacao_medica') {
+        b.workTimer += dt;
+        if (b.workTimer >= 1.0) {
+          b.workTimer = 0;
+          for (const sq of this.squads) {
+            if (sq.team !== b.team || sq.embarkedVehicleId !== null) continue;
+            if (Math.hypot(sq.x - b.x, sq.y - b.y) <= 180) {
+              sq.moral = Math.min(100, sq.moral + 6);
+              for (const sol of sq.soldiers) {
+                if (sol.state === 'downed') {
+                  sol.state = 'alive';
+                  sol.hp = sol.maxHp * 0.65;
+                } else if (sol.state === 'alive' && sol.hp < sol.maxHp) {
+                  sol.hp = Math.min(sol.maxHp, sol.hp + 12);
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // Defensive turrets (posto_mg & bunker_aa)
+      if (b.kind === 'posto_mg') {
+        b.fireCooldown = Math.max(0, b.fireCooldown - dt);
+        if (b.fireCooldown <= 0) {
+          const droneTarget = this.fpvDrones.find(
+            (d) => this.areHostile(b.team, d.team) && Math.hypot(d.x - b.x, d.y - b.y) <= 295
+          );
+          if (droneTarget) {
+            b.fireCooldown = 0.22;
+            this.fireProjectile(b.team, b.x, b.y, droneTarget.x, droneTarget.y, 12, 0, 0, 'tracer_mg', true, undefined, droneTarget.id);
+          } else {
+            const target = this.findNearestGroundEnemy(b.team, b.x, b.y, 275);
+            if (target) {
+              b.fireCooldown = 0.25;
+              this.fireProjectile(b.team, b.x, b.y, target.x, target.y, 13, 3, 0, 'tracer_mg', false);
+            }
+          }
+        }
+      } else if (b.kind === 'bunker_aa') {
+        b.fireCooldown = Math.max(0, b.fireCooldown - dt);
+        if (b.fireCooldown <= 0) {
+          const airTarget = this.aircraft.find(
+            (a) => a.alive && this.areHostile(b.team, a.team) && Math.hypot(a.x - b.x, a.y - b.y) <= 490
+          );
+          if (airTarget) {
+            b.fireCooldown = 1.1;
+            this.fireProjectile(b.team, b.x, b.y, airTarget.x, airTarget.y, 48, 40, 22, 'aa_missile', true, airTarget.id);
+          } else {
+            const droneTarget = this.fpvDrones.find(
+              (d) => this.areHostile(b.team, d.team) && Math.hypot(d.x - b.x, d.y - b.y) <= 430
+            );
+            if (droneTarget) {
+              b.fireCooldown = 0.85;
+              this.fireProjectile(b.team, b.x, b.y, droneTarget.x, droneTarget.y, 32, 0, 12, 'aa_missile', true, undefined, droneTarget.id);
+            }
+          }
+        }
+      }
+    }
+
+    // Update worker-only drawn trench segments
+    this.updateTrenchSegments(dt);
+
+    // Update dedicated supply convoys for Mini Bases Avançadas (FOBs)
+    this.updateFobSupplyLines(dt);
+
+    // Remove destroyed buildings
+    for (let i = this.buildings.length - 1; i >= 0; i--) {
+      const b = this.buildings[i];
+      if (b.hp <= 0) {
+        this.spawnExplosion(b.x, b.y, 55);
+        for (const seg of this.trenchSegments) {
+          seg.connectedBuildingIds = seg.connectedBuildingIds.filter((id) => id !== b.id);
+        }
+        if (b.team === 'player') {
+          this.notify(`ALERTA: ${b.name} foi destruída!`, 'danger');
+        }
+        this.buildings.splice(i, 1);
+      }
+    }
+  }
+
+  private updateTrenchSegments(dt: number) {
+    for (let ti = this.trenchSegments.length - 1; ti >= 0; ti--) {
+      const seg = this.trenchSegments[ti];
+      if (seg.hp <= 0) {
+        this.trenchSegments.splice(ti, 1);
+        continue;
+      }
+
+      if (seg.progress >= 100) {
+        seg.activeWorkers = 0;
+        seg.underFirePaused = false;
+        continue;
+      }
+
+      let activeWorkers = 0;
+      let totalWorkerWeight = 0;
+      let pausedUnderFire = false;
+
+      for (const sq of this.squads) {
+        if (sq.team !== seg.team || sq.surrendered || sq.isRetreating || sq.embarkedVehicleId !== null || sq.garrisonId !== null) {
+          continue;
+        }
+        const assigned = sq.order === 'dig' && sq.targetTrenchId === seg.id;
+        const idleNearby = sq.order === 'idle' && this.pointToSegmentInfo(sq.x, sq.y, seg.x1, seg.y1, seg.x2, seg.y2).dist < 95;
+        if (!assigned && !idleNearby) continue;
+
+        for (const sol of sq.soldiers) {
+          if (sol.state !== 'alive') continue;
+          const info = this.pointToSegmentInfo(sol.x, sol.y, seg.x1, seg.y1, seg.x2, seg.y2);
+          if (info.dist > 85) continue;
+
+          const pauseThresh =
+            sol.trait === 'nervoso'
+              ? 0.22
+              : sol.trait === 'calmo_sob_fogo' || sol.trait === 'veterano_trincheira'
+              ? 0.72
+              : 0.45;
+          if (sol.suppressed > pauseThresh) {
+            pausedUnderFire = true;
+            continue;
+          }
+
+          const rankMult = sol.rank === 'recruta' ? 0.62 : sol.rank === 'experiente' ? 1.0 : 1.55;
+          const roleMult = sol.role === 'engenheiro' ? 1.85 : 1.0;
+          const traitMult = sol.trait === 'veterano_trincheira' ? 1.45 : 1.0;
+          activeWorkers++;
+          totalWorkerWeight += rankMult * roleMult * traitMult;
+        }
+      }
+
+      seg.activeWorkers = activeWorkers;
+      seg.underFirePaused = pausedUnderFire && activeWorkers === 0;
+
+      if (activeWorkers > 0) {
+        const workerFactor = Math.min(2.6, totalWorkerWeight * 0.24);
+        const rate = (100 / 14) * workerFactor;
+        seg.progress = Math.min(100, seg.progress + rate * dt);
+        seg.hp = Math.min(seg.maxHp, seg.hp + (seg.maxHp * 0.78 * rate * dt) / 100);
+        if (seg.progress >= 100) {
+          if (seg.team === 'player') {
+            this.notify('Linha de trincheira concluída! Cobertura direcional ativa.', 'success');
+          }
+          for (const sq of this.squads) {
+            if (sq.order === 'dig' && sq.targetTrenchId === seg.id) {
+              sq.order = 'idle';
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private updateFobSupplyLines(dt: number) {
+    for (const b of this.buildings) {
+      if (b.kind !== 'base_avancada' || b.progress < 100 || !b.fobSupply) continue;
+      const fob = b.fobSupply;
+      const hub =
+        this.buildings.find((hb) => hb.team === b.team && hb.kind === 'galpao' && hb.progress >= 100) ||
+        this.buildings.find((hb) => hb.team === b.team && hb.kind === 'hq');
+
+      if (fob.truckState !== 'destroyed' && fob.truckHp <= 0) {
+        fob.truckState = 'destroyed';
+        fob.cargo = 0;
+        fob.supplyCut = true;
+        fob.cutTimer = 0;
+        fob.respawnTimer = 24;
+        this.spawnExplosion(fob.truckX, fob.truckY, 32);
+        this.stats.convoysIntercepted++;
+        if (b.team === 'player') {
+          this.notify('Comboio da Mini Base Avançada foi destruído! Falta de munição e queda de moral!', 'danger');
+        } else {
+          this.notify('Comboio da Base Avançada inimiga interceptado!', 'success');
+        }
+        continue;
+      }
+
+      if (fob.truckState === 'destroyed') {
+        fob.respawnTimer -= dt;
+        if (fob.respawnTimer <= 0 && hub) {
+          fob.truckState = 'at_city';
+          fob.truckHp = fob.truckMaxHp;
+          fob.cargo = 0;
+          fob.truckX = hub.x;
+          fob.truckY = hub.y;
+        }
+      } else if (!hub) {
+        fob.supplyCut = true;
+      } else if (fob.truckState === 'at_city') {
+        const dx = hub.x - fob.truckX;
+        const dy = hub.y - fob.truckY;
+        const dist = Math.hypot(dx, dy);
+        if (dist > 28) {
+          fob.truckAngle = Math.atan2(dy, dx);
+          fob.truckX += Math.cos(fob.truckAngle) * 84 * dt;
+          fob.truckY += Math.sin(fob.truckAngle) * 84 * dt;
+        } else {
+          fob.cargo = Math.min(fob.maxCargo, fob.cargo + 32 * dt);
+          if (fob.cargo >= fob.maxCargo) {
+            fob.truckState = 'to_fob';
+          }
+        }
+      } else if (fob.truckState === 'to_fob') {
+        const wp = this.steerAroundRiver(fob.truckX, fob.truckY, b.x, b.y, false);
+        const dx = wp.x - fob.truckX;
+        const dy = wp.y - fob.truckY;
+        fob.truckAngle = Math.atan2(dy, dx);
+        fob.truckX += Math.cos(fob.truckAngle) * 90 * dt;
+        fob.truckY += Math.sin(fob.truckAngle) * 90 * dt;
+        if (Math.hypot(b.x - fob.truckX, b.y - fob.truckY) < 58) {
+          fob.fobAmmo = Math.min(fob.maxFobAmmo, fob.fobAmmo + fob.cargo);
+          fob.cargo = 0;
+          fob.supplyCut = false;
+          fob.cutTimer = 0;
+          fob.truckState = 'to_city';
+        }
+      } else if (fob.truckState === 'to_city') {
+        const wp = this.steerAroundRiver(fob.truckX, fob.truckY, hub.x, hub.y, false);
+        const dx = wp.x - fob.truckX;
+        const dy = wp.y - fob.truckY;
+        fob.truckAngle = Math.atan2(dy, dx);
+        fob.truckX += Math.cos(fob.truckAngle) * 96 * dt;
+        fob.truckY += Math.sin(fob.truckAngle) * 96 * dt;
+        if (Math.hypot(hub.x - fob.truckX, hub.y - fob.truckY) < 52) {
+          fob.truckState = 'at_city';
+        }
+      }
+
+      if (fob.supplyCut) {
+        fob.cutTimer += dt;
+        fob.fobAmmo = Math.max(0, fob.fobAmmo - 3.2 * dt);
+      }
+
+      // Forward ammo supply / cut penalty for friendly squads operating near this FOB
+      for (const sq of this.squads) {
+        if (sq.team !== b.team || sq.surrendered || sq.embarkedVehicleId !== null) continue;
+        if (Math.hypot(sq.x - b.x, sq.y - b.y) <= 265) {
+          if (!fob.supplyCut && fob.fobAmmo >= 15) {
+            sq.ammo = Math.min(sq.maxAmmo, sq.ammo + 10 * dt);
+            fob.fobAmmo = Math.max(0, fob.fobAmmo - 1.4 * dt);
+          } else {
+            sq.ammo = Math.min(sq.ammo, 25);
+            sq.moral = Math.max(8, sq.moral - 2.8 * dt);
+            for (const sol of sq.soldiers) {
+              if (sol.state === 'alive') {
+                sol.moral = Math.max(8, sol.moral - 3.2 * dt);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private updateFarms(dt: number) {
+    for (const farm of this.farms) {
+      // Capture farm ownership by nearby ground presence if neutral
+      if (farm.ownerTeam === 'neutral') {
+        const playerNear = this.squads.some((s) => s.team === 'player' && Math.hypot(s.x - farm.x, s.y - farm.y) < 160);
+        const enemyNear = this.squads.some((s) => s.team === 'enemy' && Math.hypot(s.x - farm.x, s.y - farm.y) < 160);
+        if (playerNear && !enemyNear) {
+          farm.ownerTeam = 'player';
+          this.notify(`${farm.name} capturada! Comboio de alimento ativo.`, 'success');
+        } else if (enemyNear && !playerNear) {
+          farm.ownerTeam = 'enemy';
+        }
+      }
+
+      // Harvester moves back and forth across crop rows
+      const h = farm.harvester;
+      h.phase += dt * 0.42;
+      const rowOffset = Math.sin(h.phase * 2.0) * (farm.width * 0.36);
+      const colOffset = Math.cos(h.phase * 0.5) * (farm.height * 0.25);
+      const nextX = farm.x + rowOffset;
+      const nextY = farm.y + colOffset;
+      h.angle = Math.atan2(nextY - h.y, nextX - h.x);
+      h.x = nextX;
+      h.y = nextY;
+
+      const ownerBonus =
+        farm.ownerTeam === 'player'
+          ? (this.config.philosophy === 'economica' ? 1.3 : 1.0) +
+            this.buildings.filter((b) => b.team === 'player' && b.kind === 'fazenda' && b.progress >= 100).length * 0.25
+          : farm.ownerTeam === 'enemy'
+          ? 1.0 +
+            this.buildings.filter((b) => b.team === 'enemy' && b.kind === 'fazenda' && b.progress >= 100).length * 0.25
+          : 1.0;
+
+      h.storedFood = Math.min(90, h.storedFood + dt * 5.6 * ownerBonus);
+
+      // Convoy truck logic
+      const t = farm.truck;
+      if (t.state === 'destroyed') {
+        t.respawnTimer -= dt;
+        if (t.respawnTimer <= 0) {
+          t.state = 'at_farm';
+          t.hp = t.maxHp;
+          t.cargo = 0;
+          t.x = farm.x + 60;
+          t.y = farm.y + 70;
+        }
+        continue;
+      }
+
+      if (t.hp <= 0) {
+        t.state = 'destroyed';
+        t.cargo = 0; // Destroyed convoy loses all cargo — zero supply delivered!
+        t.respawnTimer = 18;
+        this.spawnExplosion(t.x, t.y, 35);
+        this.stats.convoysIntercepted++;
+        if (farm.ownerTeam === 'player') {
+          this.notify(`Comboio da ${farm.name} foi emboscado! Carga perdida.`, 'danger');
+        } else if (farm.ownerTeam === 'enemy') {
+          this.notify(`Comboio logístico inimigo interceptado — carga perdida!`, 'success');
+        }
+        continue;
+      }
+
+      if (farm.ownerTeam === 'neutral') continue;
+
+      const dropBuilding =
+        this.buildings.find((b) => b.team === farm.ownerTeam && b.kind === 'galpao' && b.progress >= 100) ||
+        this.buildings.find((b) => b.team === farm.ownerTeam && b.kind === 'hq');
+
+      if (!dropBuilding) continue;
+
+      if (t.state === 'at_farm') {
+        const dx = farm.x + 80 - t.x;
+        const dy = farm.y + 65 - t.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist > 14) {
+          t.angle = Math.atan2(dy, dx);
+          t.x += Math.cos(t.angle) * 76 * dt;
+          t.y += Math.sin(t.angle) * 76 * dt;
+        } else if (h.storedFood >= 18) {
+          const load = Math.min(t.maxCargo - t.cargo, h.storedFood);
+          t.cargo += load;
+          h.storedFood -= load;
+          if (t.cargo >= t.maxCargo * 0.72) {
+            t.state = 'to_base';
+          }
+        }
+      } else if (t.state === 'to_base') {
+        const dest = this.steerAroundRiver(t.x, t.y, dropBuilding.x, dropBuilding.y, false);
+        const dx = dest.x - t.x;
+        const dy = dest.y - t.y;
+        const dist = Math.hypot(dx, dy);
+        t.angle = Math.atan2(dy, dx);
+        t.x += Math.cos(t.angle) * 86 * dt;
+        t.y += Math.sin(t.angle) * 86 * dt;
+        if (Math.random() < 0.35) {
+          this.particles.push({
+            x: t.x - Math.cos(t.angle) * 18,
+            y: t.y - Math.sin(t.angle) * 18,
+            vx: (Math.random() - 0.5) * 8,
+            vy: (Math.random() - 0.5) * 8,
+            size: 4,
+            endSize: 11,
+            color: '#9c7853',
+            alpha: 0.45,
+            life: 0.55,
+            maxLife: 0.55,
+            kind: 'dust',
+          });
+        }
+        if (Math.hypot(dropBuilding.x - t.x, dropBuilding.y - t.y) < 62 && dist < 80) {
+          const team = farm.ownerTeam as 'player' | 'enemy';
+          const centerPoint = this.capturePoints.find((cp) => cp.id === 'B');
+          const centerBonus = centerPoint?.owner === team ? 1.3 : 1.0;
+          const postBonus =
+            1.0 +
+            this.buildings.filter((b) => b.team === team && b.kind === 'fazenda' && b.progress >= 100).length * 0.2;
+          const deliveredFood = Math.round(t.cargo);
+          const deliveredSupply = Math.round(t.cargo * 1.85 * centerBonus * postBonus);
+
+          this.economy[team].food += deliveredFood;
+          this.economy[team].supply = Math.min(
+            this.economy[team].maxSupply,
+            this.economy[team].supply + deliveredSupply
+          );
+          this.convoyRateTracker[team] += deliveredSupply * 1.4;
+
+          if (team === 'player') {
+            this.stats.foodHarvested += deliveredFood;
+            this.economy[team].foodIncomePerMin = Math.round(deliveredFood * 2.2);
+          }
+          t.cargo = 0;
+          t.state = 'to_farm';
+        }
+      } else if (t.state === 'to_farm') {
+        const dest = this.steerAroundRiver(t.x, t.y, farm.x + 80, farm.y + 65, false);
+        const dx = dest.x - t.x;
+        const dy = dest.y - t.y;
+        t.angle = Math.atan2(dy, dx);
+        t.x += Math.cos(t.angle) * 94 * dt;
+        t.y += Math.sin(t.angle) * 94 * dt;
+        if (Math.hypot(farm.x + 80 - t.x, farm.y + 65 - t.y) < 28) {
+          t.state = 'at_farm';
+        }
+      }
+    }
+  }
+
+  private steerAroundRiver(x: number, y: number, tx: number, ty: number, amphibious: boolean): { x: number; y: number } {
+    if (amphibious) return { x: tx, y: ty };
+    const riverX = getRiverCenterX(y);
+    const targetRiverX = getRiverCenterX(ty);
+    const crossingWestToEast = x < riverX - 35 && tx > targetRiverX + 35;
+    const crossingEastToWest = x > riverX + 35 && tx < targetRiverX - 35;
+
+    if ((crossingWestToEast || crossingEastToWest) && !isOnBridge(x, y)) {
+      // Pick closest bridge
+      const b0 = BRIDGES[0];
+      const b1 = BRIDGES[1];
+      const d0 = Math.hypot(x - b0.x, y - b0.y) + Math.hypot(tx - b0.x, ty - b0.y);
+      const d1 = Math.hypot(x - b1.x, y - b1.y) + Math.hypot(tx - b1.x, ty - b1.y);
+      const bridge = d0 < d1 ? b0 : b1;
+      const bx = getRiverCenterX(bridge.y);
+      const entrySide = x < bx ? -95 : 95;
+      if (Math.abs(y - bridge.y) > 42 || Math.abs(x - bx) > 100) {
+        return { x: bx + (Math.abs(y - bridge.y) > 45 ? entrySide : 0), y: bridge.y };
+      }
+    }
+    return { x: tx, y: ty };
+  }
+
+  private updateSquads(dt: number) {
+    for (let si = this.squads.length - 1; si >= 0; si--) {
+      const sq = this.squads[si];
+      sq.smokeCooldown = Math.max(0, sq.smokeCooldown - dt);
+      if (sq.speechTimer > 0) {
+        sq.speechTimer -= dt;
+        if (sq.speechTimer <= 0) sq.speechText = null;
+      }
+
+      // Check alive/downed soldiers
+      const aliveSoldiers = sq.soldiers.filter((s) => s.state === 'alive');
+      const activeSoldiers = sq.soldiers.filter((s) => s.state !== 'dead');
+
+      if (activeSoldiers.length === 0) {
+        if (sq.garrisonId !== null) this.ungarrisonSquad(sq);
+        this.squads.splice(si, 1);
+        continue;
+      }
+
+      // If embarked in vehicle, sync position to vehicle
+      if (sq.embarkedVehicleId !== null) {
+        const veh = this.vehicles.find((v) => v.id === sq.embarkedVehicleId);
+        if (!veh) {
+          sq.embarkedVehicleId = null;
+        } else {
+          sq.x = veh.x;
+          sq.y = veh.y;
+          continue;
+        }
+      }
+
+      // Surrendered squad: kneel, raise weapons, wave white flag, can be captured/escorted or escape
+      if (sq.surrendered) {
+        if (sq.garrisonId !== null) this.ungarrisonSquad(sq);
+        sq.selected = false;
+        sq.isRetreating = false;
+
+        // Check capture by non-surrendered player or enemy ground squad within 90px
+        if (sq.prisonerOwner === null) {
+          const capturer = this.squads.find(
+            (other) =>
+              !other.surrendered &&
+              (other.team === 'player' || other.team === 'enemy') &&
+              other.team !== sq.team &&
+              other.embarkedVehicleId === null &&
+              other.soldiers.some((s) => s.state === 'alive') &&
+              Math.hypot(other.x - sq.x, other.y - sq.y) < 92
+          );
+          if (capturer) {
+            sq.prisonerOwner = capturer.team;
+            sq.prisonerEscapeTimer = 28;
+            sq.speechText = 'Prisioneiro capturado!';
+            sq.speechTimer = 2.6;
+            if (capturer.team === 'player') {
+              this.notify(`${sq.name} capturado! Escoltando para a base.`, 'success');
+              tacticalAudio.playOrder();
+            }
+          } else {
+            const hasGuard = this.squads.some(
+              (other) =>
+                !other.surrendered &&
+                other.team !== sq.team &&
+                other.embarkedVehicleId === null &&
+                Math.hypot(other.x - sq.x, other.y - sq.y) < 185
+            );
+            if (hasGuard) {
+              sq.prisonerEscapeTimer = 28;
+            } else {
+              sq.prisonerEscapeTimer -= dt;
+              if (sq.prisonerEscapeTimer <= 0) {
+                if (this.isVisibleTo('player', sq.x, sq.y)) {
+                  this.notify(`Prisioneiros de ${sq.name} escaparam por falta de escolta!`, 'warn');
+                }
+                this.squads.splice(si, 1);
+                continue;
+              }
+            }
+          }
+        } else {
+          // Escorted toward prisonerOwner's Galpão or HQ
+          const guardPresent = this.squads.some(
+            (other) =>
+              !other.surrendered &&
+              other.team === sq.prisonerOwner &&
+              other.embarkedVehicleId === null &&
+              Math.hypot(other.x - sq.x, other.y - sq.y) < 230
+          );
+          const dropBuilding =
+            this.buildings.find((b) => b.team === sq.prisonerOwner && b.kind === 'galpao' && b.progress >= 100) ||
+            this.buildings.find((b) => b.team === sq.prisonerOwner && b.kind === 'hq');
+
+          if (guardPresent || (dropBuilding && Math.hypot(dropBuilding.x - sq.x, dropBuilding.y - sq.y) < 340)) {
+            sq.prisonerEscapeTimer = 28;
+          } else {
+            sq.prisonerEscapeTimer -= dt;
+            if (sq.prisonerEscapeTimer <= 0) {
+              if (sq.prisonerOwner === 'player' || this.isVisibleTo('player', sq.x, sq.y)) {
+                this.notify(`Prisioneiros escoltados fugiram sem vigilância!`, 'warn');
+              }
+              this.squads.splice(si, 1);
+              continue;
+            }
+          }
+
+          if (dropBuilding) {
+            const wp = this.steerAroundRiver(sq.x, sq.y, dropBuilding.x, dropBuilding.y, false);
+            const pdx = wp.x - sq.x;
+            const pdy = wp.y - sq.y;
+            const pdist = Math.hypot(pdx, pdy);
+            if (pdist > 14) {
+              const step = Math.min(pdist, 36 * dt);
+              sq.x += (pdx / pdist) * step;
+              sq.y += (pdy / pdist) * step;
+            }
+            if (Math.hypot(dropBuilding.x - sq.x, dropBuilding.y - sq.y) < 130 && !sq.prisonerRewarded) {
+              sq.prisonerRewarded = true;
+              this.rewardCapturedPrisoners(sq.prisonerOwner, aliveSoldiers.length);
+              this.squads.splice(si, 1);
+              continue;
+            }
+          }
+        }
+
+        // Arrange kneeling/marching prisoners cleanly around squad center
+        for (let i = 0; i < aliveSoldiers.length; i++) {
+          const sol = aliveSoldiers[i];
+          sol.action = 'surrendered';
+          const a = (i / Math.max(1, aliveSoldiers.length)) * Math.PI * 2 + (sq.id % 5) * 0.4;
+          const r = 10 + (i % 2) * 8;
+          const tx = sq.x + Math.cos(a) * r;
+          const ty = sq.y + Math.sin(a) * r;
+          const sdx = tx - sol.x;
+          const sdy = ty - sol.y;
+          const sd = Math.hypot(sdx, sdy);
+          if (sd > 2) {
+            const step = Math.min(sd, 38 * dt);
+            sol.x += (sdx / sd) * step;
+            sol.y += (sdy / sd) * step;
+            sol.walkPhase += dt * 7;
+            sol.angle = Math.atan2(sdy, sdx);
+          }
+        }
+        continue;
+      }
+
+      // Rebel return-to-post behavior: react to ANY hostile force entering alertRadius, return to post when clear
+      if (sq.team === 'rebel') {
+        const threat = this.findNearestGroundEnemy('rebel', sq.homePostX, sq.homePostY, sq.alertRadius);
+        if (threat) {
+          sq.targetX = threat.x;
+          sq.targetY = threat.y;
+          sq.order = 'attack_move';
+        } else if (Math.hypot(sq.x - sq.homePostX, sq.y - sq.homePostY) > 45) {
+          sq.targetX = sq.homePostX;
+          sq.targetY = sq.homePostY;
+          sq.order = 'move';
+        } else {
+          sq.order = 'idle';
+        }
+      }
+
+      // Ammo resupply near HQ/Galpão/Fábrica or when out of direct combat (unless cut off at forward FOB)
+      const nearSupplyHub = this.buildings.some(
+        (b) =>
+          b.team === sq.team &&
+          b.progress >= 100 &&
+          (b.kind === 'hq' || b.kind === 'galpao' || b.kind === 'fabrica_municao') &&
+          Math.hypot(b.x - sq.x, b.y - sq.y) < 240
+      );
+      const nearCutFob = this.buildings.some(
+        (b) =>
+          b.team === sq.team &&
+          b.kind === 'base_avancada' &&
+          b.progress >= 100 &&
+          b.fobSupply &&
+          (b.fobSupply.supplyCut || b.fobSupply.fobAmmo < 15) &&
+          Math.hypot(b.x - sq.x, b.y - sq.y) < 265
+      );
+      if (nearSupplyHub) {
+        sq.ammo = Math.min(sq.maxAmmo, sq.ammo + 12 * dt);
+      } else if (!nearCutFob && !this.findNearestGroundEnemy(sq.team, sq.x, sq.y, 260)) {
+        sq.ammo = Math.min(sq.maxAmmo, sq.ammo + 2.4 * dt);
+      }
+
+      // Morale surrender check (broken moral, out of ammo, or vastly outnumbered/surrounded)
+      if (aliveSoldiers.length > 0 && sq.kind !== 'comandante') {
+        const surrenderChance = this.computeSurrenderChancePerSec(sq, aliveSoldiers.length);
+        if (surrenderChance > 0 && Math.random() < surrenderChance * dt) {
+          this.surrenderSquad(sq);
+          continue;
+        }
+      }
+
+      // Garrisoned squad behavior (windows + firing)
+      if (sq.garrisonId !== null) {
+        const ub = this.urbanBuildings.find((u) => u.id === sq.garrisonId);
+        if (!ub || ub.damageState === 'ruina') {
+          this.ungarrisonSquad(sq);
+        } else {
+          sq.x = ub.x;
+          sq.y = ub.y;
+          for (let wi = 0; wi < aliveSoldiers.length; wi++) {
+            const sol = aliveSoldiers[wi];
+            sol.recoilTimer = Math.max(0, sol.recoilTimer - dt);
+            sol.x = ub.x + ((wi % 3) - 1) * (ub.width * 0.25);
+            sol.y = ub.y + (wi < 3 ? -ub.height * 0.16 : ub.height * 0.22);
+            sol.inCover = true;
+            sol.action = 'garrisoning';
+            this.updateSoldierCombat(sq, sol, dt, true);
+          }
+          continue;
+        }
+      }
+
+      // Exiting doorway transition timer
+      if (sq.garrisonTransition === 'exiting') {
+        sq.garrisonTransitionTimer -= dt;
+        if (sq.garrisonTransitionTimer <= 0) {
+          sq.garrisonTransition = 'none';
+        }
+      }
+
+      // Check embark order arrival
+      if (sq.order === 'embark' && sq.targetVehicleId !== null) {
+        const veh = this.vehicles.find((v) => v.id === sq.targetVehicleId);
+        if (!veh || veh.passengerSquadIds.length >= veh.spec.capacity) {
+          sq.order = 'idle';
+          sq.targetVehicleId = null;
+        } else {
+          sq.targetX = veh.x;
+          sq.targetY = veh.y;
+          if (Math.hypot(sq.x - veh.x, sq.y - veh.y) < 38) {
+            sq.embarkedVehicleId = veh.id;
+            veh.passengerSquadIds.push(sq.id);
+            sq.selected = false;
+            sq.order = 'idle';
+            sq.targetVehicleId = null;
+            veh.selected = true;
+            this.notify(`Esquadrão embarcou em ${veh.spec.name}.`, 'info');
+            continue;
+          }
+        }
+      }
+
+      // Check garrison order arrival through front doorway
+      if (sq.order === 'garrison' && sq.targetBuildingId !== null) {
+        const ub = this.urbanBuildings.find((u) => u.id === sq.targetBuildingId);
+        if (!ub || ub.damageState === 'ruina' || ub.garrisonSquadIds.length > 0) {
+          sq.order = 'idle';
+          sq.garrisonTransition = 'none';
+          sq.targetBuildingId = null;
+        } else {
+          const doorX = ub.x;
+          const doorY = ub.y + ub.height * 0.5 + 10;
+          sq.garrisonDoorX = doorX;
+          sq.garrisonDoorY = doorY;
+          sq.targetX = doorX;
+          sq.targetY = doorY;
+          const distDoor = Math.hypot(sq.x - doorX, sq.y - doorY);
+          if (distDoor < 26) {
+            if (sq.garrisonTransition !== 'entering') {
+              sq.garrisonTransition = 'entering';
+              sq.garrisonTransitionTimer = 0.55;
+            }
+            sq.garrisonTransitionTimer -= dt;
+            for (const sol of aliveSoldiers) {
+              sol.action = 'entering';
+              const sdx = doorX - sol.x;
+              const sdy = doorY - 4 - sol.y;
+              const sd = Math.hypot(sdx, sdy);
+              if (sd > 2) {
+                sol.angle = Math.atan2(sdy, sdx);
+                sol.x += (sdx / sd) * 52 * dt;
+                sol.y += (sdy / sd) * 52 * dt;
+                sol.walkPhase += dt * 10;
+              }
+            }
+            if (sq.garrisonTransitionTimer <= 0) {
+              sq.garrisonId = ub.id;
+              sq.garrisonTransition = 'none';
+              ub.garrisonSquadIds.push(sq.id);
+              ub.ownerTeam = sq.team;
+              sq.order = 'idle';
+              sq.targetBuildingId = null;
+            }
+            continue;
+          }
+        }
+      }
+
+      // Moral recovery, commander aura & veteran calming aura for nearby recruits
+      const hasCmdAura = this.squads.some(
+        (other) =>
+          !other.surrendered &&
+          other.team === sq.team &&
+          other.kind === 'comandante' &&
+          other.embarkedVehicleId === null &&
+          Math.hypot(other.x - sq.x, other.y - sq.y) < 230
+      );
+      if (!nearCutFob) {
+        sq.moral = Math.min(100, sq.moral + dt * (hasCmdAura ? 6.5 : 2.6));
+      }
+
+      const veterans = aliveSoldiers.filter((s) => s.rank === 'veterano');
+      for (const sol of aliveSoldiers) {
+        if (sol.rank === 'recruta') {
+          const nearVet = veterans.some((v) => Math.hypot(v.x - sol.x, v.y - sol.y) < 95);
+          if (nearVet) {
+            sol.moral = Math.min(100, sol.moral + 2.6 * dt);
+            sol.suppressed = Math.max(0, sol.suppressed - 0.18 * dt);
+          }
+        }
+        if (sol.suppressed > 0.25) {
+          const moralDrop =
+            sol.trait === 'nervoso' ? 3.2 : sol.trait === 'calmo_sob_fogo' ? 0.5 : 1.4;
+          sol.moral = Math.max(5, sol.moral - moralDrop * dt);
+        } else if (!nearCutFob) {
+          sol.moral = Math.min(100, sol.moral + 2.2 * dt);
+        }
+      }
+
+      if (sq.moral < 22 && !sq.isRetreating && sq.team !== 'rebel') {
+        sq.isRetreating = true;
+        const retreatBase =
+          sq.team === 'player'
+            ? this.config.playerSide === 'west'
+              ? this.westBase
+              : this.eastBase
+            : this.config.playerSide === 'west'
+            ? this.eastBase
+            : this.westBase;
+        sq.targetX = retreatBase.x;
+        sq.targetY = retreatBase.y;
+        sq.order = 'move';
+        sq.targetBuildingId = null;
+        sq.targetTrenchId = null;
+        sq.speechText = 'Moral baixa! Recuando!';
+        sq.speechTimer = 2.6;
+      } else if (sq.isRetreating && sq.moral > 55) {
+        sq.isRetreating = false;
+      }
+
+      // Update downed soldiers & medic / drag rescue
+      const medic = aliveSoldiers.find((s) => s.role === 'medico');
+      const downedList = sq.soldiers.filter((s) => s.state === 'downed');
+
+      for (const dSol of downedList) {
+        dSol.downedTimer -= dt;
+        if (dSol.downedTimer <= 0) {
+          dSol.state = 'dead';
+          this.recordCasualty(sq.team);
+        }
+      }
+
+      // Target coordinates for build / dig orders
+      let activeWorkBuilding: Building | null = null;
+      let activeDigTrench: TrenchSegment | null = null;
+      if (sq.order === 'build' && sq.targetBuildingId !== null) {
+        activeWorkBuilding = this.buildings.find((b) => b.id === sq.targetBuildingId && b.progress < 100) ?? null;
+        if (!activeWorkBuilding) {
+          sq.order = 'idle';
+          sq.targetBuildingId = null;
+        } else {
+          sq.targetX = activeWorkBuilding.x;
+          sq.targetY = activeWorkBuilding.y;
+        }
+      } else if (sq.order === 'dig' && sq.targetTrenchId !== null) {
+        activeDigTrench = this.trenchSegments.find((t) => t.id === sq.targetTrenchId && t.progress < 100) ?? null;
+        if (!activeDigTrench) {
+          sq.order = 'idle';
+          sq.targetTrenchId = null;
+        } else {
+          sq.targetX = (activeDigTrench.x1 + activeDigTrench.x2) * 0.5;
+          sq.targetY = (activeDigTrench.y1 + activeDigTrench.y2) * 0.5;
+        }
+      }
+
+      // Squad center & movement
+      const tpl = getSquadTemplateForFaction(sq.kind, sq.faction);
+      let squadSpeed = tpl.speed;
+      if (sq.isRetreating) squadSpeed *= 1.24;
+      if (this.config.weather === 'chuva') squadSpeed *= 0.92;
+
+      const waypoint = this.steerAroundRiver(sq.x, sq.y, sq.targetX, sq.targetY, false);
+      const dxSq = waypoint.x - sq.x;
+      const dySq = waypoint.y - sq.y;
+      const distSq = Math.hypot(dxSq, dySq);
+
+      // Pause advance during attack_move if enemy in effective range of the squad
+      let engagePause = false;
+      if (sq.order === 'attack_move' && aliveSoldiers.length > 0) {
+        const maxRange = aliveSoldiers.reduce(
+          (m, s) => Math.max(m, s.role === 'fpv' ? 420 : ROLE_STATS[s.role].range),
+          175
+        );
+        const engageDist = Math.min(390, maxRange * 0.88);
+        const threat = this.findNearestGroundEnemy(sq.team, sq.x, sq.y, engageDist);
+        if (threat) engagePause = true;
+      }
+
+      const stopDist = activeWorkBuilding ? Math.max(activeWorkBuilding.width, activeWorkBuilding.height) * 0.55 + 24 : activeDigTrench ? 28 : 14;
+      const isMoving =
+        distSq > stopDist &&
+        (sq.order === 'move' ||
+          sq.order === 'garrison' ||
+          sq.order === 'embark' ||
+          sq.order === 'build' ||
+          sq.order === 'dig' ||
+          (sq.order === 'attack_move' && !engagePause));
+
+      if (isMoving) {
+        const step = Math.min(distSq, squadSpeed * dt);
+        sq.x += (dxSq / distSq) * step;
+        sq.y += (dySq / distSq) * step;
+      } else if (distSq <= 16 && (sq.order === 'move' || sq.order === 'attack_move')) {
+        sq.order = 'idle';
+      }
+
+      // Choose optional drag rescuer (protetor or closest soldier if downed comrade is out of cover)
+      let draggerId: number | null = null;
+      let dragPatient: Soldier | null = null;
+      if (downedList.length > 0 && sq.order !== 'move') {
+        dragPatient = downedList[0];
+        const protector =
+          aliveSoldiers.find((s) => s.role !== 'medico' && s.trait === 'protetor_esquadrao') ??
+          aliveSoldiers.find((s) => s.role !== 'medico');
+        if (protector && (!medic || Math.hypot(protector.x - dragPatient.x, protector.y - dragPatient.y) < 75)) {
+          draggerId = protector.id;
+        }
+      }
+
+      // Update individual soldiers with natural organic scatter
+      const moveAngle = distSq > 4 ? Math.atan2(dySq, dxSq) : (sq.team === 'enemy' ? Math.PI : 0);
+      const cols = Math.min(4, Math.max(2, Math.ceil(sq.soldiers.length / 2)));
+
+      for (let i = 0; i < sq.soldiers.length; i++) {
+        const sol = sq.soldiers[i];
+        if (sol.state !== 'alive') continue;
+
+        sol.suppressed = Math.max(0, sol.suppressed - dt * 0.35);
+        sol.recoilTimer = Math.max(0, sol.recoilTimer - dt);
+        sol.dragTargetId = null;
+
+        // Medic rescue logic
+        if (sol.role === 'medico' && downedList.length > 0 && sq.order !== 'move') {
+          const patient = downedList[0];
+          const pdx = patient.x - sol.x;
+          const pdy = patient.y - sol.y;
+          const pdist = Math.hypot(pdx, pdy);
+          if (pdist > 14) {
+            sol.angle = Math.atan2(pdy, pdx);
+            sol.x += Math.cos(sol.angle) * squadSpeed * 1.25 * dt;
+            sol.y += Math.sin(sol.angle) * squadSpeed * 1.25 * dt;
+            sol.walkPhase += dt * 12;
+            sol.action = 'running';
+          } else {
+            sol.action = 'dragging';
+            sol.dragTargetId = patient.id;
+            const healSpeed = sq.team === 'player' && this.config.philosophy === 'humanitaria' ? 2.0 : 1.0;
+            patient.downedTimer += dt * (1 + healSpeed);
+            if (Math.random() < 0.2) {
+              this.particles.push({
+                x: patient.x,
+                y: patient.y - 6,
+                vx: 0,
+                vy: -14,
+                size: 4,
+                endSize: 2,
+                color: '#4ade80',
+                alpha: 0.9,
+                life: 0.5,
+                maxLife: 0.5,
+                kind: 'heal',
+              });
+            }
+            if (patient.downedTimer >= 15) {
+              patient.state = 'alive';
+              patient.hp = patient.maxHp * 0.65;
+              sq.speechText = 'Ferido resgatado!';
+              sq.speechTimer = 1.6;
+            }
+          }
+          continue;
+        }
+
+        // Comrade drag-to-cover logic
+        if (sol.id === draggerId && dragPatient) {
+          const pdx = dragPatient.x - sol.x;
+          const pdy = dragPatient.y - sol.y;
+          const pdist = Math.hypot(pdx, pdy);
+          if (pdist > 15) {
+            sol.angle = Math.atan2(pdy, pdx);
+            sol.x += Math.cos(sol.angle) * squadSpeed * 1.1 * dt;
+            sol.y += Math.sin(sol.angle) * squadSpeed * 1.1 * dt;
+            sol.walkPhase += dt * 10;
+            sol.action = 'running';
+          } else {
+            sol.action = 'dragging';
+            sol.dragTargetId = dragPatient.id;
+            sol.workAnimPhase += dt * 6;
+            dragPatient.downedTimer += dt * 0.85;
+            const safeCover = this.findNearestCover(sol.x, sol.y, 130, i) ?? { x: sq.x, y: sq.y };
+            const cdx = safeCover.x - sol.x;
+            const cdy = safeCover.y - sol.y;
+            const cdist = Math.hypot(cdx, cdy);
+            if (cdist > 10) {
+              const pull = Math.min(cdist, 26 * dt);
+              const px = (cdx / cdist) * pull;
+              const py = (cdy / cdist) * pull;
+              sol.x += px;
+              sol.y += py;
+              dragPatient.x = sol.x - (cdx / cdist) * 10;
+              dragPatient.y = sol.y - (cdy / cdist) * 10;
+              sol.angle = Math.atan2(-cdy, -cdx); // faces dragged comrade while walking backward
+              sol.walkPhase += dt * 6.5;
+            }
+          }
+          continue;
+        }
+
+        // Calculate desired organic or work position
+        let desiredX: number;
+        let desiredY: number;
+
+        if (activeWorkBuilding && !isMoving) {
+          const a = (i / Math.max(1, sq.soldiers.length)) * Math.PI * 2;
+          const rx = activeWorkBuilding.width * 0.52 + 16;
+          const ry = activeWorkBuilding.height * 0.52 + 16;
+          desiredX = activeWorkBuilding.x + Math.cos(a) * rx;
+          desiredY = activeWorkBuilding.y + Math.sin(a) * ry;
+        } else if (activeDigTrench && !isMoving) {
+          const t = sq.soldiers.length <= 1 ? 0.5 : i / (sq.soldiers.length - 1);
+          const side = i % 2 === 0 ? 14 : -14;
+          desiredX = activeDigTrench.x1 + (activeDigTrench.x2 - activeDigTrench.x1) * t + activeDigTrench.normalX * side;
+          desiredY = activeDigTrench.y1 + (activeDigTrench.y2 - activeDigTrench.y1) * t + activeDigTrench.normalY * side;
+        } else {
+          const col = i % cols;
+          const row = Math.floor(i / cols);
+          const seed = sq.id * 17.3 + i * 29.7;
+          const stagger = row % 2 === 1 ? 8 : -5;
+          const jitterX = Math.sin(seed) * 7.5;
+          const jitterY = Math.cos(seed * 1.37) * 6.5;
+          const localX = (col - (cols - 1) / 2) * 19 + stagger + jitterX;
+          const localY = (row - 0.5) * 18 + jitterY;
+          const cosA = Math.cos(moveAngle - Math.PI / 2);
+          const sinA = Math.sin(moveAngle - Math.PI / 2);
+          desiredX = sq.x + localX * cosA - localY * sinA;
+          desiredY = sq.y + localX * sinA + localY * cosA;
+        }
+
+        sol.inCover = false;
+        sol.directionalCover = 0;
+
+        // Autonomous seeking of nearby cover when idle or nervous under fire
+        const seekRadius = sol.trait === 'nervoso' && sol.suppressed > 0.25 ? 72 : 38;
+        if (!isMoving && !activeWorkBuilding && !activeDigTrench) {
+          const cover = this.findNearestCover(desiredX, desiredY, seekRadius, i);
+          if (cover) {
+            desiredX = cover.x;
+            desiredY = cover.y;
+            sol.inCover = Math.hypot(sol.x - cover.x, sol.y - cover.y) < 22;
+          }
+        }
+        // Standing inside a completed drawn trench or prefabricated trench gives cover
+        for (const seg of this.trenchSegments) {
+          if (seg.progress < 100) continue;
+          if (this.pointToSegmentInfo(sol.x, sol.y, seg.x1, seg.y1, seg.x2, seg.y2).dist <= 22) {
+            sol.inCover = true;
+            sol.directionalCover = 1;
+            break;
+          }
+        }
+        if (!sol.inCover) {
+          for (const b of this.buildings) {
+            if (
+              b.kind === 'trincheira' &&
+              b.progress >= 100 &&
+              Math.abs(sol.x - b.x) <= b.width * 0.55 &&
+              Math.abs(sol.y - b.y) <= b.height * 0.75
+            ) {
+              sol.inCover = true;
+              break;
+            }
+          }
+        }
+        for (const sm of this.smokes) {
+          if (Math.hypot(sol.x - sm.x, sol.y - sm.y) <= sm.radius) {
+            sol.inCover = true;
+            break;
+          }
+        }
+
+        const sdx = desiredX - sol.x;
+        const sdy = desiredY - sol.y;
+        const sdist = Math.hypot(sdx, sdy);
+        const sprinting = isMoving && (sq.isRetreating || sq.order === 'move');
+
+        if (sdist > 3) {
+          const moveSpd = squadSpeed * (sprinting ? 1.2 : medic && downedList.length > 0 ? 0.9 : 1.08);
+          const step = Math.min(sdist, moveSpd * dt);
+          sol.x += (sdx / sdist) * step;
+          sol.y += (sdy / sdist) * step;
+          sol.walkPhase += dt * (sprinting ? 13 : isMoving ? 10 : 7.5);
+          if (isMoving || sdist > 8) {
+            sol.angle = Math.atan2(sdy, sdx);
+          }
+          if (sq.garrisonTransition !== 'exiting') {
+            sol.action = sprinting ? 'running' : 'walking';
+          }
+        } else if (sq.garrisonTransition !== 'exiting') {
+          sol.action = 'idle';
+        }
+
+        // Building / Trench digging worker animations when positioned on-site
+        const pauseThresh =
+          sol.trait === 'nervoso'
+            ? 0.22
+            : sol.trait === 'calmo_sob_fogo' || sol.trait === 'veterano_trincheira'
+            ? 0.72
+            : 0.45;
+        if (activeDigTrench && sdist <= 28 && sol.suppressed <= pauseThresh) {
+          sol.action = 'digging';
+          sol.workAnimPhase += dt * 8.5;
+          const info = this.pointToSegmentInfo(sol.x, sol.y, activeDigTrench.x1, activeDigTrench.y1, activeDigTrench.x2, activeDigTrench.y2);
+          sol.angle = Math.atan2(info.cy - sol.y, info.cx - sol.x);
+          if (Math.random() < 0.08 && this.particles.length < 340) {
+            this.particles.push({
+              x: sol.x + Math.cos(sol.angle) * 6,
+              y: sol.y + Math.sin(sol.angle) * 6,
+              vx: (Math.random() - 0.5) * 18,
+              vy: -12 - Math.random() * 14,
+              size: 2.2,
+              endSize: 4.5,
+              color: '#735a40',
+              alpha: 0.65,
+              life: 0.35,
+              maxLife: 0.35,
+              kind: 'dust',
+            });
+          }
+        } else if (activeWorkBuilding && sdist <= 32 && sol.suppressed <= pauseThresh) {
+          const carryingCycle = Math.floor(this.time * 0.75 + sol.id) % 3 === 0;
+          sol.action = carryingCycle ? 'carrying' : 'building';
+          sol.workAnimPhase += dt * 8.0;
+          sol.angle = Math.atan2(activeWorkBuilding.y - sol.y, activeWorkBuilding.x - sol.x);
+        }
+
+        // Building collision push-out for non-garrisoned soldiers
+        this.pushOutOfBuildings(sol);
+
+        // Combat (don't fire while carrying material unless under immediate close threat)
+        if (
+          sq.stance !== 'furtiva' &&
+          !sq.isRetreating &&
+          sol.action !== 'digging' &&
+          sol.action !== 'building' &&
+          sol.action !== 'carrying'
+        ) {
+          this.updateSoldierCombat(sq, sol, dt, false);
+        }
+      }
+
+      // Intra-squad pairwise separation so soldiers never stack on one pixel
+      for (let a = 0; a < sq.soldiers.length; a++) {
+        const sa = sq.soldiers[a];
+        if (sa.state !== 'alive') continue;
+        for (let b = a + 1; b < sq.soldiers.length; b++) {
+          const sb = sq.soldiers[b];
+          if (sb.state !== 'alive') continue;
+          const dx = sb.x - sa.x;
+          const dy = sb.y - sa.y;
+          const d = Math.hypot(dx, dy);
+          const minDist = 12;
+          if (d < minDist) {
+            const nx = d > 0.01 ? dx / d : Math.cos(a * 1.7);
+            const ny = d > 0.01 ? dy / d : Math.sin(a * 1.7);
+            const push = (minDist - d) * 0.5;
+            sa.x -= nx * push;
+            sa.y -= ny * push;
+            sb.x += nx * push;
+            sb.y += ny * push;
+          }
+        }
+      }
+    }
+  }
+
+  private updateSoldierCombat(sq: Squad, sol: Soldier, dt: number, garrisoned: boolean) {
+    // Recharge FPV operator drone stock between launches
+    if (sol.role === 'fpv') {
+      const fpvSpec = FPV_SQUAD_SPECS[sq.faction];
+      if (sol.droneStock < 1) {
+        sol.droneRecharge += dt;
+        if (sol.droneRecharge >= fpvSpec.droneReload) {
+          sol.droneStock = 1;
+          sol.droneRecharge = 0;
+        }
+      }
+    }
+
+    // Magazine reload animation & timing
+    if (sol.reloadTimer > 0) {
+      sol.reloadTimer = Math.max(0, sol.reloadTimer - dt);
+      sol.action = 'reloading';
+      if (sol.reloadTimer <= 0) {
+        sol.ammoInMag = sol.maxMag;
+      }
+      return;
+    }
+
+    sol.fireCooldown = Math.max(0, sol.fireCooldown - dt);
+    if (sol.recoilTimer > 0 && sol.action !== 'walking' && sol.action !== 'running') {
+      sol.action = 'firing';
+    }
+    if (sol.fireCooldown > 0) return;
+
+    // Nervous trait hesitates briefly under moderate suppression
+    if (sol.trait === 'nervoso' && sol.suppressed > 0.5 && Math.random() < 0.35) {
+      sol.fireCooldown = 0.28;
+      return;
+    }
+
+    const stats = ROLE_STATS[sol.role];
+    const effectiveRange =
+      sol.role === 'fpv' ? 420 * (garrisoned ? 1.15 : 1.0) : stats.range * (garrisoned ? 1.2 : 1.0);
+
+    // Anti-air check first for MANPADS / rebelde_aa (aircraft + FPV drones)
+    if (stats.antiAir) {
+      const air = this.aircraft.find(
+        (a) => a.alive && this.areHostile(sq.team, a.team) && Math.hypot(a.x - sol.x, a.y - sol.y) <= effectiveRange
+      );
+      if (air) {
+        sol.angle = Math.atan2(air.y - sol.y, air.x - sol.x);
+        sol.fireCooldown = 1 / stats.fireRate;
+        sol.recoilTimer = 0.2;
+        sol.action = 'firing';
+        this.fireProjectile(sq.team, sol.x, sol.y, air.x, air.y, stats.damage, stats.antiArmor, stats.splash, 'aa_missile', true, air.id);
+        return;
+      }
+
+      const drone = this.fpvDrones.find(
+        (d) => this.areHostile(sq.team, d.team) && Math.hypot(d.x - sol.x, d.y - sol.y) <= effectiveRange * 1.12
+      );
+      if (drone) {
+        sol.angle = Math.atan2(drone.y - sol.y, drone.x - sol.x);
+        sol.fireCooldown = 1 / (stats.fireRate * 1.15);
+        sol.recoilTimer = 0.2;
+        sol.action = 'firing';
+        this.fireProjectile(sq.team, sol.x, sol.y, drone.x, drone.y, stats.damage, 0, 12, 'aa_missile', true, undefined, drone.id);
+        return;
+      }
+    }
+
+    // FPV operator launches low-flying FPV drone(s)
+    if (sol.role === 'fpv') {
+      if (sol.droneStock <= 0 || sq.ammo <= 1) return;
+      const fpvTarget = this.findNearestFpvTarget(sq.team, sol.x, sol.y, effectiveRange);
+      if (!fpvTarget) return;
+      const fpvSpec = FPV_SQUAD_SPECS[sq.faction];
+      sol.angle = Math.atan2(fpvTarget.y - sol.y, fpvTarget.x - sol.x);
+      sol.droneStock = 0;
+      sol.droneRecharge = 0;
+      sol.fireCooldown = fpvSpec.droneReload * (0.9 + Math.random() * 0.2);
+      sol.recoilTimer = 0.18;
+      sq.ammo = Math.max(0, sq.ammo - 6);
+      this.launchFpvDrone(sq, sol, fpvTarget);
+      return;
+    }
+
+    if (sq.ammo <= 0.5) return;
+
+    // Ground target selection
+    const target = this.findNearestGroundEnemy(sq.team, sol.x, sol.y, effectiveRange);
+    if (!target) return;
+
+    sol.angle = Math.atan2(target.y - sol.y, target.x - sol.x);
+    sq.ammo = Math.max(0, sq.ammo - (stats.kind === 'mortar' || stats.kind === 'rocket' ? 1.8 : 0.48));
+
+    const vetBonus = 1 + sq.veterancy * 0.12 + (sol.rank === 'veterano' ? 0.12 : sol.rank === 'experiente' ? 0.05 : -0.05);
+    const philRate = sq.team === 'player' && this.config.philosophy === 'implacavel' ? 1.18 : 1.0;
+    const suppFactor = 1 - sol.suppressed * (sol.trait === 'calmo_sob_fogo' ? 0.2 : 0.45);
+    sol.fireCooldown = (1 / (stats.fireRate * vetBonus * philRate * Math.max(0.35, suppFactor))) * (0.9 + Math.random() * 0.2);
+    sol.recoilTimer = 0.16;
+    sol.action = 'firing';
+
+    sol.ammoInMag--;
+    if (sol.ammoInMag <= 0) {
+      sol.reloadTimer = sol.role === 'mg' ? 2.1 : sol.role === 'rocket' || sol.role === 'morteiro' ? 2.3 : 1.5;
+    }
+
+    // Accuracy spread: Recruits scatter more (~1.43x), Veterans shoot tighter (~0.75x)
+    const spreadMult = (1 / Math.max(0.55, sol.accuracy)) * (1 + sol.suppressed * 0.45);
+
+    this.fireProjectile(
+      sq.team,
+      sol.x + Math.cos(sol.angle) * 10,
+      sol.y + Math.sin(sol.angle) * 10,
+      target.x,
+      target.y,
+      stats.damage * vetBonus,
+      stats.antiArmor,
+      stats.splash,
+      stats.kind,
+      false,
+      undefined,
+      undefined,
+      spreadMult
+    );
+
+    if (stats.kind === 'mortar' || stats.kind === 'rocket') {
+      tacticalAudio.playShot(true);
+    } else if (Math.random() < 0.35) {
+      tacticalAudio.playShot(false);
+    }
+  }
+
+  private updateVehicles(dt: number) {
+    for (let vi = this.vehicles.length - 1; vi >= 0; vi--) {
+      const v = this.vehicles[vi];
+      if (v.hp <= 0) {
+        this.spawnExplosion(v.x, v.y, 48);
+        tacticalAudio.playExplosion();
+        if (v.team === 'player') this.stats.playerVehiclesLost++;
+        else if (v.team === 'enemy') this.stats.enemyVehiclesLost++;
+        // Eject passengers with heavy damage
+        for (const sqId of v.passengerSquadIds) {
+          const sq = this.squads.find((s) => s.id === sqId);
+          if (sq) {
+            sq.embarkedVehicleId = null;
+            sq.x = v.x;
+            sq.y = v.y;
+            for (const s of sq.soldiers) {
+              if (s.state === 'alive') s.hp *= 0.45;
+            }
+          }
+        }
+        this.vehicles.splice(vi, 1);
+        continue;
+      }
+
+      v.inWater = isPointInRiver(v.x, v.y);
+
+      // Refuel near HQ or Oficina
+      const nearSupport = this.buildings.some(
+        (b) => b.team === v.team && (b.kind === 'hq' || b.kind === 'oficina') && Math.hypot(b.x - v.x, b.y - v.y) < 170
+      );
+      if (nearSupport) {
+        v.fuel = Math.min(v.spec.fuelCapacity, v.fuel + dt * 16);
+      }
+
+      // Repair by nearby Engenharia squad
+      const engNear = this.squads.some(
+        (s) => s.team === v.team && s.kind === 'engenharia' && s.embarkedVehicleId === null && Math.hypot(s.x - v.x, s.y - v.y) < 95
+      );
+      if (engNear && v.hp < v.spec.maxHp) {
+        v.hp = Math.min(v.spec.maxHp, v.hp + dt * 22);
+      }
+
+      // Rebel patrol vehicle defense around central market post
+      if (v.team === 'rebel') {
+        const threat = this.findNearestGroundEnemy('rebel', 2400, 1310, 340);
+        if (threat) {
+          v.targetX = threat.x;
+          v.targetY = threat.y;
+          v.order = 'attack_move';
+        } else if (Math.hypot(v.x - 2400, v.y - 1310) > 45) {
+          v.targetX = 2400;
+          v.targetY = 1310;
+          v.order = 'move';
+        } else {
+          v.order = 'idle';
+        }
+      }
+
+      // Movement
+      const waypoint = this.steerAroundRiver(v.x, v.y, v.targetX, v.targetY, v.spec.amphibious);
+      const dx = waypoint.x - v.x;
+      const dy = waypoint.y - v.y;
+      const dist = Math.hypot(dx, dy);
+
+      let pauseForTarget = false;
+      if (v.order === 'attack_move') {
+        const enemy = this.findNearestGroundEnemy(v.team, v.x, v.y, v.spec.range * 0.85);
+        if (enemy) pauseForTarget = true;
+      }
+
+      if (dist > 14 && v.fuel > 0 && !pauseForTarget) {
+        v.isMoving = true;
+        const speedMult = v.inWater ? 0.58 : 1.0;
+        const targetAngle = Math.atan2(dy, dx);
+        v.angle = targetAngle;
+        const step = Math.min(dist, v.spec.speed * speedMult * dt);
+        v.x += Math.cos(v.angle) * step;
+        v.y += Math.sin(v.angle) * step;
+        v.fuel = Math.max(0, v.fuel - v.spec.fuelBurnPerSec * dt);
+
+        if (Math.random() < 0.3) {
+          this.particles.push({
+            x: v.x - Math.cos(v.angle) * 20,
+            y: v.y - Math.sin(v.angle) * 20,
+            vx: (Math.random() - 0.5) * 10,
+            vy: (Math.random() - 0.5) * 10,
+            size: v.inWater ? 5 : 4,
+            endSize: 13,
+            color: v.inWater ? '#bae6fd' : '#967452',
+            alpha: 0.45,
+            life: 0.5,
+            maxLife: 0.5,
+            kind: 'dust',
+          });
+        }
+      } else {
+        v.isMoving = false;
+        if (dist <= 16) v.order = 'idle';
+      }
+
+      // Combat
+      v.fireCooldown = Math.max(0, v.fireCooldown - dt);
+      if (v.fireCooldown <= 0) {
+        const target = this.findNearestGroundEnemy(v.team, v.x, v.y, v.spec.range);
+        if (target) {
+          v.turretAngle = Math.atan2(target.y - v.y, target.x - v.x);
+          v.fireCooldown = 1 / v.spec.fireRate;
+          const pKind =
+            v.spec.turretStyle === 'tank'
+              ? 'shell'
+              : v.spec.turretStyle === 'artillery'
+              ? 'mortar'
+              : 'tracer_mg';
+          const splash = v.spec.turretStyle === 'tank' ? 28 : v.spec.turretStyle === 'artillery' ? 54 : 0;
+          this.fireProjectile(
+            v.team,
+            v.x + Math.cos(v.turretAngle) * 20,
+            v.y + Math.sin(v.turretAngle) * 20,
+            target.x,
+            target.y,
+            v.spec.damage,
+            v.spec.antiArmor,
+            splash,
+            pKind,
+            false
+          );
+          if (pKind === 'shell' || pKind === 'mortar') tacticalAudio.playShot(true);
+        } else {
+          v.turretAngle = v.angle;
+        }
+      }
+    }
+  }
+
+  private updateAircraft(dt: number) {
+    for (let i = this.aircraft.length - 1; i >= 0; i--) {
+      const a = this.aircraft[i];
+      if (!a.alive || a.hp <= 0) {
+        this.spawnExplosion(a.x, a.y, 45);
+        tacticalAudio.playExplosion();
+        this.stats.aircraftShotDown++;
+        this.notify(`${a.spec.name} foi abatido por defesa antiaérea!`, a.team === 'player' ? 'danger' : 'success');
+        this.aircraft.splice(i, 1);
+        continue;
+      }
+
+      const destX = a.payloadDelivered ? a.endX : a.targetX;
+      const destY = a.payloadDelivered ? a.endY : a.targetY;
+      const dx = destX - a.x;
+      const dy = destY - a.y;
+      const dist = Math.hypot(dx, dy);
+
+      a.angle = Math.atan2(dy, dx);
+      a.x += Math.cos(a.angle) * a.spec.speed * dt;
+      a.y += Math.sin(a.angle) * a.spec.speed * dt;
+
+      if (!a.payloadDelivered && dist < 55) {
+        a.payloadDelivered = true;
+        this.deliverAircraftPayload(a);
+      }
+
+      if (a.payloadDelivered && (a.x < -250 || a.x > WORLD_WIDTH + 250)) {
+        this.aircraft.splice(i, 1);
+      }
+    }
+  }
+
+  private deliverAircraftPayload(a: AircraftSortie) {
+    if (a.spec.kind === 'supply') {
+      const team = a.team as 'player' | 'enemy';
+      const bonus = a.spec.id === 'c17' ? 190 : a.spec.id === 'y20' ? 195 : 180;
+      this.economy[team].supply = Math.min(this.economy[team].maxSupply, this.economy[team].supply + bonus);
+      this.spawnPing(a.targetX, a.targetY, '#4ade80');
+      if (team === 'player') {
+        this.notify(`Carga aérea entregue (+${bonus} Supply)!`, 'success');
+      }
+    } else if (a.spec.kind === 'radar') {
+      this.spawnPing(a.targetX, a.targetY, '#38bdf8');
+      if (a.team === 'player') {
+        this.notify(`${a.spec.name}: varredura de radar ativa no setor.`, 'info');
+      }
+    } else {
+      // Strike / CAS / Helicopter attack
+      tacticalAudio.playExplosion();
+      for (let k = 0; k < 4; k++) {
+        const bx = a.targetX + (Math.random() - 0.5) * a.spec.radius * 0.9;
+        const by = a.targetY + (Math.random() - 0.5) * a.spec.radius * 0.9;
+        this.applySplashDamage(a.team, bx, by, a.spec.radius * 0.72, a.spec.damage * 0.45, a.spec.damage * 0.6);
+        this.spawnExplosion(bx, by, 44);
+      }
+    }
+  }
+
+  private computeSurrenderChancePerSec(sq: Squad, aliveCount: number): number {
+    let hostilePower = 0;
+    let friendlyPower = aliveCount;
+
+    for (const other of this.squads) {
+      if (other.surrendered || other.embarkedVehicleId !== null) continue;
+      const d = Math.hypot(other.x - sq.x, other.y - sq.y);
+      if (d > 265) continue;
+      const cnt = other.soldiers.filter((s) => s.state === 'alive').length;
+      if (this.areHostile(sq.team, other.team)) hostilePower += cnt;
+      else if (other.team === sq.team && other.id !== sq.id) friendlyPower += cnt;
+    }
+
+    for (const v of this.vehicles) {
+      const d = Math.hypot(v.x - sq.x, v.y - sq.y);
+      if (d > 265) continue;
+      if (this.areHostile(sq.team, v.team)) hostilePower += 5;
+      else if (v.team === sq.team) friendlyPower += 5;
+    }
+
+    if (hostilePower < 2) return 0;
+    const ratio = hostilePower / Math.max(1, friendlyPower);
+
+    const lowMorale = sq.moral < 22;
+    const outOfAmmo = sq.ammo <= 2 && sq.moral < 48;
+    const surrounded = ratio >= 2.5 && sq.moral < 42;
+    if (!lowMorale && !outOfAmmo && !surrounded) return 0;
+
+    let rate = 0.2;
+    if (ratio >= 3.0) rate *= 2.5;
+    else if (ratio >= 2.0) rate *= 1.65;
+    if (sq.ammo <= 2) rate *= 1.8;
+    if (sq.moral < 12) rate *= 2.1;
+    if (sq.team === 'player') rate *= 0.45;
+    return rate;
+  }
+
+  private surrenderSquad(sq: Squad) {
+    sq.surrendered = true;
+    sq.isRetreating = false;
+    sq.order = 'idle';
+    sq.selected = false;
+    if (sq.garrisonId !== null) this.ungarrisonSquad(sq);
+    sq.prisonerOwner = null;
+    sq.prisonerEscapeTimer = 28;
+    sq.prisonerRewarded = false;
+    sq.speechText = 'Rendição! Bandeira branca!';
+    sq.speechTimer = 3.2;
+    if (this.isVisibleTo('player', sq.x, sq.y) || sq.team === 'player') {
+      this.notify(`${sq.name} baixou armas e se rendeu! Aproxime tropas para capturar.`, 'info');
+    }
+  }
+
+  private rewardCapturedPrisoners(owner: TeamId, aliveCount: number) {
+    if (owner === 'enemy') {
+      this.economy.enemy.supply = Math.min(this.economy.enemy.maxSupply, this.economy.enemy.supply + 55);
+      return;
+    }
+    if (owner !== 'player') return;
+
+    this.stats.prisonersCaptured += aliveCount;
+    const phil = this.config.philosophy;
+    let supplyGain = 65;
+
+    if (phil === 'humanitaria') {
+      supplyGain = 75 + aliveCount * 10;
+      for (const s of this.squads) {
+        if (s.team === 'player' && !s.surrendered) {
+          s.moral = Math.min(100, s.moral + 10);
+        }
+      }
+      const enemyRef =
+        this.buildings.find((b) => b.team === 'enemy') || this.squads.find((s) => s.team === 'enemy');
+      if (enemyRef) {
+        this.intelReveals.push({ team: 'player', x: enemyRef.x, y: enemyRef.y, radius: 280, timer: 10 });
+      }
+      this.notify(`Prisioneiros escoltados (+${supplyGain} Supply, +Moral e informação — Humanitária)!`, 'success');
+    } else if (phil === 'tatica') {
+      supplyGain = 50 + aliveCount * 6;
+      const targets = [
+        ...this.squads.filter((s) => s.team === 'enemy' && !s.surrendered).slice(0, 1),
+        ...this.buildings.filter((b) => b.team === 'enemy' && b.kind !== 'hq').slice(0, 1),
+      ];
+      for (const t of targets) {
+        this.intelReveals.push({ team: 'player', x: t.x, y: t.y, radius: 340, timer: 14 });
+      }
+      this.notify(`Inteligência tática extraída de prisioneiros (+${supplyGain} Supply e posição revelada)!`, 'success');
+    } else if (phil === 'economica') {
+      supplyGain = 65 + aliveCount * 8;
+      this.notify(`Prisioneiros entregues ao Galpão (+${supplyGain} Supply — Econômica).`, 'success');
+    } else {
+      // Implacavel earns less capturing prisoners
+      supplyGain = 25 + aliveCount * 3;
+      this.notify(`Prisioneiros interrogados (+${supplyGain} Supply reduzido — Implacável).`, 'info');
+    }
+
+    this.economy.player.supply = Math.min(this.economy.player.maxSupply, this.economy.player.supply + supplyGain);
+    tacticalAudio.playOrder();
+  }
+
+  private findNearestFpvTarget(
+    team: TeamId,
+    x: number,
+    y: number,
+    range: number
+  ): { targetKind: FpvDrone['targetKind']; targetId: number; x: number; y: number } | null {
+    let best: { targetKind: FpvDrone['targetKind']; targetId: number; x: number; y: number; score: number } | null = null;
+
+    // Prefer light vehicles / trucks / garrisons first (modern FPV priority)
+    for (const v of this.vehicles) {
+      if (!this.areHostile(team, v.team)) continue;
+      const d = Math.hypot(v.x - x, v.y - y);
+      if (d > range) continue;
+      const isLight = v.spec.wheels > 0 || v.spec.maxHp < 550;
+      const score = d - (isLight ? 95 : 20);
+      if (!best || score < best.score) {
+        best = { targetKind: 'vehicle', targetId: v.id, x: v.x, y: v.y, score };
+      }
+    }
+
+    for (const f of this.farms) {
+      if (f.ownerTeam === 'neutral' || !this.areHostile(team, f.ownerTeam) || f.truck.state === 'destroyed') continue;
+      const d = Math.hypot(f.truck.x - x, f.truck.y - y);
+      if (d <= range) {
+        const score = d - 70;
+        if (!best || score < best.score) {
+          best = { targetKind: 'truck', targetId: f.id, x: f.truck.x, y: f.truck.y, score };
+        }
+      }
+    }
+
+    for (const b of this.buildings) {
+      if (b.kind !== 'base_avancada' || !b.fobSupply || !this.areHostile(team, b.team)) continue;
+      if (b.fobSupply.truckState === 'destroyed') continue;
+      const d = Math.hypot(b.fobSupply.truckX - x, b.fobSupply.truckY - y);
+      if (d <= range) {
+        const score = d - 75;
+        if (!best || score < best.score) {
+          best = { targetKind: 'fob_truck', targetId: b.id, x: b.fobSupply.truckX, y: b.fobSupply.truckY, score };
+        }
+      }
+    }
+
+    for (const ub of this.urbanBuildings) {
+      if (ub.damageState === 'ruina' || ub.garrisonSquadIds.length === 0) continue;
+      const hasHostile = ub.garrisonSquadIds.some((id) => {
+        const s = this.squads.find((sq) => sq.id === id);
+        return s && !s.surrendered && this.areHostile(team, s.team);
+      });
+      if (!hasHostile) continue;
+      const d = Math.hypot(ub.x - x, ub.y - y);
+      if (d <= range) {
+        const score = d - 65;
+        if (!best || score < best.score) {
+          best = { targetKind: 'garrison', targetId: ub.id, x: ub.x, y: ub.y, score };
+        }
+      }
+    }
+
+    for (const sq of this.squads) {
+      if (sq.surrendered || !this.areHostile(team, sq.team) || sq.embarkedVehicleId !== null || sq.garrisonId !== null) continue;
+      const d = Math.hypot(sq.x - x, sq.y - y);
+      if (d <= range) {
+        const score = d;
+        if (!best || score < best.score) {
+          best = { targetKind: 'squad', targetId: sq.id, x: sq.x, y: sq.y, score };
+        }
+      }
+    }
+
+    for (const b of this.buildings) {
+      if (!this.areHostile(team, b.team)) continue;
+      const d = Math.hypot(b.x - x, b.y - y);
+      if (d <= range + 20) {
+        const score = d + 45;
+        if (!best || score < best.score) {
+          best = { targetKind: 'building', targetId: b.id, x: b.x, y: b.y, score };
+        }
+      }
+    }
+
+    return best ? { targetKind: best.targetKind, targetId: best.targetId, x: best.x, y: best.y } : null;
+  }
+
+  private launchFpvDrone(
+    sq: Squad,
+    sol: Soldier,
+    target: { targetKind: FpvDrone['targetKind']; targetId: number; x: number; y: number }
+  ) {
+    const spec = FPV_SQUAD_SPECS[sq.faction];
+    const count = spec.droneSwarmCount;
+    for (let i = 0; i < count; i++) {
+      const offsetA = (i - (count - 1) * 0.5) * 0.32;
+      const tx = target.x + (Math.random() - 0.5) * spec.droneSpread;
+      const ty = target.y + (Math.random() - 0.5) * spec.droneSpread;
+      const dx = tx - sol.x;
+      const dy = ty - sol.y;
+      const baseA = Math.atan2(dy, dx) + offsetA;
+      this.fpvDrones.push({
+        id: this.uid(),
+        team: sq.team,
+        faction: sq.faction,
+        x: sol.x + Math.cos(baseA) * 10,
+        y: sol.y + Math.sin(baseA) * 10,
+        startX: sol.x,
+        startY: sol.y,
+        targetX: tx,
+        targetY: ty,
+        targetKind: target.targetKind,
+        targetId: target.targetId,
+        vx: Math.cos(baseA) * spec.droneSpeed,
+        vy: Math.sin(baseA) * spec.droneSpeed,
+        speed: spec.droneSpeed,
+        hp: spec.droneHp,
+        maxHp: spec.droneHp,
+        damage: spec.droneDamage,
+        antiArmor: spec.droneAntiArmor,
+        splashRadius: spec.droneSplash,
+        spread: spec.droneSpread,
+        color: spec.droneColor,
+        accentColor: spec.droneAccent,
+        unstable: spec.unstable,
+        lostLock: false,
+        terminal: false,
+        life: 0,
+        maxLife: 3.1,
+      });
+      this.stats.fpvDronesLaunched++;
+    }
+    tacticalAudio.playShot(false);
+  }
+
+  private updateFpvDrones(dt: number) {
+    for (let i = this.fpvDrones.length - 1; i >= 0; i--) {
+      const d = this.fpvDrones[i];
+      d.life += dt;
+
+      if (d.hp <= 0) {
+        this.stats.fpvDronesShotDown++;
+        this.spawnExplosion(d.x, d.y, 12);
+        this.fpvDrones.splice(i, 1);
+        continue;
+      }
+
+      // Check smoke interference along current drone path
+      if (!d.lostLock) {
+        for (const sm of this.smokes) {
+          if (Math.hypot(d.x - sm.x, d.y - sm.y) <= sm.radius + 10) {
+            d.lostLock = true;
+            d.targetX += (Math.random() - 0.5) * 90;
+            d.targetY += (Math.random() - 0.5) * 90;
+            break;
+          }
+        }
+      }
+
+      // Check intact urban building occlusion (unless that building IS the garrison target)
+      if (!d.lostLock) {
+        for (const ub of this.urbanBuildings) {
+          if (ub.kind === 'praca' || ub.damageState === 'ruina') continue;
+          if (d.targetKind === 'garrison' && d.targetId === ub.id) continue;
+          if (Math.abs(d.x - ub.x) <= ub.width * 0.48 && Math.abs(d.y - ub.y) <= ub.height * 0.48) {
+            d.lostLock = true;
+            this.spawnExplosion(d.x, d.y, 10);
+            this.fpvDrones.splice(i, 1);
+            d.hp = -999;
+            break;
+          }
+        }
+        if (d.hp === -999) continue;
+      }
+
+      // Rebel improvised drone instability
+      if (d.unstable && !d.lostLock) {
+        if (d.life > 0.35 && Math.random() < 0.09 * dt) {
+          d.lostLock = true;
+          d.targetX += (Math.random() - 0.5) * 110;
+          d.targetY += (Math.random() - 0.5) * 110;
+        }
+      }
+
+      // Track live target if lock intact
+      if (!d.lostLock) {
+        if (d.targetKind === 'vehicle') {
+          const v = this.vehicles.find((x) => x.id === d.targetId);
+          if (v) {
+            d.targetX = v.x;
+            d.targetY = v.y;
+          }
+        } else if (d.targetKind === 'truck') {
+          const f = this.farms.find((x) => x.id === d.targetId && x.truck.state !== 'destroyed');
+          if (f) {
+            d.targetX = f.truck.x;
+            d.targetY = f.truck.y;
+          }
+        } else if (d.targetKind === 'fob_truck') {
+          const fb = this.buildings.find((x) => x.id === d.targetId && x.fobSupply && x.fobSupply.truckState !== 'destroyed');
+          if (fb?.fobSupply) {
+            d.targetX = fb.fobSupply.truckX;
+            d.targetY = fb.fobSupply.truckY;
+          }
+        } else if (d.targetKind === 'squad') {
+          const sq = this.squads.find((x) => x.id === d.targetId && !x.surrendered);
+          if (sq) {
+            d.targetX = sq.x;
+            d.targetY = sq.y;
+          }
+        }
+      }
+
+      const dx = d.targetX - d.x;
+      const dy = d.targetY - d.y;
+      const dist = Math.hypot(dx, dy);
+
+      d.terminal = !d.lostLock && dist <= 135;
+      const curSpeed = d.terminal ? d.speed * 1.18 : d.speed;
+
+      if (dist > 4) {
+        const wobble = d.unstable ? Math.sin(d.life * 22) * 0.12 : 0;
+        const angle = Math.atan2(dy, dx) + wobble;
+        d.vx = Math.cos(angle) * curSpeed;
+        d.vy = Math.sin(angle) * curSpeed;
+      }
+
+      d.x += d.vx * dt;
+      d.y += d.vy * dt;
+
+      if (dist < 15 || d.life >= d.maxLife) {
+        this.detonateFpvDrone(d);
+        this.fpvDrones.splice(i, 1);
+      }
+    }
+  }
+
+  private detonateFpvDrone(d: FpvDrone) {
+    this.spawnExplosion(d.x, d.y, Math.max(18, d.splashRadius * 0.8));
+    tacticalAudio.playShot(true);
+
+    // High damage to light vehicles/trucks & garrisons, reduced vs heavy tracked armor & buildings
+    for (const v of this.vehicles) {
+      if (!this.areHostile(d.team, v.team)) continue;
+      const dist = Math.hypot(v.x - d.x, v.y - d.y);
+      if (dist <= d.splashRadius + 16) {
+        const isHeavyArmor = v.spec.wheels === 0 && v.spec.maxHp >= 600;
+        const mult = isHeavyArmor ? 0.35 : 2.15;
+        v.hp -= (d.antiArmor * 0.8 + d.damage * 0.35) * mult;
+      }
+    }
+
+    for (const f of this.farms) {
+      if (f.ownerTeam === 'neutral' || !this.areHostile(d.team, f.ownerTeam) || f.truck.state === 'destroyed') continue;
+      if (Math.hypot(f.truck.x - d.x, f.truck.y - d.y) <= d.splashRadius + 16) {
+        f.truck.hp -= d.damage * 2.1;
+      }
+    }
+
+    for (const b of this.buildings) {
+      if (b.kind !== 'base_avancada' || !b.fobSupply || !this.areHostile(d.team, b.team)) continue;
+      if (b.fobSupply.truckState === 'destroyed') continue;
+      if (Math.hypot(b.fobSupply.truckX - d.x, b.fobSupply.truckY - d.y) <= d.splashRadius + 16) {
+        b.fobSupply.truckHp -= d.damage * 2.1;
+      }
+    }
+
+    for (const sq of this.squads) {
+      if (sq.surrendered || !this.areHostile(d.team, sq.team) || sq.embarkedVehicleId !== null) continue;
+      for (const sol of sq.soldiers) {
+        if (sol.state !== 'alive') continue;
+        const dist = Math.hypot(sol.x - d.x, sol.y - d.y);
+        if (dist <= d.splashRadius + 10) {
+          const garrisonBoost = sq.garrisonId !== null ? 1.85 : 1.0;
+          const falloff = 1 - (dist / (d.splashRadius + 14)) * 0.5;
+          sol.hp -= d.damage * garrisonBoost * falloff;
+          sol.suppressed = Math.min(1, sol.suppressed + 0.45);
+          sq.moral = Math.max(0, sq.moral - 5.5);
+          if (sol.hp <= 0) {
+            this.handleSoldierDownOrDead(sq, sol, d.team);
+          }
+        }
+      }
+    }
+
+    for (const b of this.buildings) {
+      if (!this.areHostile(d.team, b.team)) continue;
+      if (Math.hypot(b.x - d.x, b.y - d.y) <= d.splashRadius + 24) {
+        b.hp -= d.damage * 0.25;
+      }
+    }
+  }
+
+  private updateIntelReveals(dt: number) {
+    for (let i = this.intelReveals.length - 1; i >= 0; i--) {
+      this.intelReveals[i].timer -= dt;
+      if (this.intelReveals[i].timer <= 0) {
+        this.intelReveals.splice(i, 1);
+      }
+    }
+  }
+
+  private fireProjectile(
+    team: TeamId,
+    startX: number,
+    startY: number,
+    tx: number,
+    ty: number,
+    damage: number,
+    antiArmor: number,
+    splashRadius: number,
+    kind: Projectile['kind'],
+    isAntiAir: boolean,
+    targetAircraftId?: number,
+    targetDroneId?: number,
+    spreadMult = 1
+  ) {
+    const baseSpread = kind === 'mortar' ? 28 : kind === 'tracer_mg' ? 14 : 8;
+    const spread = baseSpread * spreadMult;
+    const targetX = tx + (Math.random() - 0.5) * spread;
+    const targetY = ty + (Math.random() - 0.5) * spread;
+    const dx = targetX - startX;
+    const dy = targetY - startY;
+    const dist = Math.max(1, Math.hypot(dx, dy));
+    const speed =
+      kind === 'sniper'
+        ? 920
+        : kind === 'shell'
+        ? 680
+        : kind === 'mortar'
+        ? 290
+        : kind === 'aa_missile'
+        ? 580
+        : kind === 'fpv'
+        ? 250
+        : 620;
+    const maxLife = isAntiAir ? Math.max(1.5, dist / speed + 0.55) : Math.min(2.2, dist / speed + 0.04);
+
+    this.projectiles.push({
+      id: this.uid(),
+      team,
+      x: startX,
+      y: startY,
+      startX,
+      startY,
+      targetX,
+      targetY,
+      vx: (dx / dist) * speed,
+      vy: (dy / dist) * speed,
+      speed,
+      damage,
+      antiArmor,
+      splashRadius,
+      kind,
+      life: 0,
+      maxLife,
+      isAntiAir,
+      targetAircraftId,
+      targetDroneId,
+    });
+
+    if (kind !== 'fpv' && this.particles.length < 340) {
+      this.particles.push({
+        x: startX,
+        y: startY,
+        vx: (dx / dist) * 28,
+        vy: (dy / dist) * 28,
+        size: kind === 'shell' || kind === 'mortar' ? 7 : 3.8,
+        endSize: 1,
+        color: '#fde68a',
+        alpha: 0.92,
+        life: 0.08,
+        maxLife: 0.08,
+        kind: 'spark',
+      });
+    }
+  }
+
+  private updateProjectiles(dt: number) {
+    for (let i = this.projectiles.length - 1; i >= 0; i--) {
+      const p = this.projectiles[i];
+      p.life += dt;
+
+      if (p.isAntiAir && p.targetAircraftId) {
+        const air = this.aircraft.find((a) => a.id === p.targetAircraftId && a.alive);
+        if (air) {
+          const dx = air.x - p.x;
+          const dy = air.y - p.y;
+          const dist = Math.max(1, Math.hypot(dx, dy));
+          p.vx = (dx / dist) * p.speed;
+          p.vy = (dy / dist) * p.speed;
+          if (dist < 24) {
+            air.hp -= p.damage;
+            this.spawnExplosion(p.x, p.y, 20);
+            this.projectiles.splice(i, 1);
+            continue;
+          }
+        }
+      }
+
+      if (p.isAntiAir && p.targetDroneId) {
+        const drone = this.fpvDrones.find((d) => d.id === p.targetDroneId);
+        if (drone) {
+          const dx = drone.x - p.x;
+          const dy = drone.y - p.y;
+          const dist = Math.max(1, Math.hypot(dx, dy));
+          p.vx = (dx / dist) * p.speed;
+          p.vy = (dy / dist) * p.speed;
+          if (dist < 22) {
+            drone.hp -= p.damage;
+            this.spawnExplosion(p.x, p.y, 10);
+            this.projectiles.splice(i, 1);
+            continue;
+          }
+        }
+      }
+
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+
+      if (p.life >= p.maxLife) {
+        if (p.splashRadius > 0) {
+          this.applySplashDamage(p.team, p.x, p.y, p.splashRadius, p.damage, p.antiArmor);
+          this.spawnExplosion(p.x, p.y, p.splashRadius * 0.75);
+        } else {
+          this.applyPointDamage(p.team, p.x, p.y, p.damage, p.antiArmor, p.startX, p.startY);
+          if (this.particles.length < 340) {
+            this.particles.push({
+              x: p.x,
+              y: p.y,
+              vx: (Math.random() - 0.5) * 14,
+              vy: -6 - Math.random() * 10,
+              size: 2.5,
+              endSize: 7,
+              color: '#806d55',
+              alpha: 0.45,
+              life: 0.28,
+              maxLife: 0.28,
+              kind: 'dust',
+            });
+          }
+        }
+        this.projectiles.splice(i, 1);
+      }
+    }
+  }
+
+  private applyPointDamage(
+    attackerTeam: TeamId,
+    x: number,
+    y: number,
+    damage: number,
+    antiArmor: number,
+    shooterX?: number,
+    shooterY?: number
+  ) {
+    // Check enemy soldiers (skip surrendered prisoners — cease fire / no execution)
+    for (const sq of this.squads) {
+      if (sq.surrendered || !this.areHostile(attackerTeam, sq.team) || sq.embarkedVehicleId !== null) continue;
+      for (const sol of sq.soldiers) {
+        if (sol.state !== 'alive') continue;
+        if (Math.hypot(sol.x - x, sol.y - y) < 22) {
+          let dmg = damage;
+          // Directional cover inside drawn trench segments
+          let appliedDirectional = false;
+          if (sol.directionalCover > 0) {
+            const seg = this.trenchSegments.find(
+              (s) => s.progress >= 100 && this.pointToSegmentInfo(sol.x, sol.y, s.x1, s.y1, s.x2, s.y2).dist <= 24
+            );
+            if (seg) {
+              if (shooterX !== undefined && shooterY !== undefined) {
+                const vx = shooterX - sol.x;
+                const vy = shooterY - sol.y;
+                const vlen = Math.max(1, Math.hypot(vx, vy));
+                const dot = Math.abs((vx / vlen) * seg.normalX + (vy / vlen) * seg.normalY);
+                dmg *= dot >= 0.48 ? 0.34 : 0.78;
+              } else {
+                dmg *= 0.45;
+              }
+              appliedDirectional = true;
+            }
+          }
+          if (!appliedDirectional && sol.inCover) dmg *= 0.48;
+          if (sq.garrisonId !== null) dmg *= 0.4;
+          sol.hp -= dmg;
+          sol.suppressed = Math.min(1, sol.suppressed + 0.18);
+          sq.moral = Math.max(0, sq.moral - 1.8);
+          if (sol.hp <= 0) {
+            this.handleSoldierDownOrDead(sq, sol, attackerTeam);
+          }
+          return;
+        }
+      }
+    }
+
+    // Check enemy vehicles
+    for (const v of this.vehicles) {
+      if (!this.areHostile(attackerTeam, v.team)) continue;
+      if (Math.hypot(v.x - x, v.y - y) < 28) {
+        v.hp -= Math.max(2, antiArmor * 0.7 + damage * 0.25);
+        return;
+      }
+    }
+
+    // Check enemy convoy trucks & FOB supply trucks
+    for (const f of this.farms) {
+      if (f.ownerTeam === 'neutral' || !this.areHostile(attackerTeam, f.ownerTeam)) continue;
+      if (f.truck.state !== 'destroyed' && Math.hypot(f.truck.x - x, f.truck.y - y) < 26) {
+        f.truck.hp -= damage;
+        return;
+      }
+    }
+    for (const b of this.buildings) {
+      if (b.kind !== 'base_avancada' || !b.fobSupply || !this.areHostile(attackerTeam, b.team)) continue;
+      if (b.fobSupply.truckState !== 'destroyed' && Math.hypot(b.fobSupply.truckX - x, b.fobSupply.truckY - y) < 26) {
+        b.fobSupply.truckHp -= damage;
+        return;
+      }
+    }
+
+    // Check enemy buildings
+    for (const b of this.buildings) {
+      if (!this.areHostile(attackerTeam, b.team)) continue;
+      if (Math.abs(x - b.x) <= b.width * 0.55 && Math.abs(y - b.y) <= b.height * 0.55) {
+        b.hp -= Math.max(damage * 0.5, antiArmor * 0.65);
+        return;
+      }
+    }
+  }
+
+  private applySplashDamage(attackerTeam: TeamId, x: number, y: number, radius: number, damage: number, antiArmor: number) {
+    for (const sq of this.squads) {
+      if (!this.areHostile(attackerTeam, sq.team) || sq.embarkedVehicleId !== null) continue;
+      for (const sol of sq.soldiers) {
+        if (sol.state !== 'alive') continue;
+        const d = Math.hypot(sol.x - x, sol.y - y);
+        if (d <= radius) {
+          const falloff = 1 - (d / radius) * 0.6;
+          let dmg = damage * falloff * (sq.surrendered ? 0.55 : 1.0);
+          if (sol.inCover) dmg *= 0.55;
+          sol.hp -= dmg;
+          sol.suppressed = Math.min(1, sol.suppressed + 0.35);
+          sq.moral = Math.max(0, sq.moral - 3.5);
+          if (sol.hp <= 0) {
+            this.handleSoldierDownOrDead(sq, sol, attackerTeam);
+          }
+        }
+      }
+    }
+
+    for (const v of this.vehicles) {
+      if (!this.areHostile(attackerTeam, v.team)) continue;
+      const d = Math.hypot(v.x - x, v.y - y);
+      if (d <= radius + 16) {
+        const falloff = 1 - (d / (radius + 20)) * 0.55;
+        v.hp -= Math.max(damage * 0.35, antiArmor) * falloff;
+      }
+    }
+
+    for (const f of this.farms) {
+      if (f.ownerTeam === 'neutral' || !this.areHostile(attackerTeam, f.ownerTeam) || f.truck.state === 'destroyed') continue;
+      if (Math.hypot(f.truck.x - x, f.truck.y - y) <= radius + 14) {
+        f.truck.hp -= damage * 0.7;
+      }
+    }
+
+    for (const b of this.buildings) {
+      if (b.kind === 'base_avancada' && b.fobSupply && b.fobSupply.truckState !== 'destroyed' && this.areHostile(attackerTeam, b.team)) {
+        if (Math.hypot(b.fobSupply.truckX - x, b.fobSupply.truckY - y) <= radius + 14) {
+          b.fobSupply.truckHp -= damage * 0.7;
+        }
+      }
+      if (!this.areHostile(attackerTeam, b.team)) continue;
+      const d = Math.hypot(b.x - x, b.y - y);
+      if (d <= radius + 35) {
+        b.hp -= Math.max(damage * 0.5, antiArmor * 0.8);
+      }
+    }
+
+    for (const ub of this.urbanBuildings) {
+      if (ub.kind === 'praca' || ub.damageState === 'ruina') continue;
+      const d = Math.hypot(ub.x - x, ub.y - y);
+      if (d <= radius + 38) {
+        ub.hp = Math.max(0, ub.hp - damage * 0.7);
+        if (ub.hp <= 0) {
+          ub.damageState = 'ruina';
+          for (const sqId of [...ub.garrisonSquadIds]) {
+            const sq = this.squads.find((s) => s.id === sqId);
+            if (sq) this.ungarrisonSquad(sq);
+          }
+        } else if (ub.hp < ub.maxHp * 0.6) {
+          ub.damageState = 'danificado';
+        }
+      }
+    }
+  }
+
+  private handleSoldierDownOrDead(sq: Squad, sol: Soldier, attackerTeam: TeamId) {
+    // Implacável loses own troops' morale if a surrendered prisoner dies near player forces
+    if (sq.surrendered) {
+      sol.state = 'dead';
+      sol.hp = 0;
+      if (this.config.philosophy === 'implacavel') {
+        let penalized = false;
+        for (const ps of this.squads) {
+          if (ps.team === 'player' && !ps.surrendered && Math.hypot(ps.x - sol.x, ps.y - sol.y) < 380) {
+            ps.moral = Math.max(5, ps.moral - 14);
+            penalized = true;
+          }
+        }
+        if (penalized) {
+          this.notify('Prisioneiro morto em combate: moral das tropas caiu (-14)!', 'warn');
+        }
+      }
+      return;
+    }
+
+    const hasMedic = sq.soldiers.some((s) => s.state === 'alive' && s.role === 'medico');
+    if (hasMedic && sol.role !== 'medico' && Math.random() < 0.72) {
+      sol.state = 'downed';
+      sol.hp = 0;
+      sol.downedTimer = 11;
+    } else {
+      sol.state = 'dead';
+      sol.hp = 0;
+      this.recordCasualty(sq.team);
+    }
+
+    // Losing a Veteran hurts squad & nearby recruit morale heavily
+    const moralPenalty = sol.rank === 'veterano' ? 18 : sol.rank === 'experiente' ? 10 : 4;
+    sq.moral = Math.max(4, sq.moral - moralPenalty);
+    for (const mate of sq.soldiers) {
+      if (mate.state === 'alive') {
+        mate.moral = Math.max(4, mate.moral - (sol.rank === 'veterano' ? 14 : 6));
+      }
+    }
+    if (sol.rank === 'veterano' && sq.team === 'player') {
+      this.notify(`Baixa de veterano (${sol.name}) abalou a moral de ${sq.name}!`, 'warn');
+    }
+
+    // Grant XP to nearest attacker squad & promote experienced soldiers
+    const killerSq = this.squads.find(
+      (s) => s.team === attackerTeam && !s.surrendered && Math.hypot(s.x - sol.x, s.y - sol.y) < 380
+    );
+    if (killerSq) {
+      killerSq.xp += 12;
+      if (killerSq.xp >= 120 && killerSq.veterancy < 3) {
+        killerSq.veterancy = 3;
+      } else if (killerSq.xp >= 65 && killerSq.veterancy < 2) {
+        killerSq.veterancy = 2;
+      } else if (killerSq.xp >= 25 && killerSq.veterancy < 1) {
+        killerSq.veterancy = 1;
+      }
+      for (const kSol of killerSq.soldiers) {
+        if (kSol.state !== 'alive') continue;
+        kSol.xp += 14;
+        if (kSol.rank === 'recruta' && kSol.xp >= 32) {
+          kSol.rank = 'experiente';
+          kSol.accuracy = Math.min(1.4, Number((kSol.accuracy + 0.16).toFixed(2)));
+          kSol.courage = Math.min(100, kSol.courage + 14);
+        } else if (kSol.rank === 'experiente' && kSol.xp >= 80) {
+          kSol.rank = 'veterano';
+          kSol.accuracy = Math.min(1.4, Number((kSol.accuracy + 0.14).toFixed(2)));
+          kSol.courage = Math.min(100, kSol.courage + 15);
+        }
+      }
+    }
+  }
+
+  private recordCasualty(team: TeamId) {
+    if (team === 'player') this.stats.playerSoldiersLost++;
+    else if (team === 'enemy') this.stats.enemySoldiersLost++;
+    else this.stats.rebelSoldiersLost++;
+  }
+
+  private spawnExplosion(x: number, y: number, radius: number) {
+    if (radius >= 26 && !isPointInRiver(x, y)) {
+      this.craters.push({
+        x,
+        y,
+        radius: Math.min(28, radius * 0.45),
+        rotation: Math.random() * Math.PI * 2,
+      });
+      if (this.craters.length > 85) {
+        this.craters.shift();
+      }
+    }
+
+    if (this.particles.length > 360) return;
+
+    this.particles.push({
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      size: 5,
+      endSize: radius * 0.85,
+      color: '#eab308',
+      alpha: 0.92,
+      life: 0.22,
+      maxLife: 0.22,
+      kind: 'explosion',
+    });
+    for (let i = 0; i < 4; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const spd = 30 + Math.random() * 65;
+      this.particles.push({
+        x,
+        y,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd - 14,
+        size: 3.5,
+        endSize: 2.2,
+        color: i % 2 === 0 ? '#473623' : '#292118',
+        alpha: 0.82,
+        life: 0.42,
+        maxLife: 0.42,
+        kind: 'dust',
+      });
+    }
+    for (let i = 0; i < 4; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const spd = 18 + Math.random() * 42;
+      this.particles.push({
+        x,
+        y,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd - 10,
+        size: 5,
+        endSize: 14,
+        color: i === 0 ? '#d97706' : '#4b4844',
+        alpha: 0.65,
+        life: 0.48,
+        maxLife: 0.48,
+        kind: 'smoke',
+      });
+    }
+  }
+
+  private updateParticlesAndSmokes(dt: number) {
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const p = this.particles[i];
+      p.life -= dt;
+      if (p.life <= 0) {
+        this.particles.splice(i, 1);
+        continue;
+      }
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+    }
+
+    for (let i = this.smokes.length - 1; i >= 0; i--) {
+      this.smokes[i].life -= dt;
+      if (this.smokes[i].life <= 0) {
+        this.smokes.splice(i, 1);
+      }
+    }
+  }
+
+  private updateCapturePointsAndTickets(dt: number) {
+    if (this.config.mode === 'fronteira') {
+      let playerPoints = 0;
+      let enemyPoints = 0;
+
+      for (const cp of this.capturePoints) {
+        let pWeight = 0;
+        let eWeight = 0;
+        let rWeight = 0;
+
+        for (const sq of this.squads) {
+          if (sq.embarkedVehicleId !== null || sq.isRetreating) continue;
+          if (Math.hypot(sq.x - cp.x, sq.y - cp.y) <= cp.radius) {
+            const alive = sq.soldiers.filter((s) => s.state === 'alive').length;
+            if (sq.team === 'player') pWeight += alive;
+            else if (sq.team === 'enemy') eWeight += alive;
+            else if (sq.team === 'rebel') {
+              if (this.rebelDiplomacy.relation === 'allied') pWeight += alive * 0.6;
+              else rWeight += alive;
+            }
+          }
+        }
+        for (const v of this.vehicles) {
+          if (Math.hypot(v.x - cp.x, v.y - cp.y) <= cp.radius) {
+            if (v.team === 'player') pWeight += 8;
+            else if (v.team === 'enemy') eWeight += 8;
+            else if (v.team === 'rebel') rWeight += 6;
+          }
+        }
+
+        if (pWeight > eWeight + rWeight) {
+          cp.capturingTeam = 'player';
+          cp.progress = Math.min(100, cp.progress + dt * 15);
+          if (cp.owner === 'enemy' && cp.progress >= -10) {
+            cp.owner = 'rebel';
+            this.notify(`${cp.name} neutralizado!`, 'info');
+          }
+          if (cp.progress >= 70 && cp.owner !== 'player') {
+            cp.owner = 'player';
+            tacticalAudio.playAlert();
+            this.notify(
+              cp.id === 'B'
+                ? `${cp.name} capturado! Bônus central +30% Supply nos comboios ativo.`
+                : `${cp.name} capturado pelas suas forças!`,
+              'success'
+            );
+          }
+        } else if (eWeight > pWeight + rWeight) {
+          cp.capturingTeam = 'enemy';
+          cp.progress = Math.max(-100, cp.progress - dt * 15);
+          if (cp.owner === 'player' && cp.progress <= 10) {
+            cp.owner = 'rebel';
+            this.notify(`${cp.name} foi neutralizado pelo inimigo!`, 'warn');
+          }
+          if (cp.progress <= -70 && cp.owner !== 'enemy') {
+            cp.owner = 'enemy';
+            tacticalAudio.playAlert();
+            this.notify(`${cp.name} foi tomado pelo inimigo!`, 'danger');
+          }
+        } else {
+          cp.capturingTeam = null;
+        }
+
+        if (cp.owner === 'player') playerPoints++;
+        else if (cp.owner === 'enemy') enemyPoints++;
+      }
+
+      if (playerPoints > enemyPoints) {
+        this.enemyTickets = Math.max(0, this.enemyTickets - (playerPoints - enemyPoints) * 2.5 * dt);
+      } else if (enemyPoints > playerPoints) {
+        this.playerTickets = Math.max(0, this.playerTickets - (enemyPoints - playerPoints) * 2.5 * dt);
+      }
+    } else {
+      // Wave Defense Mode
+      if (this.waveNumber <= 8) {
+        this.waveTimer -= dt;
+        if (this.waveTimer <= 0) {
+          this.waveNumber++;
+          this.waveTimer = 50;
+          const eBase = this.config.playerSide === 'west' ? this.eastBase : this.westBase;
+          const pBase = this.config.playerSide === 'west' ? this.westBase : this.eastBase;
+          const numSquads = Math.min(6, 1 + Math.floor(this.waveNumber * 0.8));
+          for (let i = 0; i < numSquads; i++) {
+            const sq = this.spawnSquad(
+              'enemy',
+              i % 3 === 0 ? 'morteiros' : 'fuzileiros',
+              eBase.x,
+              eBase.y + (i - 1) * 80,
+              pBase.x,
+              pBase.y
+            );
+            sq.order = 'attack_move';
+          }
+          if (this.waveNumber >= 2) {
+            const eFac = FACTIONS[this.config.enemyFaction];
+            const v = this.spawnVehicle('enemy', eFac.vehicles[this.waveNumber % eFac.vehicles.length], eBase.x, eBase.y, pBase.x, pBase.y);
+            v.order = 'attack_move';
+          }
+          this.notify(`Onda ${this.waveNumber} detectada avançando pelo setor central!`, 'warn');
+        }
+      }
+    }
+  }
+
+  private updateCivilians(dt: number) {
+    for (const c of this.civilians) {
+      const threat = this.projectiles.find((p) => Math.hypot(p.x - c.x, p.y - c.y) < 245);
+      if (threat) {
+        c.panic = true;
+        c.activity = 'fleeing';
+        const awayX = c.x - threat.x;
+        const awayY = c.y - threat.y;
+        const len = Math.max(1, Math.hypot(awayX, awayY));
+        c.targetX = Math.max(120, Math.min(WORLD_WIDTH - 120, c.x + (awayX / len) * 260));
+        c.targetY = Math.max(120, Math.min(WORLD_HEIGHT - 120, c.y + (awayY / len) * 260));
+      } else {
+        c.panic = false;
+        if (c.activity === 'fleeing') {
+          c.activity = 'patrolling';
+          c.targetX = c.homeX;
+          c.targetY = c.homeY;
+        }
+      }
+
+      if (c.activity === 'working') {
+        c.workTimer -= dt;
+        c.animPhase += dt * 6.5;
+        if (c.workTimer <= 0) {
+          c.activity = 'patrolling';
+          c.targetX = c.homeX + (Math.random() - 0.5) * 180;
+          c.targetY = c.homeY + (Math.random() - 0.5) * 180;
+        }
+        continue;
+      }
+
+      const dx = c.targetX - c.x;
+      const dy = c.targetY - c.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 14) {
+        if (c.activity === 'patrolling' && Math.random() < 0.45 && Math.hypot(c.x - c.workX, c.y - c.workY) < 240) {
+          c.activity = 'working';
+          c.workTimer = 6 + Math.random() * 7;
+        } else if (c.activity === 'patrolling' && Math.random() < 0.35) {
+          c.targetX = c.workX;
+          c.targetY = c.workY;
+        } else {
+          c.targetX = c.homeX + (Math.random() - 0.5) * 220;
+          c.targetY = c.homeY + (Math.random() - 0.5) * 220;
+        }
+      } else {
+        const spd = c.activity === 'fleeing' ? c.speed * 2.1 : c.speed;
+        c.x += (dx / dist) * spd * dt;
+        c.y += (dy / dist) * spd * dt;
+        c.animPhase += dt * (c.activity === 'fleeing' ? 14 : 7);
+      }
+    }
+  }
+
+  private findAIBuildSpot(kind: BuildingKind, baseX: number, baseY: number, dir: number): { x: number; y: number } | null {
+    const offsets =
+      kind === 'base_avancada'
+        ? [
+            { dx: dir * 720, dy: -280 },
+            { dx: dir * 740, dy: 280 },
+            { dx: dir * 920, dy: 0 },
+          ]
+        : [
+            { dx: dir * 165, dy: -135 },
+            { dx: dir * 185, dy: 145 },
+            { dx: dir * 240, dy: -10 },
+            { dx: -dir * 165, dy: -165 },
+            { dx: -dir * 190, dy: 60 },
+            { dx: dir * 280, dy: 135 },
+            { dx: dir * 280, dy: -150 },
+            { dx: 40, dy: -220 },
+            { dx: -40, dy: 220 },
+            { dx: dir * 350, dy: 40 },
+          ];
+    for (const off of offsets) {
+      const cx = baseX + off.dx;
+      const cy = baseY + off.dy;
+      if (this.validatePlacement('enemy', kind, cx, cy).valid) {
+        return { x: cx, y: cy };
+      }
+    }
+    return null;
+  }
+
+  // Honest Two-layer Adaptive AI Commander (exact same rules, build progression, costs, city rules & worker construction!)
+  private updateAICommander(dt: number) {
+    this.aiTimer += dt;
+    const interval = this.config.difficulty === 'comandante' ? 2.0 : this.config.difficulty === 'tatico' ? 3.2 : 4.6;
+    if (this.aiTimer < interval) return;
+    this.aiTimer = 0;
+
+    const eBase = this.config.playerSide === 'west' ? this.eastBase : this.westBase;
+    const pBase = this.config.playerSide === 'west' ? this.westBase : this.eastBase;
+    const eDir = this.config.playerSide === 'west' ? -1 : 1;
+    const econ = this.economy.enemy;
+
+    // Layer 1: Adaptive observations under enemy fog
+    const spottedPlayerVehicles = this.vehicles.filter(
+      (v) => v.team === 'player' && this.isVisibleTo('enemy', v.x, v.y)
+    ).length;
+    if (spottedPlayerVehicles > 0) this.aiMemory.playerArmorSightings++;
+
+    // Exact same progression as player: Quartel -> Fábrica de Munição -> Oficina -> Fazenda / Heliponto / AA / FOB
+    const hasQuartelAny = this.buildings.some((b) => b.team === 'enemy' && b.kind === 'quartel');
+    const hasQuartelDone = this.buildings.some((b) => b.team === 'enemy' && b.kind === 'quartel' && b.progress >= 100);
+    const hasFabricaAny = this.buildings.some((b) => b.team === 'enemy' && b.kind === 'fabrica_municao');
+    const hasFabricaDone = this.buildings.some((b) => b.team === 'enemy' && b.kind === 'fabrica_municao' && b.progress >= 100);
+    const hasOficinaAny = this.buildings.some((b) => b.team === 'enemy' && b.kind === 'oficina');
+    const hasOficinaDone = this.buildings.some((b) => b.team === 'enemy' && b.kind === 'oficina' && b.progress >= 100);
+    const hasHeliponto = this.buildings.some((b) => b.team === 'enemy' && b.kind === 'heliponto');
+    const hasAA = this.buildings.some((b) => b.team === 'enemy' && b.kind === 'bunker_aa');
+    const hasFazenda = this.buildings.some((b) => b.team === 'enemy' && b.kind === 'fazenda');
+    const hasFob = this.buildings.some((b) => b.team === 'enemy' && b.kind === 'base_avancada');
+
+    const tryAIBuild = (kind: BuildingKind) => {
+      const spot = this.findAIBuildSpot(kind, eBase.x, eBase.y, eDir);
+      if (spot) this.placeBuilding('enemy', kind, spot.x, spot.y);
+    };
+
+    if (!hasQuartelAny && econ.supply >= BUILDING_SPECS.quartel.costSupply) {
+      tryAIBuild('quartel');
+    } else if (hasQuartelDone && !hasFabricaAny && econ.supply >= BUILDING_SPECS.fabrica_municao.costSupply) {
+      tryAIBuild('fabrica_municao');
+    } else if (hasQuartelDone && hasFabricaDone && !hasOficinaAny && econ.supply >= BUILDING_SPECS.oficina.costSupply) {
+      tryAIBuild('oficina');
+    } else if (hasFabricaDone && !hasFazenda && econ.supply >= BUILDING_SPECS.fazenda.costSupply) {
+      tryAIBuild('fazenda');
+    } else if (hasOficinaDone && !hasHeliponto && econ.supply >= BUILDING_SPECS.heliponto.costSupply) {
+      tryAIBuild('heliponto');
+    } else if (hasFabricaDone && !hasAA && econ.supply >= BUILDING_SPECS.bunker_aa.costSupply) {
+      tryAIBuild('bunker_aa');
+    } else if (hasOficinaDone && !hasFob && econ.supply >= BUILDING_SPECS.base_avancada.costSupply && this.config.difficulty !== 'recruta') {
+      tryAIBuild('base_avancada');
+    }
+
+    // Honest AI construction crew: dispatch a squad to build unfinished enemy buildings/trenches
+    const enemySquads = this.squads.filter((s) => s.team === 'enemy' && !s.surrendered);
+    const unfinishedEnemyBuilding = this.buildings.find((b) => b.team === 'enemy' && b.progress < 100);
+    if (unfinishedEnemyBuilding) {
+      const hasBuilder = enemySquads.some((s) => s.order === 'build' && s.targetBuildingId === unfinishedEnemyBuilding.id);
+      if (!hasBuilder) {
+        const candidate =
+          enemySquads.find((s) => s.kind === 'engenharia' && s.order !== 'build') ||
+          enemySquads.find((s) => s.order === 'idle') ||
+          enemySquads[0];
+        if (candidate) this.assignSquadToBuild(candidate, unfinishedEnemyBuilding);
+      }
+    }
+
+    // Production (pays exact same costs & obeys MAX_SQUADS / MAX_VEHICLES!)
+    const enemyVehicles = this.vehicles.filter((v) => v.team === 'enemy');
+    const desiredSquadCap = this.config.difficulty === 'comandante' ? 9 : this.config.difficulty === 'tatico' ? 7 : 5;
+
+    // Reserve supply for core tech progression until Quartel + Fábrica are started
+    const techSaving = (!hasQuartelAny && econ.supply < 200) || (hasQuartelDone && !hasFabricaAny && econ.supply < 250);
+
+    if (hasQuartelDone && !techSaving && enemySquads.length < desiredSquadCap && econ.supply >= 95 && econ.food >= 15) {
+      const fpvChance = this.config.enemyFaction === 'china' ? 0.34 : 0.22;
+      const kind: SquadKind =
+        this.aiMemory.playerArmorSightings > 2 && Math.random() < 0.35
+          ? 'morteiros'
+          : Math.random() < fpvChance
+          ? 'fpv_squad'
+          : this.time - this.aiMemory.scoutSentAt > 50
+          ? 'recon'
+          : 'fuzileiros';
+      if (this.queueSquad('enemy', kind) && kind === 'recon') {
+        this.aiMemory.scoutSentAt = this.time;
+      }
+    }
+
+    if (hasOficinaDone && enemyVehicles.length < 4 && econ.supply >= 180 && econ.fuel >= 35) {
+      const eFac = FACTIONS[this.config.enemyFaction];
+      const vSpec =
+        this.aiMemory.playerArmorSightings > 1
+          ? eFac.vehicles[eFac.vehicles.length - 1]
+          : eFac.vehicles[Math.floor(Math.random() * eFac.vehicles.length)];
+      this.queueVehicle('enemy', vSpec.id);
+    }
+
+    // Air Call-in if enemy Heliponto operational and sees player target
+    if (hasHeliponto && econ.supply >= 200 && econ.fuel >= 40) {
+      const visibleTarget = this.squads.find((s) => s.team === 'player' && this.isVisibleTo('enemy', s.x, s.y));
+      if (visibleTarget) {
+        const eFac = FACTIONS[this.config.enemyFaction];
+        this.callAircraft('enemy', eFac.aircraft[0].id, visibleTarget.x, visibleTarget.y);
+      }
+    }
+
+    // Layer 2: Tactical orders for idle enemy squads & vehicles (contest A/B/C & pressure player!)
+    const uncapturedPoints = this.capturePoints.filter((cp) => cp.owner !== 'enemy');
+    const priorityTarget =
+      uncapturedPoints.length > 0
+        ? uncapturedPoints[Math.floor(Math.random() * uncapturedPoints.length)]
+        : { x: pBase.x, y: pBase.y };
+
+    for (let i = 0; i < enemySquads.length; i++) {
+      const sq = enemySquads[i];
+      if (sq.order === 'idle' && !sq.isRetreating) {
+        const cpTarget =
+          uncapturedPoints.length > 0
+            ? uncapturedPoints[i % uncapturedPoints.length]
+            : priorityTarget;
+        sq.targetX = cpTarget.x + (Math.random() - 0.5) * 140;
+        sq.targetY = cpTarget.y + (Math.random() - 0.5) * 140;
+        sq.order = 'attack_move';
+      }
+    }
+
+    for (const v of enemyVehicles) {
+      if (v.order === 'idle') {
+        v.targetX = priorityTarget.x + (Math.random() - 0.5) * 160;
+        v.targetY = priorityTarget.y + (Math.random() - 0.5) * 160;
+        v.order = 'attack_move';
+        v.isMoving = true;
+      }
+    }
+  }
+
+  // Helper queries
+  public areHostile(a: TeamId, b: TeamId): boolean {
+    if (a === b) return false;
+    if ((a === 'player' && b === 'rebel') || (a === 'rebel' && b === 'player')) {
+      return this.rebelDiplomacy.relation === 'hostile';
+    }
+    if ((a === 'rebel' && b === 'enemy') || (a === 'enemy' && b === 'rebel')) {
+      return true;
+    }
+    return true;
+  }
+
+  private findNearestGroundEnemy(team: TeamId, x: number, y: number, range: number): { x: number; y: number; dist: number } | null {
+    let best: { x: number; y: number; dist: number } | null = null;
+    let bestDist = range;
+
+    for (const sq of this.squads) {
+      if (sq.surrendered || !this.areHostile(team, sq.team) || sq.embarkedVehicleId !== null) continue;
+      if (Math.hypot(sq.x - x, sq.y - y) > range + 90) continue;
+      for (const sol of sq.soldiers) {
+        if (sol.state !== 'alive') continue;
+        const d = Math.hypot(sol.x - x, sol.y - y);
+        if (d < bestDist) {
+          bestDist = d;
+          best = { x: sol.x, y: sol.y, dist: d };
+        }
+      }
+    }
+
+    for (const v of this.vehicles) {
+      if (!this.areHostile(team, v.team)) continue;
+      const d = Math.hypot(v.x - x, v.y - y);
+      if (d < bestDist) {
+        bestDist = d;
+        best = { x: v.x, y: v.y, dist: d };
+      }
+    }
+
+    for (const f of this.farms) {
+      if (f.ownerTeam === 'neutral' || !this.areHostile(team, f.ownerTeam)) continue;
+      if (f.truck.state === 'destroyed') continue;
+      const d = Math.hypot(f.truck.x - x, f.truck.y - y);
+      if (d < bestDist) {
+        bestDist = d;
+        best = { x: f.truck.x, y: f.truck.y, dist: d };
+      }
+    }
+
+    for (const b of this.buildings) {
+      if (b.kind === 'base_avancada' && b.fobSupply && b.fobSupply.truckState !== 'destroyed' && this.areHostile(team, b.team)) {
+        const td = Math.hypot(b.fobSupply.truckX - x, b.fobSupply.truckY - y);
+        if (td < bestDist) {
+          bestDist = td;
+          best = { x: b.fobSupply.truckX, y: b.fobSupply.truckY, dist: td };
+        }
+      }
+      if (!this.areHostile(team, b.team)) continue;
+      const d = Math.hypot(b.x - x, b.y - y);
+      if (d < bestDist + 20) {
+        bestDist = d;
+        best = { x: b.x, y: b.y, dist: d };
+      }
+    }
+
+    return best;
+  }
+
+  private pushOutOfBuildings(sol: Soldier) {
+    for (const b of this.buildings) {
+      if (b.kind === 'trincheira' || b.kind === 'heliponto' || b.kind === 'pista') continue;
+      const hw = b.width * 0.5 + 8;
+      const hh = b.height * 0.5 + 8;
+      const dx = sol.x - b.x;
+      const dy = sol.y - b.y;
+      if (Math.abs(dx) < hw && Math.abs(dy) < hh) {
+        const ox = hw - Math.abs(dx);
+        const oy = hh - Math.abs(dy);
+        if (ox < oy) sol.x += dx >= 0 ? ox : -ox;
+        else sol.y += dy >= 0 ? oy : -oy;
+      }
+    }
+    for (const ub of this.urbanBuildings) {
+      if (ub.kind === 'praca' || ub.damageState === 'ruina') continue;
+      const hw = ub.width * 0.5 + 7;
+      const hh = ub.height * 0.5 + 7;
+      const dx = sol.x - ub.x;
+      const dy = sol.y - ub.y;
+      if (Math.abs(dx) < hw && Math.abs(dy) < hh) {
+        const ox = hw - Math.abs(dx);
+        const oy = hh - Math.abs(dy);
+        if (ox < oy) sol.x += dx >= 0 ? ox : -ox;
+        else sol.y += dy >= 0 ? oy : -oy;
+      }
+    }
+  }
+
+  private findNearestCover(x: number, y: number, radius: number, slotIndex: number): { x: number; y: number } | null {
+    for (const seg of this.trenchSegments) {
+      if (seg.progress < 100) continue;
+      const info = this.pointToSegmentInfo(x, y, seg.x1, seg.y1, seg.x2, seg.y2);
+      if (info.dist <= radius + 24) {
+        const slotT = Math.max(0.08, Math.min(0.92, ((slotIndex % 10) + 0.5) / 10));
+        return {
+          x: seg.x1 + (seg.x2 - seg.x1) * slotT,
+          y: seg.y1 + (seg.y2 - seg.y1) * slotT,
+        };
+      }
+    }
+    for (const b of this.buildings) {
+      if (b.kind === 'trincheira' && Math.hypot(b.x - x, b.y - y) <= radius + 36) {
+        const offset = ((slotIndex % 5) - 2) * 14;
+        const row = Math.floor(slotIndex / 5) * 10 - 5;
+        return { x: b.x + offset, y: b.y + row };
+      }
+    }
+    for (const p of this.props) {
+      if ((p.kind === 'barricade' || p.kind === 'tree' || p.kind === 'car') && Math.hypot(p.x - x, p.y - y) <= radius) {
+        const a = (slotIndex * 1.15) % (Math.PI * 2);
+        const r = p.kind === 'tree' ? 19 : 22;
+        return { x: p.x + Math.cos(a) * r, y: p.y + Math.sin(a) * r };
+      }
+    }
+    return null;
+  }
+
+  private updateFogOfWar() {
+    // Demote visible (2) to explored (1)
+    for (let i = 0; i < this.fogPlayer.length; i++) {
+      if (this.fogPlayer[i] === 2) this.fogPlayer[i] = 1;
+      if (this.fogEnemy[i] === 2) this.fogEnemy[i] = 1;
+    }
+
+    const revealCircle = (grid: Uint8Array, wx: number, wy: number, radius: number) => {
+      const rCells = Math.ceil(radius / FOG_CELL);
+      const cx = Math.floor(wx / FOG_CELL);
+      const cy = Math.floor(wy / FOG_CELL);
+      const rSq = radius * radius;
+      const minX = Math.max(0, cx - rCells);
+      const maxX = Math.min(FOG_COLS - 1, cx + rCells);
+      const minY = Math.max(0, cy - rCells);
+      const maxY = Math.min(FOG_ROWS - 1, cy + rCells);
+
+      for (let gy = minY; gy <= maxY; gy++) {
+        const wyCell = (gy + 0.5) * FOG_CELL;
+        const dy = wyCell - wy;
+        const rowOff = gy * FOG_COLS;
+        for (let gx = minX; gx <= maxX; gx++) {
+          const dx = (gx + 0.5) * FOG_CELL - wx;
+          if (dx * dx + dy * dy <= rSq) {
+            grid[rowOff + gx] = 2;
+          }
+        }
+      }
+    };
+
+    const nightFactor = this.isNight() ? 0.78 : 1.0;
+    const philVision = this.config.philosophy === 'tatica' ? 1.1 : 1.0;
+
+    for (const b of this.buildings) {
+      const grid = b.team === 'player' ? this.fogPlayer : b.team === 'enemy' ? this.fogEnemy : null;
+      if (grid) revealCircle(grid, b.x, b.y, b.sightRange * nightFactor);
+    }
+
+    for (const sq of this.squads) {
+      if (sq.embarkedVehicleId !== null) continue;
+      const grid =
+        sq.team === 'player'
+          ? this.fogPlayer
+          : sq.team === 'enemy'
+          ? this.fogEnemy
+          : sq.team === 'rebel' && this.rebelDiplomacy.relation === 'allied'
+          ? this.fogPlayer
+          : null;
+      if (!grid) continue;
+      const tpl = SQUAD_TEMPLATES[sq.kind];
+      const vBonus = sq.team === 'player' ? philVision : 1.0;
+      revealCircle(grid, sq.x, sq.y, tpl.sightRange * nightFactor * vBonus);
+    }
+
+    for (const v of this.vehicles) {
+      const grid = v.team === 'player' ? this.fogPlayer : v.team === 'enemy' ? this.fogEnemy : null;
+      if (grid) revealCircle(grid, v.x, v.y, v.spec.sightRange * nightFactor);
+    }
+
+    for (const a of this.aircraft) {
+      const grid = a.team === 'player' ? this.fogPlayer : this.fogEnemy;
+      const r = a.spec.kind === 'radar' ? a.spec.radius : 340;
+      revealCircle(grid, a.x, a.y, r);
+    }
+
+    for (const d of this.fpvDrones) {
+      const grid = d.team === 'player' ? this.fogPlayer : d.team === 'enemy' ? this.fogEnemy : null;
+      if (grid) revealCircle(grid, d.x, d.y, 125);
+    }
+
+    for (const intel of this.intelReveals) {
+      const grid = intel.team === 'player' ? this.fogPlayer : intel.team === 'enemy' ? this.fogEnemy : null;
+      if (grid) revealCircle(grid, intel.x, intel.y, intel.radius);
+    }
+  }
+
+  public isVisibleTo(team: 'player' | 'enemy', wx: number, wy: number): boolean {
+    const gx = Math.max(0, Math.min(FOG_COLS - 1, Math.floor(wx / FOG_CELL)));
+    const gy = Math.max(0, Math.min(FOG_ROWS - 1, Math.floor(wy / FOG_CELL)));
+    const grid = team === 'player' ? this.fogPlayer : this.fogEnemy;
+    return grid[gy * FOG_COLS + gx] === 2;
+  }
+
+  public isNight(): boolean {
+    return this.timeOfDay >= 19.2 || this.timeOfDay <= 5.5;
+  }
+
+  public getTotalSoldiers(): { player: number; enemy: number; rebel: number; total: number } {
+    let player = 0;
+    let enemy = 0;
+    let rebel = 0;
+    for (const sq of this.squads) {
+      const count = sq.soldiers.filter((s) => s.state !== 'dead').length;
+      if (sq.team === 'player') player += count;
+      else if (sq.team === 'enemy') enemy += count;
+      else rebel += count;
+    }
+    return { player, enemy, rebel, total: player + enemy + rebel };
+  }
+
+  private checkVictory() {
+    const playerHQ = this.buildings.some((b) => b.team === 'player' && b.kind === 'hq');
+    const enemyHQ = this.buildings.some((b) => b.team === 'enemy' && b.kind === 'hq');
+
+    if (!enemyHQ) {
+      this.gameOver = { winner: 'player', reason: 'Centro de Comando inimigo destruído!' };
+    } else if (!playerHQ) {
+      this.gameOver = { winner: 'enemy', reason: 'Seu Centro de Comando foi destruído.' };
+    } else if (this.config.mode === 'fronteira') {
+      if (this.enemyTickets <= 0) {
+        this.gameOver = { winner: 'player', reason: 'Tickets do inimigo zerados pelo controle dos Pontos A/B/C!' };
+      } else if (this.playerTickets <= 0) {
+        this.gameOver = { winner: 'enemy', reason: 'Seus tickets se esgotaram após perda de território.' };
+      }
+    } else if (this.config.mode === 'ondas' && this.waveNumber > 8) {
+      const remainingEnemy = this.squads.some((s) => s.team === 'enemy') || this.vehicles.some((v) => v.team === 'enemy');
+      if (!remainingEnemy) {
+        this.gameOver = { winner: 'player', reason: 'Todas as 8 ondas de assalto inimigas foram repelidas!' };
+      }
+    }
+  }
+}

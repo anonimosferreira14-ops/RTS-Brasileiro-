@@ -1,0 +1,3575 @@
+import { BUILDING_SPECS } from './buildings';
+import { FOG_CELL, FOG_COLS, FOG_ROWS, RTSGameEngine } from './engine';
+import { FACTIONS } from './factions';
+import { BRIDGES, getRiverCenterX, MAIN_ROADS, RIVER_WIDTH, WORLD_HEIGHT, WORLD_WIDTH } from './mapGen';
+import {
+  Building,
+  Civilian,
+  FpvDrone,
+  PlacementState,
+  Projectile,
+  Squad,
+  TrenchDrawPreview,
+  TrenchSegment,
+  UrbanBuilding,
+  Vehicle,
+} from './types';
+
+export interface CameraState {
+  x: number;
+  y: number;
+  zoom: number;
+}
+
+export interface DragBox {
+  active: boolean;
+  startX: number;
+  startY: number;
+  endX: number;
+  endY: number;
+}
+
+const TERRAIN_SCALE = 0.65;
+
+export class RTSRenderer {
+  private terrainCanvas: HTMLCanvasElement;
+  private fogCanvas: HTMLCanvasElement;
+  private fogCtx: CanvasRenderingContext2D;
+  private fogImageData: ImageData;
+  private fogBufA: Uint8Array;
+  private fogBufB: Uint8Array;
+  private vignetteCanvas: HTMLCanvasElement | null = null;
+  private vignetteW = 0;
+  private vignetteH = 0;
+
+  constructor(engine: RTSGameEngine) {
+    this.terrainCanvas = document.createElement('canvas');
+    this.terrainCanvas.width = Math.round(WORLD_WIDTH * TERRAIN_SCALE);
+    this.terrainCanvas.height = Math.round(WORLD_HEIGHT * TERRAIN_SCALE);
+    this.bakeTerrain(engine);
+
+    this.fogCanvas = document.createElement('canvas');
+    this.fogCanvas.width = FOG_COLS;
+    this.fogCanvas.height = FOG_ROWS;
+    const fCtx = this.fogCanvas.getContext('2d');
+    if (!fCtx) throw new Error('Could not initialize fog 2D context');
+    this.fogCtx = fCtx;
+    this.fogImageData = this.fogCtx.createImageData(FOG_COLS, FOG_ROWS);
+    this.fogBufA = new Uint8Array(FOG_COLS * FOG_ROWS);
+    this.fogBufB = new Uint8Array(FOG_COLS * FOG_ROWS);
+  }
+
+  private bakeTerrain(engine: RTSGameEngine) {
+    const ctx = this.terrainCanvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.save();
+    ctx.scale(TERRAIN_SCALE, TERRAIN_SCALE);
+
+    // Desaturated Warfare 1917/1944 olive-earth base
+    const bgGrad = ctx.createLinearGradient(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+    bgGrad.addColorStop(0, '#454a34');
+    bgGrad.addColorStop(0.5, '#3e432e');
+    bgGrad.addColorStop(1, '#363b29');
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+
+    // Deterministic PRNG + fine multi-octave procedural noise (no circular blotches!)
+    let s = 918273;
+    const rand = () => {
+      s = (s * 1664525 + 1013904223) >>> 0;
+      return s / 4294967296;
+    };
+
+    const hash2 = (ix: number, iy: number, seed: number) => {
+      let n = Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + Math.imul(seed, 1442695041);
+      n = (n ^ (n >>> 13)) >>> 0;
+      n = Math.imul(n, 1274126177) >>> 0;
+      return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
+    };
+
+    const valueNoise = (x: number, y: number, seed: number) => {
+      const ix = Math.floor(x);
+      const iy = Math.floor(y);
+      const fx = x - ix;
+      const fy = y - iy;
+      const ux = fx * fx * (3 - 2 * fx);
+      const uy = fy * fy * (3 - 2 * fy);
+      const a = hash2(ix, iy, seed);
+      const b = hash2(ix + 1, iy, seed);
+      const c = hash2(ix, iy + 1, seed);
+      const d = hash2(ix + 1, iy + 1, seed);
+      return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+    };
+
+    const fbm = (x: number, y: number, seed: number) => {
+      let v = 0;
+      let amp = 0.52;
+      let freq = 1;
+      for (let o = 0; o < 4; o++) {
+        v += valueNoise(x * freq, y * freq, seed + o * 31) * amp;
+        freq *= 2.07;
+        amp *= 0.48;
+      }
+      return v;
+    };
+
+    // Fine grass, dry earth, and mud procedural noise layer (zero recognizable ellipses)
+    const nw = 560;
+    const nh = 326;
+    const noiseCanvas = document.createElement('canvas');
+    noiseCanvas.width = nw;
+    noiseCanvas.height = nh;
+    const nCtx = noiseCanvas.getContext('2d');
+    if (nCtx) {
+      const img = nCtx.createImageData(nw, nh);
+      const data = img.data;
+      for (let py = 0; py < nh; py++) {
+        for (let px = 0; px < nw; px++) {
+          const nGrass = fbm(px * 0.055, py * 0.055, 11);
+          const nMud = fbm(px * 0.085 + 17.3, py * 0.085 - 9.1, 47);
+          const nFine = valueNoise(px * 0.68, py * 0.68, 93);
+
+          // Base olive grass palette
+          let r = 63 + (nGrass - 0.5) * 26 + (nFine - 0.5) * 14;
+          let g = 70 + (nGrass - 0.5) * 24 + (nFine - 0.5) * 12;
+          let b = 45 + (nGrass - 0.5) * 14 + (nFine - 0.5) * 8;
+
+          // Patchy earth & mud blend using smooth thresholded noise
+          if (nMud > 0.57) {
+            const m = Math.min(1, (nMud - 0.57) * 3.1);
+            r = r * (1 - m) + (82 + (nFine - 0.5) * 16) * m;
+            g = g * (1 - m) + (63 + (nFine - 0.5) * 12) * m;
+            b = b * (1 - m) + (42 + (nFine - 0.5) * 10) * m;
+          } else if (nMud < 0.36) {
+            const d = Math.min(1, (0.36 - nMud) * 2.5);
+            r = r * (1 - d) + 52 * d;
+            g = g * (1 - d) + 58 * d;
+            b = b * (1 - d) + 39 * d;
+          }
+
+          const idx = (py * nw + px) * 4;
+          data[idx] = Math.max(0, Math.min(255, r));
+          data[idx + 1] = Math.max(0, Math.min(255, g));
+          data[idx + 2] = Math.max(0, Math.min(255, b));
+          data[idx + 3] = 255;
+        }
+      }
+      nCtx.putImageData(img, 0, 0);
+      ctx.drawImage(noiseCanvas, 0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+    }
+
+    // Fine painted soil & pebble grain
+    for (let i = 0; i < 12000; i++) {
+      const gx = rand() * WORLD_WIDTH;
+      const gy = rand() * WORLD_HEIGHT;
+      const p = rand();
+      ctx.fillStyle =
+        p < 0.45
+          ? 'rgba(22, 20, 15, 0.16)'
+          : p < 0.78
+          ? 'rgba(132, 124, 92, 0.11)'
+          : 'rgba(84, 64, 43, 0.15)';
+      ctx.fillRect(gx, gy, 1.8 + rand() * 3.8, 1.4 + rand() * 2.8);
+    }
+
+    // Dry grass tufts across rural terrain
+    ctx.strokeStyle = 'rgba(142, 132, 86, 0.24)';
+    ctx.lineWidth = 1.2;
+    for (let i = 0; i < 1150; i++) {
+      const tx = rand() * WORLD_WIDTH;
+      const ty = rand() * WORLD_HEIGHT;
+      ctx.beginPath();
+      ctx.moveTo(tx, ty);
+      ctx.lineTo(tx - 2.8, ty - 5.5);
+      ctx.moveTo(tx, ty);
+      ctx.lineTo(tx + 2.4, ty - 4.8);
+      ctx.stroke();
+    }
+
+    // Farm fields (tilled earth, desaturated crop rows, barn & silo)
+    for (const farm of engine.farms) {
+      ctx.save();
+      ctx.fillStyle = '#534433';
+      ctx.fillRect(farm.x - farm.width * 0.53, farm.y - farm.height * 0.53, farm.width * 1.06, farm.height * 1.06);
+      ctx.fillStyle = '#423121';
+      ctx.fillRect(farm.x - farm.width * 0.48, farm.y - farm.height * 0.48, farm.width * 0.96, farm.height * 0.96);
+
+      for (let ry = farm.y - farm.height * 0.42; ry <= farm.y + farm.height * 0.42; ry += 14) {
+        ctx.strokeStyle = '#536236';
+        ctx.lineWidth = 6;
+        ctx.beginPath();
+        ctx.moveTo(farm.x - farm.width * 0.44, ry);
+        ctx.lineTo(farm.x + farm.width * 0.44, ry);
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(176, 158, 86, 0.24)';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(farm.x - farm.width * 0.44, ry - 1);
+        ctx.lineTo(farm.x + farm.width * 0.44, ry - 1);
+        ctx.stroke();
+      }
+
+      // Farm shed & silo with shadow
+      const bx = farm.x + farm.width * 0.24;
+      const by = farm.y + farm.height * 0.11;
+      ctx.fillStyle = 'rgba(10, 10, 8, 0.36)';
+      ctx.fillRect(bx + 7, by + 7, 58, 42);
+      ctx.fillStyle = '#6c665d';
+      ctx.fillRect(bx, by, 58, 42);
+      ctx.fillStyle = '#7e3b2b';
+      ctx.fillRect(bx, by, 58, 20);
+      ctx.fillStyle = '#683022';
+      ctx.fillRect(bx, by + 20, 58, 22);
+      ctx.strokeStyle = 'rgba(20, 14, 10, 0.45)';
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(bx, by, 58, 42);
+      ctx.restore();
+    }
+
+    // River mud banks + desaturated olive-slate water
+    ctx.beginPath();
+    for (let y = 0; y <= WORLD_HEIGHT; y += 24) {
+      const x = getRiverCenterX(y) - RIVER_WIDTH * 0.5 - 26;
+      if (y === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    for (let y = WORLD_HEIGHT; y >= 0; y -= 24) {
+      const x = getRiverCenterX(y) + RIVER_WIDTH * 0.5 + 26;
+      ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    ctx.fillStyle = '#5c4632';
+    ctx.fill();
+
+    ctx.beginPath();
+    for (let y = 0; y <= WORLD_HEIGHT; y += 24) {
+      const x = getRiverCenterX(y) - RIVER_WIDTH * 0.5;
+      if (y === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    for (let y = WORLD_HEIGHT; y >= 0; y -= 24) {
+      const x = getRiverCenterX(y) + RIVER_WIDTH * 0.5;
+      ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    ctx.fillStyle = '#273c41';
+    ctx.fill();
+
+    // Inner current band & muddy shore rim
+    ctx.strokeStyle = 'rgba(130, 152, 150, 0.18)';
+    ctx.lineWidth = 5;
+    ctx.stroke();
+
+    ctx.beginPath();
+    for (let y = 0; y <= WORLD_HEIGHT; y += 24) {
+      const x = getRiverCenterX(y) - RIVER_WIDTH * 0.24;
+      if (y === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    for (let y = WORLD_HEIGHT; y >= 0; y -= 24) {
+      const x = getRiverCenterX(y) + RIVER_WIDTH * 0.24;
+      ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(54, 82, 88, 0.35)';
+    ctx.fill();
+
+    // Central city concrete / worn cobble foundation
+    ctx.fillStyle = 'rgba(58, 59, 55, 0.44)';
+    ctx.fillRect(1950, 560, 1060, 1600);
+    ctx.strokeStyle = 'rgba(28, 29, 27, 0.22)';
+    ctx.lineWidth = 1.5;
+    for (let cx = 1950; cx <= 3010; cx += 65) {
+      ctx.beginPath();
+      ctx.moveTo(cx, 560);
+      ctx.lineTo(cx, 2160);
+      ctx.stroke();
+    }
+    for (let cy = 560; cy <= 2160; cy += 65) {
+      ctx.beginPath();
+      ctx.moveTo(1950, cy);
+      ctx.lineTo(3010, cy);
+      ctx.stroke();
+    }
+
+    // Roads (gravel shoulders, twin mud/tire ruts & cracked weathered asphalt)
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (const r of MAIN_ROADS) {
+      // Soft shoulder / verge
+      ctx.strokeStyle = r.paved ? '#5c574d' : '#5e432d';
+      ctx.lineWidth = r.width + 18;
+      ctx.beginPath();
+      ctx.moveTo(r.x1, r.y1);
+      ctx.lineTo(r.x2, r.y2);
+      ctx.stroke();
+
+      // Road bed
+      ctx.strokeStyle = r.paved ? '#414446' : '#734d32';
+      ctx.lineWidth = r.width;
+      ctx.beginPath();
+      ctx.moveTo(r.x1, r.y1);
+      ctx.lineTo(r.x2, r.y2);
+      ctx.stroke();
+
+      const dx = r.x2 - r.x1;
+      const dy = r.y2 - r.y1;
+      const len = Math.max(1, Math.hypot(dx, dy));
+      const nx = -dy / len;
+      const ny = dx / len;
+      const trackOff = r.width * 0.22;
+
+      // Twin wheel ruts
+      ctx.strokeStyle = r.paved ? 'rgba(24, 26, 28, 0.36)' : 'rgba(46, 27, 16, 0.56)';
+      ctx.lineWidth = r.paved ? 7 : 9;
+      for (const side of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(r.x1 + nx * trackOff * side, r.y1 + ny * trackOff * side);
+        ctx.lineTo(r.x2 + nx * trackOff * side, r.y2 + ny * trackOff * side);
+        ctx.stroke();
+      }
+
+      // Asphalt weathering & faded center line or dirt pebble chatter
+      if (r.paved) {
+        ctx.save();
+        ctx.setLineDash([18, 16]);
+        ctx.strokeStyle = 'rgba(196, 173, 102, 0.42)';
+        ctx.lineWidth = 2.0;
+        ctx.beginPath();
+        ctx.moveTo(r.x1, r.y1);
+        ctx.lineTo(r.x2, r.y2);
+        ctx.stroke();
+        ctx.restore();
+
+        const steps = Math.floor(len / 48);
+        ctx.strokeStyle = 'rgba(20, 22, 23, 0.45)';
+        ctx.lineWidth = 1.4;
+        for (let k = 1; k < steps; k++) {
+          if (rand() < 0.42) {
+            const t = k / steps;
+            const px = r.x1 + dx * t + (rand() - 0.5) * r.width * 0.6;
+            const py = r.y1 + dy * t + (rand() - 0.5) * r.width * 0.6;
+            ctx.beginPath();
+            ctx.moveTo(px, py);
+            ctx.lineTo(px + (rand() - 0.5) * 18, py + (rand() - 0.5) * 18);
+            ctx.stroke();
+          }
+        }
+      } else {
+        const steps = Math.floor(len / 36);
+        for (let k = 1; k < steps; k++) {
+          const t = k / steps;
+          const px = r.x1 + dx * t + (rand() - 0.5) * r.width * 0.72;
+          const py = r.y1 + dy * t + (rand() - 0.5) * r.width * 0.72;
+          ctx.fillStyle = rand() < 0.5 ? 'rgba(42, 24, 14, 0.35)' : 'rgba(145, 110, 78, 0.25)';
+          ctx.fillRect(px, py, 3 + rand() * 5, 2 + rand() * 3);
+        }
+      }
+    }
+
+    // Concrete Bridges
+    for (const b of BRIDGES) {
+      const cx = getRiverCenterX(b.y);
+      ctx.fillStyle = 'rgba(10, 10, 8, 0.38)';
+      ctx.fillRect(cx - b.width * 0.5, b.y - b.height * 0.45 + 11, b.width, b.height * 0.9);
+      ctx.fillStyle = '#686b6c';
+      ctx.fillRect(cx - b.width * 0.5, b.y - b.height * 0.45, b.width, b.height * 0.9);
+      ctx.fillStyle = '#474b4d';
+      ctx.fillRect(cx - b.width * 0.5, b.y - b.height * 0.45, b.width, 9);
+      ctx.fillRect(cx - b.width * 0.5, b.y + b.height * 0.45 - 9, b.width, 9);
+
+      ctx.strokeStyle = 'rgba(28, 30, 32, 0.45)';
+      ctx.lineWidth = 2;
+      for (let jx = cx - b.width * 0.4; jx <= cx + b.width * 0.4; jx += 44) {
+        ctx.beginPath();
+        ctx.moveTo(jx, b.y - b.height * 0.4);
+        ctx.lineTo(jx, b.y + b.height * 0.4);
+        ctx.stroke();
+      }
+      ctx.save();
+      ctx.setLineDash([16, 14]);
+      ctx.strokeStyle = 'rgba(198, 174, 102, 0.45)';
+      ctx.lineWidth = 2.0;
+      ctx.beginPath();
+      ctx.moveTo(cx - b.width * 0.48, b.y);
+      ctx.lineTo(cx + b.width * 0.48, b.y);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  public render(
+    ctx: CanvasRenderingContext2D,
+    width: number,
+    height: number,
+    engine: RTSGameEngine,
+    cam: CameraState,
+    dragBox: DragBox,
+    placement: PlacementState | null,
+    airTargeting: { aircraftId: string; x: number; y: number } | null,
+    trenchPreview: TrenchDrawPreview | null = null
+  ) {
+    ctx.clearRect(0, 0, width, height);
+    ctx.fillStyle = '#141611';
+    ctx.fillRect(0, 0, width, height);
+
+    ctx.save();
+    ctx.translate(width * 0.5, height * 0.5);
+    ctx.scale(cam.zoom, cam.zoom);
+    ctx.translate(-cam.x, -cam.y);
+
+    const viewHalfW = (width * 0.5) / cam.zoom + 180;
+    const viewHalfH = (height * 0.5) / cam.zoom + 180;
+    const inView = (x: number, y: number, pad = 120) =>
+      Math.abs(x - cam.x) <= viewHalfW + pad && Math.abs(y - cam.y) <= viewHalfH + pad;
+
+    // 1. Baked terrain
+    ctx.drawImage(this.terrainCanvas, 0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+
+    // 2. River current ripples
+    this.drawRiverRipples(ctx, engine.time, cam, viewHalfH);
+
+    // 3. Persistent Shell Craters
+    for (const cr of engine.craters) {
+      if (!inView(cr.x, cr.y, 40)) continue;
+      ctx.save();
+      ctx.translate(cr.x, cr.y);
+      ctx.rotate(cr.rotation);
+      ctx.fillStyle = 'rgba(46, 35, 24, 0.72)';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, cr.radius * 1.12, cr.radius * 0.92, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(20, 16, 12, 0.80)';
+      ctx.beginPath();
+      ctx.arc(1.2, 1.0, cr.radius * 0.56, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(104, 83, 58, 0.48)';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(0, 0, cr.radius * 0.92, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 4. Capture Points A/B/C (desaturated painted sector perimeter + tactical post, no neon)
+    for (const cp of engine.capturePoints) {
+      if (!inView(cp.x, cp.y, cp.radius)) continue;
+      const borderColor =
+        cp.owner === 'player'
+          ? 'rgba(92, 128, 168, 0.65)'
+          : cp.owner === 'enemy'
+          ? 'rgba(156, 72, 68, 0.65)'
+          : 'rgba(176, 156, 108, 0.55)';
+      const badgeColor =
+        cp.owner === 'player' ? '#4b729c' : cp.owner === 'enemy' ? '#9c413d' : '#9c834c';
+
+      ctx.save();
+      ctx.fillStyle =
+        cp.owner === 'player'
+          ? 'rgba(65, 92, 124, 0.06)'
+          : cp.owner === 'enemy'
+          ? 'rgba(128, 52, 48, 0.07)'
+          : 'rgba(138, 120, 76, 0.05)';
+      ctx.beginPath();
+      ctx.arc(cp.x, cp.y, cp.radius, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = 'rgba(16, 18, 14, 0.45)';
+      ctx.lineWidth = 3.2;
+      ctx.setLineDash([10, 10]);
+      ctx.beginPath();
+      ctx.arc(cp.x, cp.y, cp.radius, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = borderColor;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(cp.x, cp.y, cp.radius, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Sector stakes around perimeter
+      ctx.fillStyle = '#3b3326';
+      for (let k = 0; k < 4; k++) {
+        const a = (Math.PI / 4) + (k * Math.PI) / 2;
+        const sx = cp.x + Math.cos(a) * cp.radius;
+        const sy = cp.y + Math.sin(a) * cp.radius;
+        ctx.fillRect(sx - 2.5, sy - 2.5, 5, 5);
+      }
+
+      // Tactical Diamond Flag Marker
+      ctx.translate(cp.x, cp.y);
+      ctx.fillStyle = 'rgba(10, 10, 8, 0.45)';
+      ctx.beginPath();
+      ctx.ellipse(6, 7, 13, 8, 0.4, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.rotate(Math.PI / 4);
+      ctx.fillStyle = 'rgba(22, 24, 20, 0.92)';
+      ctx.fillRect(-13, -13, 26, 26);
+      ctx.strokeStyle = badgeColor;
+      ctx.lineWidth = 2.2;
+      ctx.strokeRect(-13, -13, 26, 26);
+      ctx.rotate(-Math.PI / 4);
+
+      ctx.fillStyle = '#e7e2d3';
+      ctx.font = 'bold 14px "Barlow Condensed", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(cp.id, 0, 1);
+      ctx.restore();
+    }
+
+    // 5. Farms (Harvesters + Convoy Trucks)
+    for (const farm of engine.farms) {
+      if (inView(farm.x, farm.y, 200)) {
+        ctx.fillStyle = 'rgba(18, 20, 16, 0.84)';
+        ctx.fillRect(farm.x - 95, farm.y - farm.height * 0.5 - 26, 190, 19);
+        ctx.strokeStyle = 'rgba(130, 122, 98, 0.4)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(farm.x - 95, farm.y - farm.height * 0.5 - 26, 190, 19);
+        ctx.fillStyle =
+          farm.ownerTeam === 'player' ? '#a8c2dc' : farm.ownerTeam === 'enemy' ? '#dca6a2' : '#ded0a6';
+        ctx.font = '600 11px "Plus Jakarta Sans", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(farm.name, farm.x, farm.y - farm.height * 0.5 - 13);
+
+        this.drawHarvester(ctx, farm.harvester.x, farm.harvester.y, farm.harvester.angle, engine.time);
+      }
+      if (
+        farm.truck.state !== 'destroyed' &&
+        inView(farm.truck.x, farm.truck.y, 80) &&
+        (farm.ownerTeam === 'player' || engine.isVisibleTo('player', farm.truck.x, farm.truck.y))
+      ) {
+        this.drawSupplyTruck(
+          ctx,
+          farm.truck.x,
+          farm.truck.y,
+          farm.truck.angle,
+          farm.truck.cargo,
+          farm.truck.maxCargo,
+          farm.truck.hp,
+          farm.truck.maxHp
+        );
+      }
+    }
+
+    // 5b. Drawn Trench Lines (underneath buildings & units)
+    this.drawTrenchSegments(ctx, engine, inView);
+
+    // 5c. Mini Base Avançada (FOB) Supply Convoys
+    for (const b of engine.buildings) {
+      if (b.kind !== 'base_avancada' || !b.fobSupply || b.fobSupply.truckState === 'destroyed') continue;
+      const fs = b.fobSupply;
+      if (
+        inView(fs.truckX, fs.truckY, 80) &&
+        (b.team === 'player' || engine.isVisibleTo('player', fs.truckX, fs.truckY))
+      ) {
+        this.drawSupplyTruck(
+          ctx,
+          fs.truckX,
+          fs.truckY,
+          fs.truckAngle,
+          fs.cargo,
+          fs.maxCargo,
+          fs.truckHp,
+          fs.truckMaxHp
+        );
+      }
+    }
+
+    // 6. Props (barricades, street lamps, supply crates, fences, civilian cars & wrecks)
+    for (const p of engine.props) {
+      if (p.kind === 'tree' || p.kind === 'palm') continue;
+      if (!inView(p.x, p.y, 70)) continue;
+      if (p.kind === 'barricade') {
+        this.drawBarricade(ctx, p.x, p.y, p.rotation);
+      } else if (p.kind === 'car' || p.kind === 'car_wreck') {
+        this.drawPropCar(ctx, p.x, p.y, p.rotation, p.kind === 'car_wreck', p.color);
+      } else if (p.kind === 'lamp') {
+        this.drawLampPole(ctx, p.x, p.y, p.rotation, engine.isNight());
+      } else if (p.kind === 'crates') {
+        this.drawCrates(ctx, p.x, p.y, p.rotation);
+      } else if (p.kind === 'fence') {
+        this.drawFence(ctx, p.x, p.y, p.rotation, p.scale);
+      }
+    }
+
+    // 7. Urban Buildings
+    for (const ub of engine.urbanBuildings) {
+      if (!inView(ub.x, ub.y, 120)) continue;
+      this.drawUrbanBuilding(ctx, ub, engine);
+    }
+
+    // 8. Military Bases & Defenses
+    for (const b of engine.buildings) {
+      if (!inView(b.x, b.y, 160)) continue;
+      if (b.team !== 'player' && !engine.isVisibleTo('player', b.x, b.y)) continue;
+      this.drawMilitaryBuilding(ctx, b, engine.time);
+    }
+
+    // 9. Civilians (patrolling, working, fleeing)
+    for (const c of engine.civilians) {
+      if (!inView(c.x, c.y, 30)) continue;
+      if (!engine.isVisibleTo('player', c.x, c.y)) continue;
+      this.drawCivilian(ctx, c, engine.time);
+    }
+
+    // 10. Squads & Soldiers
+    for (const sq of engine.squads) {
+      if (sq.embarkedVehicleId !== null) continue;
+      if (!inView(sq.x, sq.y, 150)) continue;
+
+      const visible =
+        sq.team === 'player' ||
+        (sq.team === 'rebel' && engine.rebelDiplomacy.relation === 'allied') ||
+        engine.isVisibleTo('player', sq.x, sq.y);
+      if (!visible) continue;
+
+      if (sq.selected && sq.team === 'player' && sq.order !== 'idle') {
+        ctx.save();
+        ctx.strokeStyle =
+          sq.order === 'attack_move' ? 'rgba(198, 92, 86, 0.78)' : 'rgba(218, 192, 108, 0.72)';
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([6, 5]);
+        ctx.beginPath();
+        ctx.moveTo(sq.x, sq.y);
+        ctx.lineTo(sq.targetX, sq.targetY);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      this.drawSquad(ctx, sq, engine.time);
+    }
+
+    // 11. Vehicles
+    for (const v of engine.vehicles) {
+      if (!inView(v.x, v.y, 80)) continue;
+      const visible = v.team === 'player' || engine.isVisibleTo('player', v.x, v.y);
+      if (!visible) continue;
+
+      if (v.selected && v.team === 'player' && v.isMoving) {
+        ctx.save();
+        ctx.strokeStyle =
+          v.order === 'attack_move' ? 'rgba(198, 92, 86, 0.78)' : 'rgba(218, 192, 108, 0.75)';
+        ctx.lineWidth = 1.8;
+        ctx.setLineDash([7, 5]);
+        ctx.beginPath();
+        ctx.moveTo(v.x, v.y);
+        ctx.lineTo(v.targetX, v.targetY);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      this.drawVehicle(ctx, v, engine.time);
+    }
+
+    // 12. Trees & Palms
+    for (const p of engine.props) {
+      if (p.kind !== 'tree' && p.kind !== 'palm') continue;
+      if (!inView(p.x, p.y, 70)) continue;
+      this.drawTree(ctx, p.x, p.y, p.kind, p.scale, p.color, p.rotation);
+    }
+
+    // 13. Smokes, Projectiles & Particles
+    for (const sm of engine.smokes) {
+      if (!inView(sm.x, sm.y, sm.radius)) continue;
+      const alpha = Math.min(0.68, (sm.life / sm.maxLife) * 0.8);
+      ctx.fillStyle = `rgba(182, 184, 178, ${alpha * 0.45})`;
+      ctx.beginPath();
+      ctx.arc(sm.x, sm.y, sm.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = `rgba(164, 166, 160, ${alpha * 0.55})`;
+      ctx.beginPath();
+      ctx.arc(sm.x - sm.radius * 0.12, sm.y - sm.radius * 0.08, sm.radius * 0.65, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    for (const pr of engine.projectiles) {
+      if (!inView(pr.x, pr.y, 50)) continue;
+      this.drawProjectile(ctx, pr, engine.time);
+    }
+
+    for (const pt of engine.particles) {
+      if (!inView(pt.x, pt.y, 60)) continue;
+      const t = 1 - pt.life / pt.maxLife;
+      const r = pt.size + (pt.endSize - pt.size) * t;
+      const a = pt.alpha * (1 - t);
+      ctx.save();
+      if (pt.kind === 'ring') {
+        ctx.strokeStyle = pt.color;
+        ctx.globalAlpha = a;
+        ctx.lineWidth = 2.0;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (pt.kind === 'spark') {
+        // Crisp 4-point muzzle/impact flash
+        ctx.translate(pt.x, pt.y);
+        ctx.globalAlpha = Math.min(1, a * 1.15);
+        ctx.fillStyle = '#ea580c';
+        ctx.beginPath();
+        ctx.arc(0, 0, Math.max(1.5, r * 0.9), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#fef08a';
+        const spike = Math.max(2.5, r * 1.65);
+        ctx.beginPath();
+        ctx.moveTo(-spike, 0);
+        ctx.lineTo(0, -spike * 0.38);
+        ctx.lineTo(spike, 0);
+        ctx.lineTo(0, spike * 0.38);
+        ctx.closePath();
+        ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(0, -spike);
+        ctx.lineTo(spike * 0.38, 0);
+        ctx.lineTo(0, spike);
+        ctx.lineTo(-spike * 0.38, 0);
+        ctx.closePath();
+        ctx.fill();
+      } else if (pt.kind === 'explosion') {
+        ctx.globalAlpha = a * 0.45;
+        ctx.fillStyle = '#241e19';
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, Math.max(2, r * 1.18), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = a;
+        ctx.fillStyle = pt.color;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, Math.max(1.5, r * 0.72), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#fef3c7';
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, Math.max(1, r * 0.34), 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = pt.color;
+        ctx.globalAlpha = a;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, Math.max(1, r), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // 14. FPV Drones & Aircraft
+    for (const drone of engine.fpvDrones) {
+      if (!inView(drone.x, drone.y, 70)) continue;
+      const visible = drone.team === 'player' || engine.isVisibleTo('player', drone.x, drone.y);
+      if (!visible) continue;
+      this.drawFpvDrone(ctx, drone, engine.time);
+    }
+
+    for (const air of engine.aircraft) {
+      this.drawAircraft(ctx, air, engine.time);
+    }
+
+    // 15. Soft Blurred Fog of War Layer
+    this.drawFogOfWar(ctx, engine);
+
+    // 16. Building Placement Ghost & Trench Draw Preview
+    if (placement) {
+      this.drawPlacementGhost(ctx, placement, engine);
+    }
+    if (trenchPreview) {
+      this.drawTrenchPreview(ctx, trenchPreview, engine);
+    }
+
+    // 17. Air Call-in Reticle
+    if (airTargeting) {
+      const fac = FACTIONS[engine.config.playerFaction];
+      const spec = fac.aircraft.find((a) => a.id === airTargeting.aircraftId);
+      if (spec) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(218, 192, 108, 0.85)';
+        ctx.lineWidth = 2.0;
+        ctx.setLineDash([8, 6]);
+        ctx.beginPath();
+        ctx.arc(airTargeting.x, airTargeting.y, spec.radius, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = 'rgba(186, 162, 88, 0.12)';
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    // 18. Late-afternoon / Dusk / Night & Rain atmosphere (world space)
+    this.drawAtmosphere(ctx, engine, cam, width, height);
+
+    ctx.restore();
+
+    // 19. Soft Late-Afternoon World Edge Vignette (screen space, before HUD)
+    this.drawVignette(ctx, width, height);
+
+    // 20. Screen-space Drag Selection Box
+    if (dragBox.active) {
+      const rx = Math.min(dragBox.startX, dragBox.endX);
+      const ry = Math.min(dragBox.startY, dragBox.endY);
+      const rw = Math.abs(dragBox.endX - dragBox.startX);
+      const rh = Math.abs(dragBox.endY - dragBox.startY);
+      ctx.save();
+      ctx.fillStyle = 'rgba(232, 224, 198, 0.08)';
+      ctx.strokeStyle = 'rgba(232, 224, 198, 0.78)';
+      ctx.lineWidth = 1.4;
+      ctx.fillRect(rx, ry, rw, rh);
+      ctx.strokeRect(rx, ry, rw, rh);
+      ctx.restore();
+    }
+  }
+
+  private drawRiverRipples(ctx: CanvasRenderingContext2D, time: number, cam: CameraState, viewHalfH: number) {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(162, 186, 188, 0.20)';
+    ctx.lineWidth = 1.6;
+    const minY = Math.max(40, Math.floor((cam.y - viewHalfH) / 60) * 60);
+    const maxY = Math.min(WORLD_HEIGHT - 40, cam.y + viewHalfH);
+    for (let y = minY; y <= maxY; y += 55) {
+      const rx = getRiverCenterX(y) + Math.sin(y * 0.05 + time * 1.4) * 24;
+      const offset = (time * 26 + y) % 55;
+      ctx.beginPath();
+      ctx.moveTo(rx - 12, y + offset - 24);
+      ctx.lineTo(rx - 7, y + offset - 8);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  private drawBarricade(ctx: CanvasRenderingContext2D, x: number, y: number, rotation: number) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(rotation);
+
+    // Ground shadow
+    ctx.fillStyle = 'rgba(10, 10, 8, 0.40)';
+    ctx.fillRect(-26, -3, 56, 16);
+
+    // Subtle barbed wire coil in front
+    ctx.strokeStyle = 'rgba(176, 182, 180, 0.42)';
+    ctx.lineWidth = 0.9;
+    for (let wx = -22; wx <= 22; wx += 7) {
+      ctx.beginPath();
+      ctx.arc(wx, -8, 3.2, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Staggered sandbags
+    ctx.fillStyle = '#8b7b5f';
+    ctx.strokeStyle = '#383024';
+    ctx.lineWidth = 1.0;
+    ctx.fillRect(-26, -6, 13, 9);
+    ctx.strokeRect(-26, -6, 13, 9);
+    ctx.fillRect(11, -5, 14, 9);
+    ctx.strokeRect(11, -5, 14, 9);
+    ctx.fillRect(-13, 2, 12, 8);
+    ctx.strokeRect(-13, 2, 12, 8);
+
+    // Olive & rusty steel oil drums
+    ctx.fillStyle = '#475237';
+    ctx.strokeStyle = '#181a14';
+    ctx.beginPath();
+    ctx.arc(-16, 2, 5.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#7c3627';
+    ctx.beginPath();
+    ctx.arc(19, 2, 4.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Stacked rubber tires (dark ring + rim hole)
+    for (const [tx, ty, tr] of [
+      [-2, -1, 6.2],
+      [6, 1, 5.6],
+      [1, 3, 5.4],
+    ]) {
+      ctx.fillStyle = '#1f2120';
+      ctx.strokeStyle = '#0d0e0d';
+      ctx.beginPath();
+      ctx.arc(tx, ty, tr, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#383a36';
+      ctx.beginPath();
+      ctx.arc(tx, ty, tr * 0.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  private drawPropCar(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    rotation: number,
+    wreck: boolean,
+    color: string
+  ) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(rotation);
+    ctx.fillStyle = 'rgba(10, 10, 8, 0.42)';
+    ctx.fillRect(-13, -5, 31, 18);
+
+    // Tires
+    ctx.fillStyle = '#171717';
+    ctx.fillRect(-11, -9, 6, 18);
+    ctx.fillRect(5, -9, 6, 18);
+
+    // Body
+    ctx.fillStyle = wreck ? '#45413c' : color;
+    ctx.strokeStyle = '#171815';
+    ctx.lineWidth = 1.1;
+    ctx.fillRect(-14, -8, 28, 16);
+    ctx.strokeRect(-14, -8, 28, 16);
+
+    // Windshield + Cabin roof
+    ctx.fillStyle = wreck ? '#181818' : '#35404a';
+    ctx.fillRect(-6, -6, 14, 12);
+    ctx.fillStyle = wreck ? '#2c2926' : color;
+    ctx.fillRect(-4, -5, 8, 10);
+
+    if (wreck) {
+      ctx.fillStyle = 'rgba(15, 14, 12, 0.55)';
+      ctx.beginPath();
+      ctx.arc(4, 0, 7, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  private drawLampPole(ctx: CanvasRenderingContext2D, x: number, y: number, rotation: number, isNight: boolean) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(rotation);
+    // Projected shadow
+    ctx.strokeStyle = 'rgba(10, 10, 8, 0.36)';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(14, 16);
+    ctx.stroke();
+
+    // Concrete pole base + vertical post + street arm
+    ctx.fillStyle = '#4f524e';
+    ctx.beginPath();
+    ctx.arc(0, 0, 2.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = '#6f736e';
+    ctx.lineWidth = 2.0;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(0, -14);
+    ctx.lineTo(8, -14);
+    ctx.stroke();
+
+    ctx.fillStyle = isNight ? '#fde68a' : '#b7b9b0';
+    ctx.fillRect(6, -15.5, 4, 2.8);
+    ctx.restore();
+  }
+
+  private drawCrates(ctx: CanvasRenderingContext2D, x: number, y: number, rotation: number) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(rotation);
+    ctx.fillStyle = 'rgba(10, 10, 8, 0.38)';
+    ctx.fillRect(-10, -5, 24, 15);
+
+    ctx.fillStyle = '#6b5336';
+    ctx.strokeStyle = '#261d12';
+    ctx.lineWidth = 1;
+    ctx.fillRect(-11, -7, 11, 9);
+    ctx.strokeRect(-11, -7, 11, 9);
+
+    ctx.fillStyle = '#485437';
+    ctx.fillRect(1, -6, 10, 9);
+    ctx.strokeRect(1, -6, 10, 9);
+
+    ctx.fillStyle = '#7d623f';
+    ctx.fillRect(-6, -2, 10, 8);
+    ctx.strokeRect(-6, -2, 10, 8);
+    ctx.restore();
+  }
+
+  private drawFence(ctx: CanvasRenderingContext2D, x: number, y: number, rotation: number, scale: number) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(rotation);
+    const len = 36 * scale;
+    ctx.strokeStyle = 'rgba(10, 10, 8, 0.30)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(-len * 0.5 + 3, 4);
+    ctx.lineTo(len * 0.5 + 3, 4);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#5c4630';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(-len * 0.5, -1);
+    ctx.lineTo(len * 0.5, -1);
+    ctx.moveTo(-len * 0.5, 2);
+    ctx.lineTo(len * 0.5, 2);
+    ctx.stroke();
+
+    ctx.fillStyle = '#3a2b1c';
+    for (let fx = -len * 0.5; fx <= len * 0.5; fx += 9) {
+      ctx.fillRect(fx - 1.2, -3.5, 2.4, 7);
+    }
+    ctx.restore();
+  }
+
+  private drawHarvester(ctx: CanvasRenderingContext2D, x: number, y: number, angle: number, time: number) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+    ctx.fillStyle = 'rgba(10, 10, 8, 0.38)';
+    ctx.fillRect(-16, -8, 38, 26);
+
+    // Wheels
+    ctx.fillStyle = '#181816';
+    ctx.fillRect(-12, -12, 8, 24);
+    ctx.fillRect(2, -12, 8, 24);
+
+    // Header reel
+    ctx.fillStyle = '#9c591f';
+    ctx.fillRect(14, -14, 7, 28);
+    ctx.fillStyle = '#b98b2e';
+    const reelShift = Math.sin(time * 12) * 3;
+    ctx.fillRect(16, -12 + reelShift, 3, 24 - Math.abs(reelShift));
+
+    // Body
+    ctx.fillStyle = '#38572d';
+    ctx.strokeStyle = '#141812';
+    ctx.lineWidth = 1.2;
+    ctx.fillRect(-16, -10, 30, 20);
+    ctx.strokeRect(-16, -10, 30, 20);
+    ctx.fillStyle = '#242d35';
+    ctx.fillRect(2, -7, 9, 14);
+    ctx.restore();
+  }
+
+  private drawSupplyTruck(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    angle: number,
+    cargo: number,
+    maxCargo: number,
+    hp: number,
+    maxHp: number
+  ) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+    ctx.fillStyle = 'rgba(10, 10, 8, 0.40)';
+    ctx.fillRect(-15, -5, 36, 20);
+
+    // Wheels
+    ctx.fillStyle = '#181917';
+    ctx.fillRect(-12, -10, 7, 20);
+    ctx.fillRect(6, -10, 7, 20);
+
+    // Cargo bed
+    ctx.fillStyle = '#4e4a41';
+    ctx.strokeStyle = '#161813';
+    ctx.lineWidth = 1.1;
+    ctx.fillRect(-15, -8, 20, 16);
+    ctx.strokeRect(-15, -8, 20, 16);
+    if (cargo > 2) {
+      const fillRatio = Math.min(1, cargo / maxCargo);
+      ctx.fillStyle = '#b68e34';
+      ctx.fillRect(-13, -6, 16 * fillRatio, 12);
+    }
+
+    // Cab
+    ctx.fillStyle = '#4c573f';
+    ctx.fillRect(5, -7, 10, 14);
+    ctx.strokeRect(5, -7, 10, 14);
+    ctx.fillStyle = '#2a333c';
+    ctx.fillRect(10, -5, 4, 10);
+    ctx.restore();
+
+    if (hp < maxHp) {
+      this.drawMiniBar(ctx, x, y - 16, 26, hp / maxHp, '#d4af45');
+    }
+  }
+
+  private drawUrbanBuilding(ctx: CanvasRenderingContext2D, ub: UrbanBuilding, engine: RTSGameEngine) {
+    if (ub.kind === 'praca') {
+      ctx.save();
+      ctx.translate(ub.x, ub.y);
+      ctx.fillStyle = '#62635e';
+      ctx.fillRect(-ub.width * 0.5, -ub.height * 0.5, ub.width, ub.height);
+      ctx.strokeStyle = '#3a3b37';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(-ub.width * 0.5, -ub.height * 0.5, ub.width, ub.height);
+      ctx.fillStyle = '#435135';
+      ctx.fillRect(-ub.width * 0.4, -ub.height * 0.4, ub.width * 0.8, ub.height * 0.8);
+      ctx.fillStyle = '#385866';
+      ctx.beginPath();
+      ctx.arc(0, 0, 18, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#535652';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
+    const garrisonedByPlayer = ub.garrisonSquadIds.some((id) => {
+      const sq = engine.squads.find((s) => s.id === id);
+      return sq?.team === 'player';
+    });
+
+    const hw = ub.width * 0.5;
+    const hh = ub.height * 0.5;
+    const damaged = ub.damageState === 'danificado';
+
+    ctx.save();
+    ctx.translate(ub.x, ub.y);
+
+    // Long late-afternoon cast shadow
+    ctx.fillStyle = 'rgba(10, 10, 8, 0.38)';
+    ctx.fillRect(-hw + 12, -hh + 14, ub.width, ub.height);
+
+    // Ruina state (same exact footprint)
+    if (ub.damageState === 'ruina') {
+      ctx.fillStyle = '#494742';
+      ctx.fillRect(-hw, -hh, ub.width, ub.height);
+      ctx.fillStyle = '#252320';
+      ctx.fillRect(-hw + 5, -hh + 5, ub.width - 10, ub.height - 10);
+
+      // Broken perimeter wall stubs
+      ctx.fillStyle = '#6e6a62';
+      ctx.strokeStyle = '#181714';
+      ctx.lineWidth = 1.1;
+      ctx.fillRect(-hw, -hh, ub.width * 0.48, 5);
+      ctx.strokeRect(-hw, -hh, ub.width * 0.48, 5);
+      ctx.fillRect(4, hh - 5, ub.width * 0.4, 5);
+      ctx.strokeRect(4, hh - 5, ub.width * 0.4, 5);
+      ctx.fillRect(-hw, -hh + 8, 5, ub.height * 0.45);
+
+      // Rubble chunks & charred beams
+      ctx.fillStyle = '#736d65';
+      ctx.fillRect(-16, -9, 12, 9);
+      ctx.fillRect(6, 2, 14, 10);
+      ctx.fillRect(-6, 8, 10, 8);
+      ctx.fillStyle = '#5c3c28';
+      ctx.fillRect(-10, -2, 20, 3);
+      ctx.fillStyle = '#1a1816';
+      ctx.fillRect(-2, -12, 8, 6);
+      ctx.restore();
+      return;
+    }
+
+    // Weathered concrete sidewalk / yard apron
+    ctx.fillStyle = '#5e5f5a';
+    ctx.fillRect(-hw - 4, -hh - 4, ub.width + 8, ub.height + 8);
+    ctx.strokeStyle = 'rgba(22, 22, 20, 0.45)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(-hw - 4, -hh - 4, ub.width + 8, ub.height + 8);
+
+    // 3/4 Front Wall Band + Desaturated Brazilian Wall Color
+    ctx.fillStyle = ub.wallColor;
+    ctx.fillRect(-hw, -hh, ub.width, ub.height);
+    // Desaturating & grime wash over wall
+    ctx.fillStyle = 'rgba(54, 48, 40, 0.24)';
+    ctx.fillRect(-hw, -hh, ub.width, ub.height);
+    // Bottom damp dirt/grime band along front facade
+    ctx.fillStyle = 'rgba(32, 27, 22, 0.35)';
+    ctx.fillRect(-hw, hh - 8, ub.width, 8);
+
+    // Windows & Door on lower front wall strip (always legible from 3/4 RTS angle)
+    const winCount = Math.max(2, Math.floor(ub.width / 22));
+    const winStart = -hw + 8;
+    const winStep = (ub.width - 16) / winCount;
+    const garrisonSquad = ub.garrisonSquadIds.length > 0 ? engine.squads.find((s) => s.id === ub.garrisonSquadIds[0]) : undefined;
+    const showGarrisonAtWindows =
+      !!garrisonSquad &&
+      (garrisonSquad.team === 'player' || engine.isVisibleTo('player', ub.x, ub.y));
+
+    for (let i = 0; i < winCount; i++) {
+      const wx = winStart + i * winStep;
+      if (i === Math.floor(winCount / 2)) {
+        // Front door
+        ctx.fillStyle = garrisonSquad?.garrisonTransition === 'entering' || garrisonSquad?.garrisonTransition === 'exiting'
+          ? '#1e1610'
+          : '#3d281c';
+        ctx.fillRect(wx, hh - 10, 7, 10);
+        ctx.strokeStyle = '#1a1410';
+        ctx.lineWidth = 0.8;
+        ctx.strokeRect(wx, hh - 10, 7, 10);
+      } else {
+        // Recessed window (dark broken glass if damaged)
+        ctx.fillStyle = damaged ? '#111110' : '#2a3742';
+        ctx.fillRect(wx, hh - 9, 6.5, 5.5);
+        ctx.strokeStyle = '#cdc7b8';
+        ctx.lineWidth = 0.7;
+        ctx.strokeRect(wx, hh - 9, 6.5, 5.5);
+        if (damaged) {
+          ctx.strokeStyle = '#52524c';
+          ctx.beginPath();
+          ctx.moveTo(wx, hh - 9);
+          ctx.lineTo(wx + 6, hh - 4);
+          ctx.stroke();
+        }
+        // Garrisoning soldier peeking out of window with helmet & rifle barrel
+        if (showGarrisonAtWindows && garrisonSquad) {
+          const helmetCol =
+            garrisonSquad.faction === 'rebel' ? '#493c2c' : FACTIONS[garrisonSquad.faction].helmetColor;
+          ctx.fillStyle = helmetCol;
+          ctx.beginPath();
+          ctx.arc(wx + 3.2, hh - 6.6, 2.3, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#1a1b18';
+          ctx.fillRect(wx + 3.0, hh - 5.2, 1.4, 5.6);
+        }
+      }
+    }
+
+    // Roof (semi-transparent when player garrisons)
+    ctx.globalAlpha = garrisonedByPlayer ? 0.36 : 1.0;
+
+    if (ub.kind === 'casa') {
+      const roofH = ub.height - 9;
+      const roofTop = -hh;
+      // 2-slope weathered clay tile roof
+      ctx.fillStyle = '#8b4330';
+      ctx.fillRect(-hw + 1, roofTop, ub.width - 2, roofH * 0.52);
+      ctx.fillStyle = '#6f3323';
+      ctx.fillRect(-hw + 1, roofTop + roofH * 0.52, ub.width - 2, roofH * 0.48);
+
+      // Clay tile ribs
+      ctx.strokeStyle = 'rgba(32, 14, 10, 0.34)';
+      ctx.lineWidth = 1;
+      for (let tx = -hw + 6; tx <= hw - 6; tx += 7) {
+        ctx.beginPath();
+        ctx.moveTo(tx, roofTop);
+        ctx.lineTo(tx, roofTop + roofH);
+        ctx.stroke();
+      }
+      // Ridge cap
+      ctx.strokeStyle = '#a3543d';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(-hw + 1, roofTop + roofH * 0.52);
+      ctx.lineTo(hw - 1, roofTop + roofH * 0.52);
+      ctx.stroke();
+
+      // Desaturated blue water tank (caixa d'agua)
+      ctx.fillStyle = 'rgba(10, 10, 8, 0.35)';
+      ctx.beginPath();
+      ctx.arc(hw * 0.45 + 2, -hh * 0.25 + 2, 5.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#295b78';
+      ctx.beginPath();
+      ctx.arc(hw * 0.45, -hh * 0.25, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#183647';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      // Thin rooftop TV antenna
+      ctx.strokeStyle = '#9ca3af';
+      ctx.lineWidth = 1.0;
+      ctx.beginPath();
+      ctx.moveTo(-hw * 0.45, -hh * 0.3);
+      ctx.lineTo(-hw * 0.45, -hh * 0.3 - 10);
+      ctx.moveTo(-hw * 0.45 - 4, -hh * 0.3 - 8);
+      ctx.lineTo(-hw * 0.45 + 4, -hh * 0.3 - 8);
+      ctx.stroke();
+    } else if (ub.kind === 'apartamento') {
+      const roofH = ub.height - 11;
+      // Concrete slab (laje) + raised parapet
+      ctx.fillStyle = '#5c5e5a';
+      ctx.fillRect(-hw + 1, -hh, ub.width - 2, roofH);
+      ctx.strokeStyle = '#3d3f3c';
+      ctx.lineWidth = 2.2;
+      ctx.strokeRect(-hw + 3, -hh + 2, ub.width - 6, roofH - 4);
+
+      // Vertical grime streaks on concrete walls & upper facade windows
+      ctx.fillStyle = 'rgba(28, 26, 23, 0.32)';
+      ctx.fillRect(-hw + 6, -hh + 4, 4, ub.height - 8);
+      ctx.fillRect(hw - 14, -hh + 5, 5, ub.height - 10);
+
+      // Protruding balconies (sacadas) on front facade
+      ctx.fillStyle = '#6c6e69';
+      ctx.strokeStyle = '#252624';
+      ctx.lineWidth = 1;
+      for (const bx of [-hw * 0.55, hw * 0.2]) {
+        ctx.fillRect(bx, hh - 13, 18, 6);
+        ctx.strokeRect(bx, hh - 13, 18, 6);
+        // Balcony railing bars
+        ctx.fillStyle = '#1f201d';
+        ctx.fillRect(bx, hh - 8, 18, 1.5);
+        ctx.fillStyle = '#6c6e69';
+      }
+
+      // Faded red awning
+      ctx.fillStyle = '#7c2d2a';
+      ctx.fillRect(-hw * 0.35, hh - 5, ub.width * 0.7, 5);
+
+      // Rooftop water tank + stair bulkhead + antenna
+      ctx.fillStyle = '#295b78';
+      ctx.fillRect(-13, -10, 14, 13);
+      ctx.strokeStyle = '#18374a';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(-13, -10, 14, 13);
+
+      ctx.fillStyle = '#737570';
+      ctx.fillRect(10, -10, 9, 8);
+      ctx.strokeStyle = '#a3a8ad';
+      ctx.beginPath();
+      ctx.moveTo(14, -6);
+      ctx.lineTo(14, -17);
+      ctx.moveTo(10, -15);
+      ctx.lineTo(18, -15);
+      ctx.stroke();
+    } else if (ub.kind === 'igreja') {
+      ctx.fillStyle = '#8b4e38';
+      ctx.fillRect(-hw + 1, -hh, ub.width - 2, ub.height - 8);
+      ctx.fillStyle = '#d1ccc0';
+      ctx.fillRect(-3, -13, 6, 21);
+      ctx.fillRect(-9, -7, 18, 5);
+    } else if (ub.kind === 'posto_saude') {
+      ctx.fillStyle = '#a6aaa6';
+      ctx.fillRect(-hw + 1, -hh, ub.width - 2, ub.height - 8);
+      ctx.fillStyle = '#992222';
+      ctx.fillRect(-3, -10, 6, 18);
+      ctx.fillRect(-9, -4, 18, 6);
+    } else {
+      ctx.fillStyle = ub.roofColor;
+      ctx.fillRect(-hw + 1, -hh, ub.width - 2, ub.height - 8);
+      ctx.fillStyle = 'rgba(24, 22, 18, 0.25)';
+      ctx.fillRect(-hw + 1, -hh, ub.width - 2, ub.height - 8);
+      // Water tank
+      ctx.fillStyle = '#295b78';
+      ctx.beginPath();
+      ctx.arc(hw * 0.4, -hh * 0.3, 5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.globalAlpha = 1.0;
+
+    // Outer thin dark border for crisp Warfare 1917/1944 painted edge
+    ctx.strokeStyle = '#181815';
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(-hw, -hh, ub.width, ub.height);
+
+    // Damaged scorch marks, cracked wall + lightweight animated smoke wisps
+    if (damaged) {
+      ctx.fillStyle = 'rgba(22, 20, 18, 0.56)';
+      ctx.beginPath();
+      ctx.arc(-8, -4, 14, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#141311';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(-14, -10);
+      ctx.lineTo(-4, 0);
+      ctx.lineTo(4, -5);
+      ctx.stroke();
+
+      // 3 lightweight rising smoke puffs (zero shadowBlur, zero allocation)
+      for (let i = 0; i < 3; i++) {
+        const phase = (engine.time * 0.45 + ub.id * 0.31 + i * 0.33) % 1;
+        const sx = -6 + Math.sin(engine.time * 1.4 + i * 2) * 5 + phase * 10;
+        const sy = -6 - phase * 26;
+        const sr = 5 + phase * 10;
+        ctx.fillStyle = `rgba(54, 52, 48, ${(1 - phase) * 0.42})`;
+        ctx.beginPath();
+        ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Garrison indicator
+    if (ub.garrisonSquadIds.length > 0) {
+      const sq = engine.squads.find((s) => s.id === ub.garrisonSquadIds[0]);
+      if (sq && (sq.team === 'player' || engine.isVisibleTo('player', ub.x, ub.y))) {
+        ctx.fillStyle = sq.team === 'player' ? '#365e8c' : sq.team === 'enemy' ? '#8f2d2d' : '#9c6e26';
+        ctx.fillRect(-11, -11, 22, 22);
+        ctx.strokeStyle = '#e5e0d0';
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(-11, -11, 22, 22);
+        ctx.fillStyle = '#f5f2e8';
+        ctx.font = 'bold 11px "Barlow Condensed", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(`${sq.soldiers.filter((s) => s.state === 'alive').length}`, 0, 1);
+      }
+    }
+
+    ctx.restore();
+  }
+
+  private drawHescoWall(ctx: CanvasRenderingContext2D, w: number, h: number) {
+    const step = 12;
+    ctx.fillStyle = '#8b7b5f';
+    ctx.strokeStyle = '#473c2a';
+    ctx.lineWidth = 1;
+    for (let x = -w * 0.5; x <= w * 0.5 - step; x += step) {
+      ctx.fillRect(x, -h * 0.5 - 5, step - 1, 7);
+      ctx.strokeRect(x, -h * 0.5 - 5, step - 1, 7);
+      ctx.fillRect(x, h * 0.5 - 2, step - 1, 7);
+      ctx.strokeRect(x, h * 0.5 - 2, step - 1, 7);
+    }
+    for (let y = -h * 0.5; y <= h * 0.5 - step; y += step) {
+      ctx.fillRect(-w * 0.5 - 5, y, 7, step - 1);
+      ctx.strokeRect(-w * 0.5 - 5, y, 7, step - 1);
+      ctx.fillRect(w * 0.5 - 2, y, 7, step - 1);
+      ctx.strokeRect(w * 0.5 - 2, y, 7, step - 1);
+    }
+  }
+
+  private drawMilitaryBuilding(ctx: CanvasRenderingContext2D, b: Building, time: number) {
+    const teamColor = b.team === 'player' ? '#5e88b8' : '#a84743';
+    const damaged = b.progress >= 100 && b.hp < b.maxHp * 0.65;
+
+    ctx.save();
+    ctx.translate(b.x, b.y);
+
+    if (b.kind === 'trincheira') {
+      const hw = b.width * 0.5;
+      const hh = b.height * 0.5;
+
+      // 1. Churned mud rim
+      ctx.fillStyle = 'rgba(66, 50, 34, 0.78)';
+      ctx.beginPath();
+      ctx.roundRect(-hw - 10, -hh - 8, b.width + 20, b.height + 16, 10);
+      ctx.fill();
+
+      if (b.progress < 100) {
+        const pct = Math.max(0, Math.min(100, b.progress));
+        // Stage 1 (0-25%): staked pit outline & raw earth excavation
+        ctx.fillStyle = '#2d2216';
+        ctx.beginPath();
+        ctx.roundRect(-hw, -hh, b.width, b.height, 6);
+        ctx.fill();
+        ctx.fillStyle = '#59422b';
+        ctx.fillRect(-hw + 4, -hh - 3, b.width * 0.3, 4);
+        ctx.fillStyle = '#6f5437';
+        for (let px = -hw + 6; px <= hw - 6; px += 14) {
+          ctx.fillRect(px, -hh - 2, 2.5, 6);
+          ctx.fillRect(px, hh - 4, 2.5, 6);
+        }
+        // Stage 2+ (25-50%): duckboards & timber planks arriving
+        if (pct >= 25) {
+          ctx.fillStyle = '#4c3621';
+          for (let dx = -hw + 8; dx <= -hw + 8 + (b.width - 16) * Math.min(1, (pct - 25) / 50); dx += 7) {
+            ctx.fillRect(dx, -hh + 6, 4, b.height - 12);
+          }
+        }
+        // Stage 3+ (50-75%): parapet earth & first sandbags
+        if (pct >= 50) {
+          ctx.fillStyle = '#8b7b5f';
+          ctx.strokeStyle = '#3f3424';
+          ctx.lineWidth = 0.8;
+          const bags = Math.floor(((pct - 50) / 50) * Math.max(2, Math.floor(b.width / 11)));
+          for (let i = 0; i < bags; i++) {
+            const sx = -hw + 2 + i * 11;
+            ctx.fillRect(sx, -hh - 2, 9, 4.5);
+            ctx.strokeRect(sx, -hh - 2, 9, 4.5);
+          }
+        }
+        // Stage 4 (75-99%): barbed wire posts
+        if (pct >= 75) {
+          ctx.strokeStyle = 'rgba(186, 194, 190, 0.35)';
+          ctx.lineWidth = 0.8;
+          for (let wx = -hw + 6; wx <= hw - 6; wx += 10) {
+            ctx.beginPath();
+            ctx.arc(wx, -hh - 5, 2.8, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+        }
+        this.drawMiniBar(ctx, 0, hh + 7, b.width * 0.72, pct / 100, '#b97724');
+      } else {
+        // 2. Earth parapet berm
+        ctx.fillStyle = '#5f4b34';
+        ctx.beginPath();
+        ctx.roundRect(-hw - 5, -hh - 5, b.width + 10, b.height + 10, 8);
+        ctx.fill();
+
+        // 3. Deep shadowed trench pit
+        ctx.fillStyle = '#140f0a';
+        ctx.beginPath();
+        ctx.roundRect(-hw + 3, -hh + 3, b.width - 6, b.height - 4, 4);
+        ctx.fill();
+
+        // 4. Timber revetment wall & stakes
+        const wallH = 9;
+        ctx.fillStyle = '#4c3621';
+        ctx.fillRect(-hw + 4, -hh + 3, b.width - 8, wallH);
+        ctx.strokeStyle = '#6c4e31';
+        ctx.lineWidth = 1;
+        for (let py = -hh + 5; py < -hh + 3 + wallH; py += 3) {
+          ctx.beginPath();
+          ctx.moveTo(-hw + 4, py);
+          ctx.lineTo(hw - 4, py);
+          ctx.stroke();
+        }
+        ctx.fillStyle = '#281c10';
+        for (let px = -hw + 8; px <= hw - 8; px += 12) {
+          ctx.fillRect(px - 1.2, -hh + 2, 2.4, wallH + 2);
+        }
+
+        // 5. Recessed floor & duckboards
+        ctx.fillStyle = '#211911';
+        ctx.fillRect(-hw + 5, -hh + 3 + wallH, b.width - 10, b.height - 8 - wallH);
+        ctx.fillStyle = '#583f26';
+        for (let dx = -hw + 8; dx <= hw - 10; dx += 6) {
+          ctx.fillRect(dx, -hh + wallH + 4, 3.5, Math.max(6, b.height - wallH - 12));
+        }
+
+        // 6. Sandbags along parapet
+        ctx.fillStyle = '#8e7d60';
+        ctx.strokeStyle = '#463a28';
+        ctx.lineWidth = 0.9;
+        for (let sx = -hw + 1; sx <= hw - 10; sx += 10) {
+          ctx.fillRect(sx, -hh - 3, 9, 5);
+          ctx.strokeRect(sx, -hh - 3, 9, 5);
+          if (Math.abs(sx) > 10) {
+            ctx.fillRect(sx, hh - 1, 9, 5);
+            ctx.strokeRect(sx, hh - 1, 9, 5);
+          }
+        }
+        ctx.fillRect(-hw - 2, -hh + 2, 5, 9);
+        ctx.strokeRect(-hw - 2, -hh + 2, 5, 9);
+        ctx.fillRect(hw - 3, -hh + 2, 5, 9);
+        ctx.strokeRect(hw - 3, -hh + 2, 5, 9);
+
+        // 7. Barbed wire coil in front
+        ctx.strokeStyle = 'rgba(186, 194, 190, 0.36)';
+        ctx.lineWidth = 0.8;
+        for (let wx = -hw + 4; wx <= hw - 6; wx += 8) {
+          ctx.beginPath();
+          ctx.arc(wx, -hh - 6, 3.2, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      }
+
+      if (b.selected) {
+        this.drawSelectionBrackets(ctx, b.width + 16, b.height + 16);
+      }
+      if (b.hp < b.maxHp || b.selected) {
+        this.drawMiniBar(ctx, 0, hh + 12, b.width * 0.78, b.hp / b.maxHp, teamColor);
+      }
+
+      ctx.restore();
+      return;
+    }
+
+    // Compacted mud/gravel pad
+    ctx.fillStyle = '#4d4b42';
+    ctx.fillRect(-b.width * 0.5 - 8, -b.height * 0.5 - 8, b.width + 16, b.height + 16);
+
+    const doorDir = b.rallyX >= b.x ? 1 : -1;
+    ctx.fillStyle = '#b48b36';
+    ctx.fillRect(doorDir * (b.width * 0.5 + 3), -6, 5, 12);
+
+    if (b.progress < 100) {
+      const pct = Math.max(0, Math.min(100, b.progress));
+      const hw = b.width * 0.5;
+      const hh = b.height * 0.5;
+
+      // Stage 1 (0-25%): cleared dirt site, corner survey stakes, timber/brick material piles
+      ctx.fillStyle = '#534535';
+      ctx.fillRect(-hw, -hh, b.width, b.height);
+      ctx.strokeStyle = '#8b7a5a';
+      ctx.lineWidth = 1.0;
+      ctx.setLineDash([4, 4]);
+      ctx.strokeRect(-hw + 3, -hh + 3, b.width - 6, b.height - 6);
+      ctx.setLineDash([]);
+
+      // Material stack (bricks & timber beams)
+      ctx.fillStyle = '#7c4330';
+      ctx.fillRect(-hw + 6, hh - 13, 12, 8);
+      ctx.fillStyle = '#6d5030';
+      ctx.fillRect(hw - 20, hh - 11, 14, 5);
+
+      // Stage 2+ (25-50%): poured concrete foundation slab & structural columns
+      if (pct >= 25) {
+        ctx.fillStyle = '#5c5e58';
+        ctx.fillRect(-hw * 0.8, -hh * 0.76, b.width * 0.8, b.height * 0.76);
+        ctx.strokeStyle = '#383a35';
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(-hw * 0.8, -hh * 0.76, b.width * 0.8, b.height * 0.76);
+        // Steel/timber vertical corner posts
+        ctx.fillStyle = '#2d2f2b';
+        for (const [cx, cy] of [
+          [-hw * 0.8, -hh * 0.76],
+          [hw * 0.8 - 4, -hh * 0.76],
+          [-hw * 0.8, hh * 0.76 - 4],
+          [hw * 0.8 - 4, hh * 0.76 - 4],
+        ]) {
+          ctx.fillRect(cx, cy, 4, 4);
+        }
+      }
+
+      // Stage 3+ (50-75%): rising walls, wooden scaffolding (andaimes) & roof trusses
+      if (pct >= 50) {
+        ctx.fillStyle = '#474f3d';
+        ctx.fillRect(-hw * 0.76, -hh * 0.72, b.width * 0.76, 8);
+        ctx.fillRect(-hw * 0.76, hh * 0.72 - 8, b.width * 0.76, 8);
+        ctx.fillRect(-hw * 0.76, -hh * 0.72, 7, b.height * 0.72);
+        ctx.fillRect(hw * 0.76 - 7, -hh * 0.72, 7, b.height * 0.72);
+
+        // Scaffolding poles & planks around edges
+        ctx.strokeStyle = '#8b683e';
+        ctx.lineWidth = 1.4;
+        ctx.strokeRect(-hw * 0.84, -hh * 0.8, b.width * 0.84, b.height * 0.8);
+
+        // Roof steel/timber beams
+        ctx.strokeStyle = '#3b3c36';
+        ctx.lineWidth = 1.6;
+        for (let bx = -hw * 0.55; bx <= hw * 0.55; bx += 14) {
+          ctx.beginPath();
+          ctx.moveTo(bx, -hh * 0.7);
+          ctx.lineTo(bx, hh * 0.7);
+          ctx.stroke();
+        }
+      }
+
+      // Stage 4 (75-99%): roof panels & partial HESCO sandbags closing in
+      if (pct >= 75) {
+        const coverW = b.width * 0.76 * ((pct - 75) / 25);
+        ctx.fillStyle = '#49523d';
+        ctx.fillRect(-hw * 0.76, -hh * 0.72, coverW, b.height * 0.72);
+        ctx.fillStyle = '#8b7b5f';
+        ctx.fillRect(-hw - 3, -hh - 3, b.width * 0.5, 5);
+        ctx.fillRect(-hw - 3, hh - 2, b.width * 0.5, 5);
+      }
+
+      this.drawMiniBar(ctx, 0, hh + 9, b.width * 0.76, pct / 100, b.underFirePaused ? '#b85042' : '#c28b30');
+      if (b.underFirePaused) {
+        ctx.fillStyle = 'rgba(112, 34, 28, 0.9)';
+        ctx.fillRect(-38, -hh - 17, 76, 12);
+        ctx.fillStyle = '#f2d9d4';
+        ctx.font = 'bold 8px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('EM FOGO · PAUSADO', 0, -hh - 11);
+      } else if (b.activeWorkers === 0) {
+        ctx.fillStyle = 'rgba(24, 26, 21, 0.85)';
+        ctx.fillRect(-36, -hh - 17, 72, 12);
+        ctx.fillStyle = '#d4c394';
+        ctx.font = 'bold 8px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('AGUARDANDO OBRA', 0, -hh - 11);
+      }
+    } else {
+      ctx.fillStyle = 'rgba(10, 10, 8, 0.38)';
+      ctx.fillRect(-b.width * 0.5 + 10, -b.height * 0.5 + 10, b.width, b.height);
+
+      if (b.kind === 'posto_mg') {
+        // Concrete pillbox with dark firing slit (fresta), sandbag crown & MG barrel
+        ctx.fillStyle = '#5e4c38';
+        ctx.beginPath();
+        ctx.arc(0, 0, 22, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#676963';
+        ctx.strokeStyle = '#252622';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.roundRect(-16, -15, 32, 30, 5);
+        ctx.fill();
+        ctx.stroke();
+
+        // Beveled roof highlight
+        ctx.fillStyle = '#757871';
+        ctx.fillRect(-12, -11, 24, 18);
+
+        // Deep black firing slit (fresta)
+        ctx.fillStyle = '#121210';
+        ctx.fillRect(-10, 6, 20, 4.5);
+
+        // Heavy MG barrel protruding out
+        ctx.fillStyle = '#1d1e1b';
+        ctx.fillRect(0, -1.5, 22, 3);
+        ctx.fillRect(8, -4, 4, 8);
+
+        // Sandbag apron
+        ctx.fillStyle = '#8b7b5f';
+        ctx.strokeStyle = '#473c2a';
+        ctx.lineWidth = 0.8;
+        ctx.fillRect(-14, -18, 9, 4);
+        ctx.strokeRect(-14, -18, 9, 4);
+        ctx.fillRect(-3, -18, 9, 4);
+        ctx.strokeRect(-3, -18, 9, 4);
+        ctx.fillRect(8, -18, 9, 4);
+        ctx.strokeRect(8, -18, 9, 4);
+      } else if (b.kind === 'bunker_aa') {
+        // Octagonal concrete AA bunker with firing slit & twin missile/gun rack
+        ctx.fillStyle = '#5c4b37';
+        ctx.beginPath();
+        ctx.arc(0, 0, 23, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#626560';
+        ctx.strokeStyle = '#222420';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(0, 0, 18, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = '#151614';
+        ctx.beginPath();
+        ctx.arc(0, 0, 10, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Dark observation slit on bunker rim
+        ctx.fillStyle = '#121210';
+        ctx.fillRect(-9, 11, 18, 3.5);
+
+        // Twin AA launcher rails
+        ctx.strokeStyle = '#4e5c3e';
+        ctx.lineWidth = 3.2;
+        ctx.beginPath();
+        ctx.moveTo(-7, 5);
+        ctx.lineTo(11, -8);
+        ctx.moveTo(-3, 8);
+        ctx.lineTo(14, -4);
+        ctx.stroke();
+      } else if (b.kind === 'heliponto') {
+        ctx.fillStyle = '#363a3c';
+        ctx.fillRect(-b.width * 0.5, -b.height * 0.5, b.width, b.height);
+        this.drawHescoWall(ctx, b.width, b.height);
+        ctx.strokeStyle = '#b48f32';
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.arc(0, 0, b.width * 0.34, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = '#b48f32';
+        ctx.font = 'bold 26px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('H', 0, 2);
+      } else if (b.kind === 'pista') {
+        ctx.fillStyle = '#292c2e';
+        ctx.fillRect(-b.width * 0.5, -b.height * 0.5, b.width, b.height);
+        ctx.strokeStyle = '#aba89c';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([12, 10]);
+        ctx.beginPath();
+        ctx.moveTo(-b.width * 0.44, 0);
+        ctx.lineTo(b.width * 0.44, 0);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      } else if (b.kind === 'hq') {
+        ctx.fillStyle = '#47433b';
+        ctx.fillRect(-b.width * 0.5, -b.height * 0.5, b.width, b.height);
+        this.drawHescoWall(ctx, b.width, b.height);
+        // Olive command tent + camo netting
+        ctx.fillStyle = '#495439';
+        ctx.strokeStyle = '#262b1d';
+        ctx.lineWidth = 1.2;
+        ctx.fillRect(-27, -18, 54, 36);
+        ctx.strokeRect(-27, -18, 54, 36);
+        ctx.fillStyle = 'rgba(92, 104, 70, 0.55)';
+        ctx.fillRect(-22, -13, 44, 14);
+        // Crates & fuel drums
+        ctx.fillStyle = '#3d4d2c';
+        ctx.fillRect(-40, 12, 11, 8);
+        ctx.fillStyle = '#7a3326';
+        ctx.beginPath();
+        ctx.arc(36, -18, 4, 0, Math.PI * 2);
+        ctx.fill();
+        // Water tank
+        ctx.fillStyle = '#295b78';
+        ctx.beginPath();
+        ctx.arc(30, 16, 5, 0, Math.PI * 2);
+        ctx.fill();
+        // Radio tower shadow & pole
+        ctx.strokeStyle = 'rgba(0,0,0,0.45)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(-34, -22);
+        ctx.lineTo(-10, -4);
+        ctx.stroke();
+        ctx.fillStyle = teamColor;
+        ctx.beginPath();
+        ctx.arc(-34, -22, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = '#3d4236';
+        ctx.fillRect(-b.width * 0.5, -b.height * 0.5, b.width, b.height);
+        this.drawHescoWall(ctx, b.width, b.height);
+
+        if (b.kind === 'quartel') {
+          // Olive drab military barracks with corrugated roof, windows & comms antenna
+          ctx.fillStyle = '#48523d';
+          ctx.strokeStyle = '#21261b';
+          ctx.lineWidth = 1.3;
+          ctx.fillRect(-b.width * 0.36, -b.height * 0.34, b.width * 0.72, b.height * 0.68);
+          ctx.strokeRect(-b.width * 0.36, -b.height * 0.34, b.width * 0.72, b.height * 0.68);
+          ctx.strokeStyle = 'rgba(22, 26, 18, 0.45)';
+          ctx.lineWidth = 1.2;
+          for (let rx = -b.width * 0.28; rx <= b.width * 0.28; rx += 9) {
+            ctx.beginPath();
+            ctx.moveTo(rx, -b.height * 0.34);
+            ctx.lineTo(rx, b.height * 0.34);
+            ctx.stroke();
+          }
+          ctx.strokeStyle = '#5e6b4f';
+          ctx.lineWidth = 2.0;
+          ctx.beginPath();
+          ctx.moveTo(-b.width * 0.36, 0);
+          ctx.lineTo(b.width * 0.36, 0);
+          ctx.stroke();
+          // Door & windows
+          ctx.fillStyle = '#252b20';
+          ctx.fillRect(-10, b.height * 0.34 - 5, 8, 5);
+          ctx.fillStyle = '#263038';
+          ctx.fillRect(8, b.height * 0.34 - 5, 7, 4);
+        } else if (b.kind === 'fabrica_municao') {
+          ctx.fillStyle = '#514e48';
+          ctx.fillRect(-b.width * 0.38, -b.height * 0.34, b.width * 0.76, b.height * 0.68);
+          ctx.fillStyle = '#68645d';
+          ctx.fillRect(-26, -14, 18, 28);
+          ctx.fillRect(6, -14, 18, 28);
+          ctx.fillStyle = '#9c6626';
+          ctx.fillRect(b.width * 0.25, -8, 10, 16);
+        } else if (b.kind === 'oficina') {
+          ctx.fillStyle = '#485046';
+          ctx.fillRect(-b.width * 0.38, -b.height * 0.34, b.width * 0.76, b.height * 0.68);
+          ctx.fillStyle = '#5c665a';
+          ctx.fillRect(-18, -8, 36, 16);
+          ctx.fillStyle = '#7a3326';
+          ctx.beginPath();
+          ctx.arc(-b.width * 0.3, -b.height * 0.2, 4, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (b.kind === 'estacao_medica') {
+          ctx.fillStyle = '#c8c4ba';
+          ctx.fillRect(-b.width * 0.36, -b.height * 0.36, b.width * 0.72, b.height * 0.72);
+          ctx.fillStyle = '#992222';
+          ctx.fillRect(-3, -10, 6, 20);
+          ctx.fillRect(-10, -3, 20, 6);
+        } else if (b.kind === 'galpao') {
+          // Olive-drab logistics shed
+          ctx.fillStyle = '#474f3e';
+          ctx.strokeStyle = '#22261e';
+          ctx.lineWidth = 1.2;
+          ctx.fillRect(-b.width * 0.38, -b.height * 0.34, b.width * 0.76, b.height * 0.68);
+          ctx.strokeRect(-b.width * 0.38, -b.height * 0.34, b.width * 0.76, b.height * 0.68);
+          ctx.strokeStyle = '#2f3629';
+          ctx.lineWidth = 1.4;
+          for (let gx = -b.width * 0.3; gx <= b.width * 0.3; gx += 9) {
+            ctx.beginPath();
+            ctx.moveTo(gx, -b.height * 0.34);
+            ctx.lineTo(gx, b.height * 0.34);
+            ctx.stroke();
+          }
+          ctx.fillStyle = '#8b7b5f';
+          ctx.fillRect(-18, b.height * 0.34 - 5, 10, 5);
+        } else if (b.kind === 'fazenda') {
+          ctx.fillStyle = '#73402d';
+          ctx.fillRect(-b.width * 0.36, -b.height * 0.34, b.width * 0.72, b.height * 0.68);
+          ctx.fillStyle = '#b48f32';
+          ctx.fillRect(-14, -8, 12, 16);
+        } else if (b.kind === 'base_avancada') {
+          // Mini Base Avançada (FOB): olive tent, ammo/supply crates, radio whip & ammo gauge
+          ctx.fillStyle = '#4f553c';
+          ctx.strokeStyle = '#202418';
+          ctx.lineWidth = 1.2;
+          ctx.fillRect(-24, -15, 34, 26);
+          ctx.strokeRect(-24, -15, 34, 26);
+          ctx.fillStyle = 'rgba(110, 118, 82, 0.45)';
+          ctx.fillRect(-20, -11, 26, 10);
+
+          // Stacked supply & ammo boxes
+          ctx.fillStyle = '#6f5a38';
+          ctx.fillRect(14, -13, 12, 10);
+          ctx.strokeRect(14, -13, 12, 10);
+          ctx.fillStyle = '#485934';
+          ctx.fillRect(14, 1, 13, 10);
+          ctx.strokeRect(14, 1, 13, 10);
+
+          // Radio antenna pole
+          ctx.strokeStyle = '#a5aba2';
+          ctx.lineWidth = 1.1;
+          ctx.beginPath();
+          ctx.moveTo(-22, -13);
+          ctx.lineTo(-27, -28);
+          ctx.stroke();
+
+          if (b.fobSupply) {
+            const ammoRatio = Math.max(0, Math.min(1, b.fobSupply.fobAmmo / b.fobSupply.maxFobAmmo));
+            this.drawMiniBar(ctx, 0, -b.height * 0.5 - 9, b.width * 0.76, ammoRatio, b.fobSupply.supplyCut ? '#b85042' : '#c9a646');
+            if (b.fobSupply.supplyCut) {
+              ctx.fillStyle = 'rgba(116, 36, 30, 0.92)';
+              ctx.fillRect(-35, -b.height * 0.5 - 23, 70, 12);
+              ctx.fillStyle = '#f5deda';
+              ctx.font = 'bold 8px "JetBrains Mono", monospace';
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              ctx.fillText('LINHA CORTADA', 0, -b.height * 0.5 - 17);
+            }
+          }
+        }
+      }
+
+      if (damaged) {
+        const phase = (time * 0.5 + b.id * 0.27) % 1;
+        ctx.fillStyle = `rgba(48, 45, 42, ${(1 - phase) * 0.44})`;
+        ctx.beginPath();
+        ctx.arc(-4 + phase * 10, -4 - phase * 22, 6 + phase * 9, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    if (b.selected) {
+      this.drawSelectionBrackets(ctx, b.width + 20, b.height + 20);
+    }
+
+    if (b.hp < b.maxHp || b.selected) {
+      this.drawMiniBar(ctx, 0, b.height * 0.5 + 12, b.width * 0.8, b.hp / b.maxHp, teamColor);
+    }
+
+    if (b.productionQueue.length > 0 && b.team === 'player') {
+      const q = b.productionQueue[0];
+      const pct = 1 - q.remaining / q.total;
+      this.drawMiniBar(ctx, 0, b.height * 0.5 + 18, b.width * 0.8, pct, '#c9a236');
+    }
+
+    ctx.restore();
+
+    if (b.selected && b.team === 'player' && (b.kind === 'quartel' || b.kind === 'oficina')) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(204, 172, 74, 0.8)';
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.moveTo(b.x, b.y);
+      ctx.lineTo(b.rallyX, b.rallyY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#c9a236';
+      ctx.beginPath();
+      ctx.arc(b.rallyX, b.rallyY, 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  private drawSquad(ctx: CanvasRenderingContext2D, sq: Squad, time: number) {
+    const facColors =
+      sq.faction === 'rebel'
+        ? { uniform: '#5e503d', helmet: '#493c2c', accent: '#a87028' }
+        : {
+            uniform: FACTIONS[sq.faction].uniformColor,
+            helmet: FACTIONS[sq.faction].helmetColor,
+            accent: FACTIONS[sq.faction].accentColor,
+          };
+
+    const teamBandColor =
+      sq.team === 'player' ? '#3d6999' : sq.team === 'enemy' ? '#9e3834' : '#a87028';
+
+    const ordered = [...sq.soldiers].sort((a, b) => a.y - b.y);
+
+    for (const sol of ordered) {
+      if (sol.state === 'dead') continue;
+
+      if (sol.state === 'downed') {
+        ctx.save();
+        ctx.translate(sol.x, sol.y);
+        ctx.fillStyle = 'rgba(10, 10, 8, 0.42)';
+        ctx.beginPath();
+        ctx.ellipse(2.5, 2.5, 6.2, 3.4, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#7f2323';
+        ctx.strokeStyle = '#181412';
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.arc(0, 0, 4.8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.strokeStyle = '#e5e0d0';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(-2.6, 0);
+        ctx.lineTo(2.6, 0);
+        ctx.moveTo(0, -2.6);
+        ctx.lineTo(0, 2.6);
+        ctx.stroke();
+        ctx.restore();
+        continue;
+      }
+
+      ctx.save();
+      ctx.translate(sol.x, sol.y);
+
+      const scale = sol.heightScale * 1.24;
+      const isSurrendered = sq.surrendered || sol.action === 'surrendered';
+      const isRunning = sol.action === 'running';
+      const isWalking = sol.action === 'walking' || sol.action === 'entering' || sol.action === 'exiting';
+      const isDigging = sol.action === 'digging';
+      const isBuilding = sol.action === 'building';
+      const isCarrying = sol.action === 'carrying';
+      const isDragging = sol.action === 'dragging';
+      const isReloading = sol.action === 'reloading' || sol.reloadTimer > 0;
+      const isFiring = sol.action === 'firing' || sol.recoilTimer > 0;
+
+      const crouch = isSurrendered ? 4.4 : isDragging ? 3.8 : isDigging ? 1.8 : sol.inCover ? 2.5 : 0;
+      const stride =
+        isSurrendered && sq.prisonerOwner === null
+          ? 0
+          : Math.sin(sol.walkPhase) * (isRunning ? 3.5 : isWalking || isDragging || isCarrying ? 2.6 : 0.4);
+      const bob =
+        isSurrendered && sq.prisonerOwner === null
+          ? 0
+          : Math.abs(Math.cos(sol.walkPhase)) * (isRunning ? 1.3 : 0.8);
+      const aimX = Math.cos(sol.angle);
+      const aimY = Math.sin(sol.angle);
+      const facing = aimX >= -0.05 ? 1 : -1;
+      const leanX = isRunning ? 1.4 * facing : isDragging ? -1.4 * facing : 0;
+      const recoilShift = isFiring ? Math.min(2.2, sol.recoilTimer * 14) : 0;
+
+      if (sq.garrisonTransition === 'entering' && sq.garrisonTransitionTimer < 0.28) {
+        ctx.globalAlpha = Math.max(0.25, sq.garrisonTransitionTimer / 0.28);
+      }
+
+      const isRebel =
+        sq.faction === 'rebel' ||
+        sol.role === 'rebelde_ak' ||
+        sol.role === 'rebelde_rpg' ||
+        sol.role === 'rebelde_aa' ||
+        sol.role === 'milicia';
+      const isLauncher =
+        sol.role === 'rocket' ||
+        sol.role === 'manpads' ||
+        sol.role === 'rebelde_rpg' ||
+        sol.role === 'rebelde_aa';
+
+      // Country & role desaturated uniform palettes
+      let jacketColor = facColors.uniform;
+      let pantsColor = facColors.uniform;
+      let helmetColor = facColors.helmet;
+      let packColor = sol.packVariant === 1 ? '#4b4534' : sol.packVariant === 2 ? '#34382c' : '#3a392a';
+
+      if (sq.faction === 'eua' && !isRebel) {
+        jacketColor = '#7d755c';
+        pantsColor = '#726a53';
+        helmetColor = '#66604c';
+      } else if (sq.faction === 'russia' && !isRebel) {
+        jacketColor = '#31402b';
+        pantsColor = '#2a3725';
+        helmetColor = '#263321';
+      } else if (sq.faction === 'china' && !isRebel) {
+        jacketColor = '#3c5943';
+        pantsColor = '#344e3a';
+        helmetColor = '#2a402f';
+      }
+
+      if (sol.role === 'medico') {
+        jacketColor = '#ced3d4';
+        helmetColor = '#dce0e2';
+        packColor = '#e4e7e8';
+      } else if (sol.role === 'sniper') {
+        jacketColor = '#252b22';
+        pantsColor = '#232820';
+        helmetColor = '#21261e';
+        packColor = '#1f231b';
+      } else if (sol.role === 'engenheiro') {
+        helmetColor = '#cf9728'; // construction / combat engineer hard-hat
+        packColor = '#4a4332';
+      } else if (isRebel) {
+        const civTops = ['#465463', '#6b4336', '#756851', '#4d5742'];
+        const civPants = ['#38414a', '#4a4236', '#3d3c36', '#4a3c31'];
+        const idx = Math.floor(Math.abs(sol.colorJitter) * 100) % civTops.length;
+        jacketColor = civTops[idx];
+        pantsColor = civPants[(idx + 1) % civPants.length];
+        helmetColor = idx % 2 === 0 ? '#5c2c28' : '#4a4337';
+        packColor = '#4a3d2e';
+      }
+
+      // Subtle painted ground bracket when squad selected (no green circles!)
+      if (sq.selected) {
+        ctx.strokeStyle = 'rgba(232, 224, 198, 0.72)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.ellipse(0, 1.5, 8.6, 5.2, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // Simple projected late-afternoon ground shadow
+      ctx.fillStyle = 'rgba(10, 11, 8, 0.42)';
+      ctx.beginPath();
+      ctx.moveTo(-2.8, 1);
+      ctx.lineTo(2.8, 1);
+      ctx.lineTo(14.5 * scale, 8.5 * scale);
+      ctx.lineTo(10.0 * scale, 10.2 * scale);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.scale(scale, scale);
+
+      // 1. Boots & Striding Legs
+      const backLegX = -2.2 * facing - stride * 0.6;
+      const frontLegX = 1.7 * facing + stride * 0.6;
+      const hipY = -7.6 + crouch - bob * 0.4;
+
+      ctx.strokeStyle = '#121410';
+      ctx.lineWidth = 4.2;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-1.0 * facing + leanX * 0.4, hipY);
+      ctx.lineTo(backLegX, -0.7);
+      ctx.moveTo(1.2 * facing + leanX * 0.4, hipY);
+      ctx.lineTo(frontLegX, -0.3);
+      ctx.stroke();
+
+      ctx.strokeStyle = pantsColor;
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.moveTo(-1.0 * facing + leanX * 0.4, hipY);
+      ctx.lineTo(backLegX, -0.7);
+      ctx.moveTo(1.2 * facing + leanX * 0.4, hipY);
+      ctx.lineTo(frontLegX, -0.3);
+      ctx.stroke();
+
+      // Boots
+      ctx.fillStyle = '#181815';
+      ctx.fillRect(backLegX - 1.5, -1.6, 3.0, 1.9);
+      ctx.fillRect(frontLegX - 1.4, -1.2, 3.1, 2.0);
+
+      // 2. Backpack / MG Ammo Box / Radio Whip
+      const torsoTop = -13.8 + crouch - bob * 0.5;
+      const packX = -3.7 * facing - 1.6 + leanX;
+      ctx.fillStyle = '#121410';
+      ctx.fillRect(packX - 0.6, torsoTop + 0.3, 4.1, sol.packVariant === 1 ? 6.8 : 6.0);
+      ctx.fillStyle = packColor;
+      ctx.fillRect(packX, torsoTop + 0.8, 3.0, sol.packVariant === 1 ? 5.8 : 5.0);
+
+      if (sol.role === 'medico') {
+        ctx.fillStyle = '#991b1b';
+        ctx.fillRect(packX + 0.8, torsoTop + 1.8, 1.4, 3.2);
+        ctx.fillRect(packX + 0.2, torsoTop + 2.7, 2.6, 1.4);
+      }
+
+      if (sol.role === 'mg') {
+        ctx.fillStyle = '#121410';
+        ctx.fillRect(1.2 * facing - 1.6 + leanX, torsoTop + 3.2, 4.2, 3.4);
+        ctx.fillStyle = '#4a5730';
+        ctx.fillRect(1.2 * facing - 1.2 + leanX, torsoTop + 3.6, 3.4, 2.6);
+        ctx.fillStyle = '#b48c36';
+        ctx.fillRect(1.2 * facing - 1.2 + leanX, torsoTop + 3.6, 3.4, 0.8);
+      }
+
+      if (sol.role === 'comandante' || sol.role === 'fpv') {
+        ctx.strokeStyle = '#9ca3af';
+        ctx.lineWidth = 0.9;
+        ctx.beginPath();
+        ctx.moveTo(-3.2 * facing + leanX, torsoTop + 1);
+        ctx.lineTo(-3.9 * facing + leanX, torsoTop - 7.4);
+        ctx.stroke();
+      }
+
+      // 3. Torso & Vest with country camouflage pattern & thin dark outline
+      ctx.fillStyle = '#121410';
+      ctx.beginPath();
+      ctx.roundRect(-3.5 + leanX, torsoTop - 0.6, 7.0, 7.4, 1.8);
+      ctx.fill();
+
+      ctx.fillStyle = jacketColor;
+      ctx.beginPath();
+      ctx.roundRect(-2.9 + leanX, torsoTop, 5.8, 6.2, 1.4);
+      ctx.fill();
+
+      // Camo flecks for EUA multicam & China digital
+      if (sq.faction === 'eua' && !isRebel && sol.role !== 'medico' && sol.role !== 'sniper') {
+        ctx.fillStyle = '#5e563f';
+        ctx.fillRect(-2.2 + leanX, torsoTop + 0.8, 1.8, 1.6);
+        ctx.fillStyle = '#9b9174';
+        ctx.fillRect(0.6 + leanX, torsoTop + 2.4, 1.6, 1.8);
+      } else if (sq.faction === 'china' && !isRebel && sol.role !== 'medico' && sol.role !== 'sniper') {
+        ctx.fillStyle = '#243628';
+        ctx.fillRect(-2.2 + leanX, torsoTop + 1.0, 1.4, 1.4);
+        ctx.fillStyle = '#5f8464';
+        ctx.fillRect(0.8 + leanX, torsoTop + 2.6, 1.4, 1.4);
+      }
+
+      // Plate carrier / tactical rig
+      ctx.fillStyle = sol.role === 'sniper' ? '#1c2119' : sol.role === 'medico' ? '#aeb4b6' : '#2e3324';
+      ctx.fillRect(-2.3 + leanX, torsoTop + 1.1, 4.6, 4.0);
+
+      // Country/faction shoulder flag patch or armband
+      if (sq.faction === 'brasil' && !isRebel && sol.role !== 'medico') {
+        // Tiny Brazilian shoulder flag (green + yellow diamond + blue center)
+        const fx = 0.7 * facing + leanX - 0.9;
+        const fy = torsoTop + 1.1;
+        ctx.fillStyle = '#2f6d34';
+        ctx.fillRect(fx, fy, 2.7, 1.8);
+        ctx.fillStyle = '#d4b038';
+        ctx.fillRect(fx + 0.6, fy + 0.3, 1.5, 1.2);
+        ctx.fillStyle = '#264878';
+        ctx.fillRect(fx + 1.0, fy + 0.6, 0.7, 0.6);
+      } else {
+        ctx.fillStyle = sol.role === 'medico' ? '#991b1b' : teamBandColor;
+        ctx.fillRect(1.2 * facing - 0.9 + leanX, torsoTop + 1.0, 2.1, 1.7);
+      }
+
+      // 4. Head, Skin Tone & Helmet/Veil/Hard-hat with crisp dark outline
+      const headY = torsoTop - 2.3;
+      ctx.fillStyle = '#121410';
+      ctx.beginPath();
+      ctx.arc(leanX, headY - 0.2, 3.4, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Face with individual skin tone
+      ctx.fillStyle = sol.skinTone || '#8b6a4e';
+      ctx.beginPath();
+      ctx.arc(0.3 * facing + leanX, headY + 0.5, 2.1, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (sol.role === 'sniper') {
+        // Camouflaged sniper veil / hood over helmet & shoulders
+        ctx.fillStyle = '#252e20';
+        ctx.beginPath();
+        ctx.arc(leanX, headY - 0.2, 3.05, Math.PI * 0.8, Math.PI * 2.2);
+        ctx.lineTo(2.9 * facing + leanX, headY + 1.8);
+        ctx.lineTo(-2.9 * facing + leanX, headY + 1.8);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#2d3626';
+        ctx.fillRect(-3.2 + leanX, torsoTop - 0.4, 6.4, 2.3);
+      } else if (isRebel && sol.helmetVariant === 2) {
+        // Rebel bandana / cap
+        ctx.fillStyle = helmetColor;
+        ctx.fillRect(-2.6 + leanX, headY - 2.4, 5.2, 2.2);
+      } else {
+        // Combat helmet / engineer hard-hat
+        ctx.fillStyle = helmetColor;
+        ctx.beginPath();
+        ctx.arc(leanX, headY - 0.4, 2.85, Math.PI * 0.92, Math.PI * 2.08);
+        ctx.lineTo(2.7 * facing + leanX, headY + 0.3);
+        ctx.lineTo(-2.7 * facing + leanX, headY + 0.3);
+        ctx.closePath();
+        ctx.fill();
+
+        if (sol.helmetVariant === 1 && sol.role !== 'medico' && sol.role !== 'engenheiro') {
+          // Helmet scrim band
+          ctx.fillStyle = 'rgba(28, 30, 22, 0.55)';
+          ctx.fillRect(-2.5 + leanX, headY - 1.1, 5.0, 0.9);
+        }
+        if (sol.role === 'engenheiro') {
+          // Hard-hat front brim
+          ctx.fillStyle = '#b47d1e';
+          ctx.fillRect(-2.8 + leanX, headY - 0.2, 5.6, 1.0);
+        }
+        if (sol.role === 'medico') {
+          ctx.fillStyle = '#991b1b';
+          ctx.fillRect(-0.5 + leanX, headY - 2.3, 1.0, 2.0);
+          ctx.fillRect(-1.0 + leanX, headY - 1.8, 2.0, 1.0);
+        }
+      }
+
+      // 5. Action Animations (Surrendered / Digging / Building / Carrying / Dragging / Reloading / Aiming & Recoil)
+      if (isSurrendered) {
+        const handsY = headY - 4.5;
+        ctx.strokeStyle = jacketColor;
+        ctx.lineWidth = 1.7;
+        ctx.beginPath();
+        ctx.moveTo(-2.2 + leanX, torsoTop + 1.5);
+        ctx.lineTo(-3.1 + leanX, handsY);
+        ctx.moveTo(2.2 + leanX, torsoTop + 1.5);
+        ctx.lineTo(3.1 + leanX, handsY);
+        ctx.stroke();
+
+        ctx.strokeStyle = '#121410';
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.moveTo(-5.8 + leanX, handsY - 0.6);
+        ctx.lineTo(5.8 + leanX, handsY - 0.6);
+        ctx.stroke();
+        ctx.strokeStyle = '#33362f';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(-5.6 + leanX, handsY - 0.6);
+        ctx.lineTo(5.6 + leanX, handsY - 0.6);
+        ctx.stroke();
+
+        if (sol.id === ordered[0]?.id) {
+          const wave = Math.sin(time * 7 + sq.id) * 1.6;
+          ctx.strokeStyle = '#b9b6ac';
+          ctx.lineWidth = 1.1;
+          ctx.beginPath();
+          ctx.moveTo(3.4 + leanX, torsoTop + 1);
+          ctx.lineTo(4.0 + leanX, headY - 12);
+          ctx.stroke();
+
+          ctx.fillStyle = '#f3f2ed';
+          ctx.strokeStyle = '#6c6b64';
+          ctx.lineWidth = 0.6;
+          ctx.beginPath();
+          ctx.moveTo(4.0 + leanX, headY - 12);
+          ctx.lineTo(11.5 + leanX, headY - 11 + wave);
+          ctx.lineTo(11.0 + leanX, headY - 6.5 + wave * 0.7);
+          ctx.lineTo(4.0 + leanX, headY - 7.5);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+        }
+      } else if (isDigging) {
+        // Shovel swing animation
+        const swing = Math.sin(sol.workAnimPhase) * 0.65;
+        const handX = 1.6 * facing + leanX;
+        const handY = torsoTop + 2.4;
+        const tipX = handX + Math.cos(swing + (facing > 0 ? 0.5 : Math.PI - 0.5)) * 9.5;
+        const tipY = handY + Math.sin(swing + 0.7) * 8.0;
+
+        ctx.strokeStyle = jacketColor;
+        ctx.lineWidth = 1.7;
+        ctx.beginPath();
+        ctx.moveTo(-1.0 * facing + leanX, handY);
+        ctx.lineTo(handX + 1.8 * facing, handY + 1.0);
+        ctx.stroke();
+
+        ctx.strokeStyle = '#6b4c2d';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(handX - 1.5 * facing, handY - 2.0);
+        ctx.lineTo(tipX, tipY);
+        ctx.stroke();
+
+        ctx.fillStyle = '#6e7375';
+        ctx.fillRect(tipX - 1.8, tipY - 1.2, 3.6, 2.8);
+      } else if (isBuilding) {
+        // Hammer swing animation
+        const swing = Math.sin(sol.workAnimPhase) * 0.85;
+        const armX = 2.0 * facing + leanX;
+        const armY = torsoTop + 1.6;
+        const hx = armX + facing * (4.2 + Math.cos(swing) * 2.2);
+        const hy = armY - 1.6 + Math.sin(swing) * 4.4;
+
+        ctx.strokeStyle = jacketColor;
+        ctx.lineWidth = 1.7;
+        ctx.beginPath();
+        ctx.moveTo(armX - 1.5 * facing, armY + 0.6);
+        ctx.lineTo(hx - facing * 1.4, hy + 1.2);
+        ctx.stroke();
+
+        ctx.strokeStyle = '#69492a';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(hx - facing * 1.4, hy + 1.4);
+        ctx.lineTo(hx, hy - 1.2);
+        ctx.stroke();
+        ctx.fillStyle = '#73787a';
+        ctx.fillRect(hx - 1.5, hy - 2.4, 3.4, 1.8);
+      } else if (isCarrying) {
+        // Carrying supply crate / timber beam across chest
+        ctx.strokeStyle = jacketColor;
+        ctx.lineWidth = 1.7;
+        ctx.beginPath();
+        ctx.moveTo(-1.6 * facing + leanX, torsoTop + 2.2);
+        ctx.lineTo(2.4 * facing + leanX, torsoTop + 3.2);
+        ctx.stroke();
+
+        ctx.fillStyle = '#755633';
+        ctx.strokeStyle = '#241a0f';
+        ctx.lineWidth = 0.8;
+        ctx.fillRect(-1.0 + leanX, torsoTop + 0.8, 5.4, 3.6);
+        ctx.strokeRect(-1.0 + leanX, torsoTop + 0.8, 5.4, 3.6);
+      } else if (isDragging) {
+        // Arms extended pulling wounded comrade
+        ctx.strokeStyle = jacketColor;
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(leanX, torsoTop + 2.0);
+        ctx.lineTo(leanX + aimX * 5.8, torsoTop + 2.8 + aimY * 3.5);
+        ctx.stroke();
+      } else if (isReloading) {
+        // Rifle tilted across chest while hand feeds magazine
+        const shoulderX = leanX;
+        const shoulderY = torsoTop + 2.5;
+        ctx.strokeStyle = '#121410';
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.moveTo(shoulderX - 3.6 * facing, shoulderY + 2.0);
+        ctx.lineTo(shoulderX + 4.4 * facing, shoulderY - 2.6);
+        ctx.stroke();
+        ctx.strokeStyle = '#2d312a';
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+
+        const handShift = Math.sin(time * 14) * 1.3;
+        ctx.strokeStyle = jacketColor;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(-1.2 * facing + leanX, shoulderY + 1.0);
+        ctx.lineTo(leanX + 0.4 * facing, shoulderY + 0.4 + handShift);
+        ctx.stroke();
+      } else {
+        const shoulderX = 0.6 * facing + leanX - aimX * recoilShift;
+        const shoulderY = torsoTop + 2.2 - aimY * recoilShift * 0.5;
+        const gunLen =
+          sol.role === 'sniper'
+            ? 11.4
+            : sol.role === 'mg'
+            ? 9.8
+            : isLauncher
+            ? 10.8
+            : 7.8;
+
+        const tipX = shoulderX + aimX * gunLen;
+        const tipY = shoulderY + aimY * (gunLen * 0.62);
+
+        ctx.strokeStyle = jacketColor;
+        ctx.lineWidth = 1.7;
+        ctx.beginPath();
+        ctx.moveTo(-1.1 * facing + leanX, shoulderY + 0.5);
+        ctx.lineTo(shoulderX + aimX * 3.9, shoulderY + aimY * 2.4);
+        ctx.stroke();
+
+        if (isLauncher) {
+          const backX = shoulderX - aimX * 5.2;
+          const backY = shoulderY - aimY * 3.2;
+          ctx.strokeStyle = '#121410';
+          ctx.lineWidth = 4.0;
+          ctx.beginPath();
+          ctx.moveTo(backX, backY);
+          ctx.lineTo(tipX, tipY);
+          ctx.stroke();
+
+          ctx.strokeStyle = '#4e6329';
+          ctx.lineWidth = 2.6;
+          ctx.beginPath();
+          ctx.moveTo(backX, backY);
+          ctx.lineTo(tipX, tipY);
+          ctx.stroke();
+
+          ctx.fillStyle = '#262920';
+          ctx.beginPath();
+          ctx.arc(tipX, tipY, 1.7, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.strokeStyle = '#121410';
+          ctx.lineWidth = sol.role === 'mg' ? 3.2 : 2.6;
+          ctx.beginPath();
+          ctx.moveTo(shoulderX - aimX * 2.2, shoulderY - aimY * 1.4);
+          ctx.lineTo(tipX, tipY);
+          ctx.stroke();
+
+          ctx.strokeStyle = '#2a2d28';
+          ctx.lineWidth = sol.role === 'mg' ? 2.0 : 1.5;
+          ctx.beginPath();
+          ctx.moveTo(shoulderX - aimX * 2.2, shoulderY - aimY * 1.4);
+          ctx.lineTo(tipX, tipY);
+          ctx.stroke();
+
+          if (sol.role === 'sniper') {
+            ctx.fillStyle = '#181a18';
+            ctx.fillRect(shoulderX + aimX * 2.0 - 1, shoulderY + aimY * 1.2 - 1.7, 3.0, 1.3);
+          }
+        }
+
+        // Crisp firing muzzle flash during recoil peak
+        if (sol.recoilTimer > 0.08) {
+          ctx.fillStyle = '#f59e0b';
+          ctx.beginPath();
+          ctx.arc(tipX, tipY, 2.1, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#fef3c7';
+          ctx.beginPath();
+          ctx.arc(tipX, tipY, 1.0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      ctx.restore();
+
+      if (sol.hp < sol.maxHp && !isSurrendered) {
+        this.drawMiniBar(ctx, sol.x, sol.y - 22, 12, sol.hp / sol.maxHp, sq.team === 'player' ? '#5e88b8' : '#a84743');
+      }
+    }
+
+    // Desaturated Tactical Squad Badge (or Prisoner marker)
+    const aliveCount = sq.soldiers.filter((s) => s.state === 'alive').length;
+    const badgeColor = sq.surrendered
+      ? '#d6d4cc'
+      : sq.team === 'player'
+      ? '#4b729c'
+      : sq.team === 'enemy'
+      ? '#9c413d'
+      : '#9c834c';
+    const avgHpRatio =
+      aliveCount > 0
+        ? sq.soldiers.filter((s) => s.state === 'alive').reduce((acc, s) => acc + s.hp / s.maxHp, 0) / aliveCount
+        : 0;
+
+    ctx.save();
+    ctx.translate(sq.x, sq.y - 34);
+    if (sq.surrendered) {
+      const label = sq.prisonerOwner ? `ESCOLTA (${aliveCount})` : `PRISIONEIRO (${aliveCount})`;
+      ctx.font = 'bold 9.5px "JetBrains Mono", monospace';
+      const w = Math.max(72, ctx.measureText(label).width + 10);
+      ctx.fillStyle = 'rgba(20, 22, 18, 0.92)';
+      ctx.fillRect(-w * 0.5, -9, w, 17);
+      ctx.strokeStyle = sq.prisonerOwner === 'player' ? '#7aa4cf' : '#dcdad2';
+      ctx.lineWidth = 1.1;
+      ctx.strokeRect(-w * 0.5, -9, w, 17);
+      ctx.fillStyle = '#f3f2ed';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, 0, -0.5);
+    } else {
+      ctx.fillStyle = 'rgba(20, 22, 18, 0.90)';
+      ctx.fillRect(-16, -9, 32, 18);
+      ctx.strokeStyle = sq.selected ? '#ebe5d0' : 'rgba(215, 208, 184, 0.35)';
+      ctx.lineWidth = sq.selected ? 1.5 : 1.0;
+      ctx.strokeRect(-16, -9, 32, 18);
+
+      ctx.strokeStyle = '#d6d1c2';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(-12, -5);
+      ctx.lineTo(-3, 4);
+      ctx.moveTo(-3, -5);
+      ctx.lineTo(-12, 4);
+      ctx.stroke();
+
+      ctx.fillStyle = '#ebe6d6';
+      ctx.font = 'bold 10px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`${aliveCount}`, 7, -1);
+
+      ctx.fillStyle = 'rgba(0,0,0,0.6)';
+      ctx.fillRect(-13, 5.5, 26, 2.2);
+      ctx.fillStyle = badgeColor;
+      ctx.fillRect(-13, 5.5, 26 * Math.max(0, Math.min(1, avgHpRatio)), 2.2);
+    }
+
+    if (sq.speechText) {
+      ctx.font = '600 10px "Plus Jakarta Sans", sans-serif';
+      const tw = ctx.measureText(sq.speechText).width + 10;
+      ctx.fillStyle = 'rgba(20, 22, 18, 0.92)';
+      ctx.fillRect(-tw * 0.5, -26, tw, 14);
+      ctx.fillStyle = sq.surrendered ? '#f3f2ed' : sq.isRetreating ? '#d68f8b' : '#dec472';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(sq.speechText, 0, -19);
+    }
+    ctx.restore();
+  }
+
+  private drawVehicle(ctx: CanvasRenderingContext2D, v: Vehicle, time: number) {
+    const id = v.spec.id;
+    const isPickup = id === 'rebel_technical';
+    const isTracked = v.spec.wheels === 0;
+    const stripeColor =
+      v.team === 'player' ? '#4a729c' : v.team === 'enemy' ? '#9c3e3a' : '#a87028';
+
+    ctx.save();
+    ctx.translate(v.x, v.y);
+
+    if (v.selected) {
+      this.drawSelectionBrackets(ctx, 50, 42);
+    }
+
+    if (v.inWater) {
+      ctx.strokeStyle = 'rgba(166, 194, 198, 0.5)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, 24, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    ctx.rotate(v.angle);
+
+    // Lightweight moving dust trail behind wheels/treads (zero GC)
+    if (v.isMoving && !v.inWater) {
+      for (let i = 0; i < 3; i++) {
+        const phase = (time * 2.2 + v.id * 0.37 + i * 0.33) % 1;
+        const dx = -20 - phase * 18;
+        const dy = (i - 1) * 7 + Math.sin(time * 8 + i) * 1.5;
+        ctx.fillStyle = `rgba(128, 108, 80, ${(1 - phase) * 0.32})`;
+        ctx.beginPath();
+        ctx.arc(dx, dy, 3.2 + phase * 4.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Cast ground shadow
+    ctx.fillStyle = 'rgba(10, 10, 8, 0.44)';
+    ctx.fillRect(-20, -10, 45, 28);
+
+    // Tracks or Marked Wheels (4x4, 6x6, 8x8)
+    if (isTracked) {
+      ctx.fillStyle = '#191a17';
+      ctx.strokeStyle = '#0e0f0d';
+      ctx.lineWidth = 1;
+      ctx.fillRect(-23, -14.5, 46, 5.5);
+      ctx.strokeRect(-23, -14.5, 46, 5.5);
+      ctx.fillRect(-23, 9, 46, 5.5);
+      ctx.strokeRect(-23, 9, 46, 5.5);
+      // Track tread notches
+      ctx.fillStyle = '#31332e';
+      for (let tx = -20; tx <= 20; tx += 5) {
+        ctx.fillRect(tx, -14.5, 2, 5.5);
+        ctx.fillRect(tx, 9, 2, 5.5);
+      }
+    } else {
+      const pairs = v.spec.wheels / 2;
+      for (let i = 0; i < pairs; i++) {
+        const wx = -15 + (i / Math.max(1, pairs - 1)) * 30;
+        ctx.fillStyle = '#171816';
+        ctx.strokeStyle = '#0c0d0b';
+        ctx.lineWidth = 0.9;
+        ctx.fillRect(wx - 4.2, -14, 8.6, 3.8);
+        ctx.strokeRect(wx - 4.2, -14, 8.6, 3.8);
+        ctx.fillRect(wx - 4.2, 10.2, 8.6, 3.8);
+        ctx.strokeRect(wx - 4.2, 10.2, 8.6, 3.8);
+      }
+    }
+
+    if (isPickup) {
+      // Rebel Pickup Technical with cab + open cargo bed + mounted heavy MG
+      ctx.fillStyle = '#5a5042';
+      ctx.strokeStyle = '#161512';
+      ctx.lineWidth = 1.2;
+      // Bed
+      ctx.fillRect(-20, -10, 22, 20);
+      ctx.strokeRect(-20, -10, 22, 20);
+      ctx.fillStyle = '#3c352c';
+      ctx.fillRect(-18, -8, 18, 16);
+      // Hood & Cab
+      ctx.fillStyle = '#685b4a';
+      ctx.fillRect(2, -9.5, 17, 19);
+      ctx.strokeRect(2, -9.5, 17, 19);
+      ctx.fillStyle = '#283138';
+      ctx.fillRect(6, -7.5, 5, 15); // windshield
+      // Faction stripe on hood
+      ctx.fillStyle = stripeColor;
+      ctx.fillRect(13, -8, 3, 16);
+    } else {
+      // Sloped Armored Hull (tapered glacis nose + beveled upper deck)
+      ctx.fillStyle = v.spec.hullColor;
+      ctx.strokeStyle = '#141612';
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.moveTo(-21, -11);
+      ctx.lineTo(15, -11);
+      ctx.lineTo(22, -7.5);
+      ctx.lineTo(22, 7.5);
+      ctx.lineTo(15, 11);
+      ctx.lineTo(-21, 11);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Sloped armor highlight plate
+      ctx.fillStyle = v.spec.accentColor;
+      ctx.beginPath();
+      ctx.moveTo(-17, -8);
+      ctx.lineTo(12, -8);
+      ctx.lineTo(18, -5);
+      ctx.lineTo(18, 5);
+      ctx.lineTo(12, 8);
+      ctx.lineTo(-17, 8);
+      ctx.closePath();
+      ctx.fill();
+
+      // Engine deck louvers at rear
+      ctx.fillStyle = 'rgba(14, 15, 12, 0.42)';
+      ctx.fillRect(-19, -7, 8, 14);
+      ctx.strokeStyle = 'rgba(20, 22, 18, 0.55)';
+      ctx.lineWidth = 0.9;
+      for (let ly = -5; ly <= 5; ly += 3.3) {
+        ctx.beginPath();
+        ctx.moveTo(-18, ly);
+        ctx.lineTo(-12, ly);
+        ctx.stroke();
+      }
+
+      // Faction recognition stripe across hull nose/rear
+      ctx.fillStyle = stripeColor;
+      ctx.fillRect(-11, -10.5, 3.2, 21);
+    }
+
+    // Whip Radio Antenna
+    ctx.strokeStyle = 'rgba(180, 184, 178, 0.55)';
+    ctx.lineWidth = 0.9;
+    ctx.beginPath();
+    ctx.moveTo(-16, -8);
+    ctx.lineTo(-25, -15);
+    ctx.stroke();
+
+    // Turret rotated independently
+    ctx.rotate(v.turretAngle - v.angle);
+
+    if (isPickup) {
+      // Mounted DShK/M2 heavy machine gun in pickup bed
+      ctx.fillStyle = '#242522';
+      ctx.beginPath();
+      ctx.arc(-8, 0, 3.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#151614';
+      ctx.fillRect(-7, -1.3, 17, 2.6);
+      ctx.fillStyle = '#6f5c30';
+      ctx.fillRect(-9, 2.5, 4, 3);
+    } else if (v.spec.turretStyle === 'tank' || v.spec.turretStyle === 'artillery') {
+      // Angled MBT / Artillery turret
+      ctx.fillStyle = v.spec.hullColor;
+      ctx.strokeStyle = '#141612';
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.moveTo(-9.5, -7);
+      ctx.lineTo(4, -8);
+      ctx.lineTo(10, -4.5);
+      ctx.lineTo(10, 4.5);
+      ctx.lineTo(4, 8);
+      ctx.lineTo(-9.5, 7);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Commander cupola hatch
+      ctx.fillStyle = 'rgba(20, 22, 18, 0.45)';
+      ctx.beginPath();
+      ctx.arc(-3, -3, 2.8, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Main gun + bore evacuator
+      const barrelLen = id === 'centauro2' || v.spec.turretStyle === 'tank' ? 24 : 25;
+      ctx.fillStyle = '#1c1d1a';
+      ctx.fillRect(7, -1.7, barrelLen, 3.4);
+      ctx.fillStyle = '#2b2d28';
+      ctx.fillRect(16, -2.5, 5.5, 5.0);
+    } else {
+      // IFV / APC / 8x8 / 6x6 / 4x4 turret
+      const r = v.spec.turretStyle === 'autocannon' ? 6.6 : 5.2;
+      ctx.fillStyle = v.spec.hullColor;
+      ctx.strokeStyle = '#141612';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#1c1d1a';
+      const barrelLen = v.spec.turretStyle === 'autocannon' ? 16 : 12;
+      ctx.fillRect(3, -1.4, barrelLen, 2.8);
+    }
+
+    ctx.restore();
+
+    if (v.passengerSquadIds.length > 0) {
+      ctx.fillStyle = '#365e8c';
+      ctx.fillRect(v.x + 10, v.y - 20, 15, 13);
+      ctx.strokeStyle = '#e5e0d0';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(v.x + 10, v.y - 20, 15, 13);
+      ctx.fillStyle = '#f5f2e8';
+      ctx.font = 'bold 9px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('10', v.x + 17.5, v.y - 13.5);
+    }
+
+    if (v.hp < v.spec.maxHp || v.selected) {
+      const color = v.team === 'player' ? '#5e88b8' : v.team === 'enemy' ? '#a84743' : '#b88b32';
+      this.drawMiniBar(ctx, v.x, v.y - 24, 34, v.hp / v.spec.maxHp, color);
+    }
+  }
+
+  private drawTree(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    kind: 'tree' | 'palm',
+    scale: number,
+    color: string,
+    rot: number
+  ) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(scale, scale);
+
+    // Long late-afternoon tree shadow
+    ctx.fillStyle = 'rgba(10, 10, 8, 0.34)';
+    ctx.beginPath();
+    ctx.ellipse(12, 14, kind === 'palm' ? 13 : 17, kind === 'palm' ? 9 : 13, 0.55, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (kind === 'palm') {
+      ctx.rotate(rot);
+      ctx.fillStyle = '#3a5429';
+      for (let i = 0; i < 6; i++) {
+        ctx.rotate(Math.PI / 3);
+        ctx.beginPath();
+        ctx.ellipse(9, 0, 10, 3, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = '#53341b';
+      ctx.beginPath();
+      ctx.arc(0, 0, 2.8, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = '#25341c';
+      ctx.beginPath();
+      ctx.arc(3, 3, 13, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(-4, -3, 11, 0, Math.PI * 2);
+      ctx.arc(5, -4, 9.5, 0, Math.PI * 2);
+      ctx.arc(-1, 5, 10, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(128, 152, 86, 0.24)';
+      ctx.beginPath();
+      ctx.arc(-5, -5, 6.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  private drawProjectile(ctx: CanvasRenderingContext2D, pr: Projectile, time: number) {
+    ctx.save();
+    if (pr.kind === 'fpv') {
+      // Modern FPV Strike Quadcopter Drone + subtle ground shadow + targeting reticle near impact
+      const angle = Math.atan2(pr.vy, pr.vx);
+      const distToTarget = Math.hypot(pr.targetX - pr.x, pr.targetY - pr.y);
+
+      // Ground shadow offset below flight path
+      ctx.fillStyle = 'rgba(10, 10, 8, 0.34)';
+      ctx.beginPath();
+      ctx.ellipse(pr.x + 8, pr.y + 10, 4.5, 2.8, angle, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Subtle optical terminal dive crosshair near target
+      if (distToTarget < 110) {
+        ctx.strokeStyle = pr.team === 'player' ? 'rgba(218, 192, 108, 0.55)' : 'rgba(196, 86, 80, 0.55)';
+        ctx.lineWidth = 1.0;
+        ctx.beginPath();
+        ctx.arc(pr.targetX, pr.targetY, 12, 0, Math.PI * 2);
+        ctx.moveTo(pr.targetX - 16, pr.targetY);
+        ctx.lineTo(pr.targetX - 7, pr.targetY);
+        ctx.moveTo(pr.targetX + 7, pr.targetY);
+        ctx.lineTo(pr.targetX + 16, pr.targetY);
+        ctx.moveTo(pr.targetX, pr.targetY - 16);
+        ctx.lineTo(pr.targetX, pr.targetY - 7);
+        ctx.moveTo(pr.targetX, pr.targetY + 7);
+        ctx.lineTo(pr.targetX, pr.targetY + 16);
+        ctx.stroke();
+      }
+
+      ctx.translate(pr.x, pr.y);
+      ctx.rotate(angle);
+
+      // X-frame arms
+      ctx.strokeStyle = '#181a16';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(-5, -5);
+      ctx.lineTo(5, 5);
+      ctx.moveTo(-5, 5);
+      ctx.lineTo(5, -5);
+      ctx.stroke();
+
+      // Central warhead / camera body
+      ctx.fillStyle = '#3b4232';
+      ctx.fillRect(-3.5, -2, 7.5, 4);
+      ctx.fillStyle = pr.team === 'player' ? '#4b729c' : pr.team === 'enemy' ? '#9c413d' : '#a87028';
+      ctx.fillRect(1.5, -1.8, 2.8, 3.6);
+
+      // 4 spinning rotor blurs
+      const rotorPulse = 2.6 + Math.sin(time * 48) * 0.6;
+      ctx.strokeStyle = 'rgba(212, 214, 208, 0.65)';
+      ctx.lineWidth = 1.0;
+      for (const [rx, ry] of [
+        [-5, -5],
+        [5, -5],
+        [-5, 5],
+        [5, 5],
+      ]) {
+        ctx.beginPath();
+        ctx.arc(rx, ry, rotorPulse, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+      return;
+    }
+
+    if (pr.kind === 'tracer_mg' || pr.kind === 'bullet' || pr.kind === 'sniper') {
+      const tailX = pr.x - pr.vx * (pr.kind === 'sniper' ? 0.036 : 0.026);
+      const tailY = pr.y - pr.vy * (pr.kind === 'sniper' ? 0.036 : 0.026);
+      ctx.strokeStyle = pr.team === 'player' ? '#d97706' : '#c2410c';
+      ctx.lineWidth = pr.kind === 'sniper' ? 2.4 : 1.7;
+      ctx.beginPath();
+      ctx.moveTo(pr.x, pr.y);
+      ctx.lineTo(tailX, tailY);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#fef3c7';
+      ctx.lineWidth = pr.kind === 'sniper' ? 1.3 : 1.0;
+      ctx.beginPath();
+      ctx.moveTo(pr.x, pr.y);
+      ctx.lineTo((pr.x + tailX) * 0.5, (pr.y + tailY) * 0.5);
+      ctx.stroke();
+    } else if (pr.kind === 'rocket' || pr.kind === 'aa_missile') {
+      const tailX = pr.x - pr.vx * 0.045;
+      const tailY = pr.y - pr.vy * 0.045;
+      ctx.strokeStyle = 'rgba(176, 174, 168, 0.45)';
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      ctx.moveTo(tailX, tailY);
+      ctx.lineTo(pr.x - pr.vx * 0.07, pr.y - pr.vy * 0.07);
+      ctx.stroke();
+
+      ctx.strokeStyle = pr.kind === 'aa_missile' ? '#e5c158' : '#ea580c';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.moveTo(pr.x, pr.y);
+      ctx.lineTo(tailX, tailY);
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = '#d97706';
+      ctx.beginPath();
+      ctx.arc(pr.x, pr.y, pr.kind === 'mortar' ? 4.4 : 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#fef3c7';
+      ctx.beginPath();
+      ctx.arc(pr.x, pr.y, 1.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  private drawFpvDrone(ctx: CanvasRenderingContext2D, drone: FpvDrone, time: number) {
+    ctx.save();
+    const angle = Math.atan2(drone.vy, drone.vx);
+
+    // Low-altitude projected ground shadow
+    ctx.fillStyle = 'rgba(10, 10, 8, 0.36)';
+    ctx.beginPath();
+    ctx.ellipse(drone.x + 8, drone.y + 10, 4.8, 3.0, angle, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Short terminal camera phase reticle (when diving into target)
+    if (drone.terminal) {
+      ctx.strokeStyle = 'rgba(222, 196, 114, 0.72)';
+      ctx.lineWidth = 1.0;
+      ctx.beginPath();
+      ctx.arc(drone.targetX, drone.targetY, 13, 0, Math.PI * 2);
+      ctx.moveTo(drone.targetX - 17, drone.targetY);
+      ctx.lineTo(drone.targetX - 8, drone.targetY);
+      ctx.moveTo(drone.targetX + 8, drone.targetY);
+      ctx.lineTo(drone.targetX + 17, drone.targetY);
+      ctx.moveTo(drone.targetX, drone.targetY - 17);
+      ctx.lineTo(drone.targetX, drone.targetY - 8);
+      ctx.moveTo(drone.targetX, drone.targetY + 8);
+      ctx.lineTo(drone.targetX, drone.targetY + 17);
+      ctx.stroke();
+
+      ctx.fillStyle = 'rgba(20, 22, 18, 0.8)';
+      ctx.fillRect(drone.x - 19, drone.y - 20, 38, 10);
+      ctx.fillStyle = '#e7dec0';
+      ctx.font = 'bold 7.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('CAM FPV', drone.x, drone.y - 15);
+    } else if (drone.lostLock) {
+      ctx.fillStyle = 'rgba(92, 34, 30, 0.85)';
+      ctx.fillRect(drone.x - 24, drone.y - 20, 48, 10);
+      ctx.fillStyle = '#f3d7d4';
+      ctx.font = 'bold 7.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('SEM SINAL', drone.x, drone.y - 15);
+    }
+
+    ctx.translate(drone.x, drone.y);
+    ctx.rotate(angle);
+
+    // X-frame arms
+    ctx.strokeStyle = '#141612';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(-5.5, -5.5);
+    ctx.lineTo(5.5, 5.5);
+    ctx.moveTo(-5.5, 5.5);
+    ctx.lineTo(5.5, -5.5);
+    ctx.stroke();
+
+    // Faction-colored body & warhead band
+    ctx.fillStyle = drone.color;
+    ctx.strokeStyle = '#121410';
+    ctx.lineWidth = 0.9;
+    ctx.fillRect(-4, -2.3, 8, 4.6);
+    ctx.strokeRect(-4, -2.3, 8, 4.6);
+    ctx.fillStyle = drone.accentColor;
+    ctx.fillRect(1.2, -2.0, 2.8, 4.0);
+
+    // 4 spinning rotor blurs
+    const rotorPulse = 2.8 + Math.sin(time * 54 + drone.id) * 0.65;
+    ctx.strokeStyle = 'rgba(220, 222, 214, 0.72)';
+    ctx.lineWidth = 1.0;
+    for (const [rx, ry] of [
+      [-5.5, -5.5],
+      [5.5, -5.5],
+      [-5.5, 5.5],
+      [5.5, 5.5],
+    ]) {
+      ctx.beginPath();
+      ctx.arc(rx, ry, rotorPulse, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  private drawAircraft(ctx: CanvasRenderingContext2D, air: RTSGameEngine['aircraft'][number], time: number) {
+    ctx.save();
+    ctx.translate(air.x + 55, air.y + 65);
+    ctx.rotate(air.angle);
+    ctx.fillStyle = 'rgba(10, 10, 8, 0.34)';
+    ctx.beginPath();
+    ctx.moveTo(18, 0);
+    ctx.lineTo(-14, -18);
+    ctx.lineTo(-10, 0);
+    ctx.lineTo(-14, 18);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    ctx.translate(air.x, air.y);
+    ctx.rotate(air.angle);
+
+    ctx.fillStyle = air.spec.color;
+    ctx.strokeStyle = '#161814';
+    ctx.lineWidth = 1.2;
+    if (air.spec.kind === 'heli_attack' || air.spec.kind === 'heli_transport') {
+      ctx.fillRect(-16, -6, 32, 12);
+      ctx.strokeRect(-16, -6, 32, 12);
+      ctx.fillRect(-26, -2, 12, 4);
+      ctx.save();
+      ctx.rotate(time * 22);
+      ctx.strokeStyle = 'rgba(218, 222, 214, 0.65)';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(-24, 0);
+      ctx.lineTo(24, 0);
+      ctx.moveTo(0, -24);
+      ctx.lineTo(0, 24);
+      ctx.stroke();
+      ctx.restore();
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(22, 0);
+      ctx.lineTo(-10, -22);
+      ctx.lineTo(-14, -6);
+      ctx.lineTo(-22, -9);
+      ctx.lineTo(-22, 9);
+      ctx.lineTo(-14, 6);
+      ctx.lineTo(-10, 22);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = air.team === 'player' ? '#5e88b8' : '#a84743';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+    }
+
+    ctx.restore();
+
+    if (air.hp < air.maxHp) {
+      this.drawMiniBar(ctx, air.x, air.y - 24, 34, air.hp / air.maxHp, '#b8a056');
+    }
+  }
+
+  private drawFogOfWar(ctx: CanvasRenderingContext2D, engine: RTSGameEngine) {
+    const fog = engine.fogPlayer;
+    const total = FOG_COLS * FOG_ROWS;
+    const bufA = this.fogBufA;
+    const bufB = this.fogBufB;
+
+    for (let i = 0; i < total; i++) {
+      const state = fog[i];
+      bufA[i] = state === 2 ? 0 : state === 1 ? 102 : 210;
+    }
+
+    // Fast 2-pass separable box blur (radius = 1) for soft painted fog edges with zero GC
+    for (let y = 0; y < FOG_ROWS; y++) {
+      const rowOff = y * FOG_COLS;
+      for (let x = 0; x < FOG_COLS; x++) {
+        const xm = x > 0 ? x - 1 : 0;
+        const xp = x < FOG_COLS - 1 ? x + 1 : FOG_COLS - 1;
+        bufB[rowOff + x] = (bufA[rowOff + xm] + bufA[rowOff + x] + bufA[rowOff + xp]) / 3;
+      }
+    }
+
+    for (let y = 0; y < FOG_ROWS; y++) {
+      const ym = (y > 0 ? y - 1 : 0) * FOG_COLS;
+      const yc = y * FOG_COLS;
+      const yp = (y < FOG_ROWS - 1 ? y + 1 : FOG_ROWS - 1) * FOG_COLS;
+      for (let x = 0; x < FOG_COLS; x++) {
+        bufA[yc + x] = (bufB[ym + x] + bufB[yc + x] + bufB[yp + x]) / 3;
+      }
+    }
+
+    const data = this.fogImageData.data;
+    for (let i = 0; i < total; i++) {
+      const off = i * 4;
+      data[off] = 13;
+      data[off + 1] = 15;
+      data[off + 2] = 12;
+      data[off + 3] = bufA[i];
+    }
+    this.fogCtx.putImageData(this.fogImageData, 0, 0);
+
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(this.fogCanvas, 0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+    ctx.restore();
+  }
+
+  private drawCivilian(ctx: CanvasRenderingContext2D, c: Civilian, time: number) {
+    ctx.save();
+    ctx.translate(c.x, c.y);
+
+    const stride =
+      c.activity === 'working'
+        ? Math.sin(time * 5 + c.id) * 0.7
+        : Math.sin(c.animPhase) * (c.activity === 'fleeing' ? 2.6 : 1.6);
+
+    // Ground shadow
+    ctx.fillStyle = 'rgba(10, 11, 9, 0.36)';
+    ctx.beginPath();
+    ctx.ellipse(3.5, 4, 4.4, 2.8, 0.3, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Striding legs
+    ctx.strokeStyle = '#252422';
+    ctx.lineWidth = 2.0;
+    ctx.beginPath();
+    ctx.moveTo(-1.2, 0);
+    ctx.lineTo(-1.2 - stride, 4.2);
+    ctx.moveTo(1.2, 0);
+    ctx.lineTo(1.2 + stride, 4.2);
+    ctx.stroke();
+
+    // Torso
+    ctx.fillStyle = '#141612';
+    ctx.beginPath();
+    ctx.arc(0, -1, 4.3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = c.shirtColor;
+    ctx.beginPath();
+    ctx.arc(0, -1, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Activity arms: raised hands when fleeing, crate/tool bobbing when working
+    if (c.activity === 'fleeing') {
+      ctx.strokeStyle = c.shirtColor;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(-2.8, -1.5);
+      ctx.lineTo(-4.4, -6.5);
+      ctx.moveTo(2.8, -1.5);
+      ctx.lineTo(4.4, -6.5);
+      ctx.stroke();
+    } else if (c.activity === 'working') {
+      const workShift = Math.sin(time * 6 + c.id) * 1.4;
+      ctx.fillStyle = '#7c5d39';
+      ctx.fillRect(1.5, -2.5 + workShift, 3.8, 3.2);
+    }
+
+    // Head
+    ctx.fillStyle = '#3b2b1e';
+    ctx.beginPath();
+    ctx.arc(0, -3.4, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  private drawTrenchSegments(
+    ctx: CanvasRenderingContext2D,
+    engine: RTSGameEngine,
+    inView: (x: number, y: number, pad?: number) => boolean
+  ) {
+    for (const seg of engine.trenchSegments) {
+      const mx = (seg.x1 + seg.x2) * 0.5;
+      const my = (seg.y1 + seg.y2) * 0.5;
+      if (!inView(mx, my, seg.length * 0.6 + 60)) continue;
+
+      if (seg.team !== 'player') {
+        const col = Math.max(0, Math.min(FOG_COLS - 1, Math.floor(mx / FOG_CELL)));
+        const row = Math.max(0, Math.min(FOG_ROWS - 1, Math.floor(my / FOG_CELL)));
+        if (engine.fogPlayer[row * FOG_COLS + col] === 0) continue;
+      }
+
+      this.drawSingleTrenchSegment(ctx, seg, engine);
+    }
+  }
+
+  private drawSingleTrenchSegment(ctx: CanvasRenderingContext2D, seg: TrenchSegment, engine: RTSGameEngine) {
+    // Continuous connection trenches linking to snapped posto_mg / bunker_aa
+    for (const bid of seg.connectedBuildingIds) {
+      const b = engine.buildings.find((x) => x.id === bid);
+      if (!b) continue;
+      const d1 = Math.hypot(b.x - seg.x1, b.y - seg.y1);
+      const d2 = Math.hypot(b.x - seg.x2, b.y - seg.y2);
+      const ex = d1 <= d2 ? seg.x1 : seg.x2;
+      const ey = d1 <= d2 ? seg.y1 : seg.y2;
+
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = 'rgba(72, 56, 38, 0.85)';
+      ctx.lineWidth = 17;
+      ctx.beginPath();
+      ctx.moveTo(ex, ey);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+
+      ctx.strokeStyle = seg.progress >= 100 ? '#18120c' : '#3a2d1f';
+      ctx.lineWidth = 9;
+      ctx.beginPath();
+      ctx.moveTo(ex, ey);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    const mx = (seg.x1 + seg.x2) * 0.5;
+    const my = (seg.y1 + seg.y2) * 0.5;
+    const angle = Math.atan2(seg.y2 - seg.y1, seg.x2 - seg.x1);
+    const hl = seg.length * 0.5;
+
+    ctx.save();
+    ctx.translate(mx, my);
+    ctx.rotate(angle);
+
+    // Churned dirt berm around dug line
+    ctx.fillStyle = 'rgba(66, 50, 34, 0.72)';
+    ctx.beginPath();
+    ctx.roundRect(-hl - 6, -13, seg.length + 12, 26, 7);
+    ctx.fill();
+
+    if (seg.progress < 100) {
+      const pct = Math.max(0, Math.min(100, seg.progress));
+      // Staked trace & partial pit
+      ctx.strokeStyle = '#a89668';
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([5, 4]);
+      ctx.strokeRect(-hl, -8, seg.length, 16);
+      ctx.setLineDash([]);
+
+      if (pct > 5) {
+        const dugLen = (seg.length * pct) / 100;
+        ctx.fillStyle = '#211910';
+        ctx.fillRect(-hl + 2, -6.5, Math.max(4, dugLen - 4), 13);
+      }
+      if (pct >= 45) {
+        ctx.fillStyle = '#583f26';
+        for (let dx = -hl + 6; dx <= -hl + (seg.length - 12) * Math.min(1, (pct - 45) / 55); dx += 8) {
+          ctx.fillRect(dx, -5, 4, 10);
+        }
+      }
+      if (pct >= 70) {
+        ctx.fillStyle = '#8b7b5f';
+        ctx.strokeStyle = '#3f3424';
+        ctx.lineWidth = 0.8;
+        for (let sx = -hl; sx <= hl - 10; sx += 11) {
+          ctx.fillRect(sx, -11, 9, 4.5);
+          ctx.strokeRect(sx, -11, 9, 4.5);
+        }
+      }
+
+      ctx.restore();
+      this.drawMiniBar(ctx, mx, my + 16, Math.min(90, seg.length * 0.65), pct / 100, seg.underFirePaused ? '#b85042' : '#c28b30');
+      if (seg.underFirePaused) {
+        ctx.fillStyle = 'rgba(112, 34, 28, 0.9)';
+        ctx.fillRect(mx - 36, my - 24, 72, 11);
+        ctx.fillStyle = '#f2d9d4';
+        ctx.font = 'bold 7.5px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('EM FOGO · PAUSADO', mx, my - 18.5);
+      }
+      return;
+    }
+
+    // Completed drawn trench (parapet berm + recessed dark pit + timber revetment + duckboards + sandbags + wire)
+    ctx.fillStyle = '#5f4b34';
+    ctx.beginPath();
+    ctx.roundRect(-hl - 4, -10, seg.length + 8, 20, 6);
+    ctx.fill();
+
+    // Recessed dark trench pit
+    ctx.fillStyle = '#140f0a';
+    ctx.beginPath();
+    ctx.roundRect(-hl + 2, -6.5, seg.length - 4, 13, 3);
+    ctx.fill();
+
+    // Timber revetment wall along parapet side (y < 0 is local normal direction)
+    ctx.fillStyle = '#4c3621';
+    ctx.fillRect(-hl + 3, -6.5, seg.length - 6, 3.2);
+
+    // Duckboards along trench floor
+    ctx.fillStyle = '#5c4328';
+    for (let dx = -hl + 5; dx <= hl - 8; dx += 7) {
+      ctx.fillRect(dx, -2.5, 3.8, 7.5);
+    }
+
+    // Front sandbag wall facing threat normal
+    ctx.fillStyle = '#8e7d60';
+    ctx.strokeStyle = '#463a28';
+    ctx.lineWidth = 0.8;
+    for (let sx = -hl; sx <= hl - 9; sx += 10) {
+      ctx.fillRect(sx, -11.5, 9, 4.8);
+      ctx.strokeRect(sx, -11.5, 9, 4.8);
+    }
+
+    // Barbed wire coils outside front parapet
+    ctx.strokeStyle = 'rgba(186, 194, 190, 0.36)';
+    ctx.lineWidth = 0.8;
+    for (let wx = -hl + 4; wx <= hl - 4; wx += 8) {
+      ctx.beginPath();
+      ctx.arc(wx, -14.5, 3.0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+
+    if (seg.hp < seg.maxHp) {
+      this.drawMiniBar(ctx, mx, my + 16, Math.min(84, seg.length * 0.6), seg.hp / seg.maxHp, seg.team === 'player' ? '#5e88b8' : '#a84743');
+    }
+  }
+
+  private drawTrenchPreview(ctx: CanvasRenderingContext2D, preview: TrenchDrawPreview, engine: RTSGameEngine) {
+    ctx.save();
+    ctx.strokeStyle = preview.valid ? '#b8c494' : '#c7645c';
+    ctx.lineWidth = 14;
+    ctx.globalAlpha = 0.28;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(preview.x1, preview.y1);
+    ctx.lineTo(preview.x2, preview.y2);
+    ctx.stroke();
+
+    ctx.globalAlpha = 0.92;
+    ctx.lineWidth = 2.2;
+    ctx.setLineDash([7, 5]);
+    ctx.beginPath();
+    ctx.moveTo(preview.x1, preview.y1);
+    ctx.lineTo(preview.x2, preview.y2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    for (const bid of preview.snappedBuildingIds) {
+      const b = engine.buildings.find((x) => x.id === bid);
+      if (!b) continue;
+      ctx.strokeStyle = '#d4b158';
+      ctx.lineWidth = 2.0;
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, Math.max(b.width, b.height) * 0.65, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    const mx = (preview.x1 + preview.x2) * 0.5;
+    const my = (preview.y1 + preview.y2) * 0.5;
+    const label = preview.valid
+      ? `Trincheira · ${preview.cost} Sup${preview.snappedBuildingIds.length ? ' (Conectada)' : ''}`
+      : preview.reason || 'Traçado inválido';
+    ctx.font = '600 11px "Plus Jakarta Sans", sans-serif';
+    const tw = ctx.measureText(label).width + 16;
+    ctx.fillStyle = preview.valid ? 'rgba(22, 28, 20, 0.92)' : 'rgba(98, 28, 24, 0.94)';
+    ctx.fillRect(mx - tw * 0.5, my - 26, tw, 20);
+    ctx.strokeStyle = preview.valid ? '#a2b57e' : '#d48d86';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(mx - tw * 0.5, my - 26, tw, 20);
+    ctx.fillStyle = '#f3f1e8';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, mx, my - 16);
+    ctx.restore();
+  }
+
+  private drawPlacementGhost(ctx: CanvasRenderingContext2D, placement: PlacementState, engine: RTSGameEngine) {
+    const spec = BUILDING_SPECS[placement.kind];
+    const cityZone = engine.cityZones.player;
+    if (spec.cityOnly || placement.kind === 'base_avancada') {
+      ctx.save();
+      ctx.strokeStyle =
+        placement.kind === 'base_avancada' ? 'rgba(204, 152, 74, 0.45)' : 'rgba(164, 192, 128, 0.40)';
+      ctx.lineWidth = 1.8;
+      ctx.setLineDash([10, 8]);
+      ctx.beginPath();
+      ctx.arc(
+        cityZone.x,
+        cityZone.y,
+        placement.kind === 'base_avancada' ? cityZone.radius - 40 : cityZone.radius,
+        0,
+        Math.PI * 2
+      );
+      ctx.stroke();
+      ctx.restore();
+    } else {
+      const hq = engine.buildings.find((b) => b.team === 'player' && b.kind === 'hq');
+      if (hq && spec.buildRadiusFromHQ && !spec.allowsFrontlinePlacement) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(204, 172, 84, 0.35)';
+        ctx.lineWidth = 1.8;
+        ctx.setLineDash([10, 8]);
+        ctx.beginPath();
+        ctx.arc(hq.x, hq.y, spec.buildRadiusFromHQ, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    ctx.save();
+    ctx.translate(placement.x, placement.y);
+    // Desaturated khaki-olive for valid placement, muted terracotta for invalid (zero neon)
+    ctx.fillStyle = placement.valid ? 'rgba(156, 172, 118, 0.26)' : 'rgba(156, 62, 54, 0.28)';
+    ctx.strokeStyle = placement.valid ? '#b8c494' : '#c7645c';
+    ctx.lineWidth = 2.0;
+    ctx.fillRect(-spec.width * 0.5, -spec.height * 0.5, spec.width, spec.height);
+    ctx.strokeRect(-spec.width * 0.5, -spec.height * 0.5, spec.width, spec.height);
+
+    ctx.fillStyle = '#cfb158';
+    ctx.fillRect(spec.width * 0.5 + 1, -7, 6, 14);
+
+    if (!placement.valid && placement.reason) {
+      ctx.font = '600 12px "Plus Jakarta Sans", sans-serif';
+      const tw = ctx.measureText(placement.reason).width + 18;
+      ctx.fillStyle = 'rgba(98, 28, 24, 0.94)';
+      ctx.fillRect(-tw * 0.5, -spec.height * 0.5 - 32, tw, 22);
+      ctx.strokeStyle = '#d48d86';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(-tw * 0.5, -spec.height * 0.5 - 32, tw, 22);
+      ctx.fillStyle = '#f5ebe6';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(placement.reason, 0, -spec.height * 0.5 - 21);
+    }
+
+    ctx.restore();
+  }
+
+  private drawAtmosphere(
+    ctx: CanvasRenderingContext2D,
+    engine: RTSGameEngine,
+    cam: CameraState,
+    width: number,
+    height: number
+  ) {
+    const h = engine.timeOfDay;
+    let nightAlpha = 0;
+    if (h >= 18.5 && h <= 24) {
+      nightAlpha = Math.min(0.36, ((h - 18.5) / 2.0) * 0.36);
+    } else if (h >= 0 && h < 6) {
+      nightAlpha = Math.min(0.36, ((6 - h) / 2.0) * 0.36);
+    }
+
+    const viewW = width / cam.zoom + 40;
+    const viewH = height / cam.zoom + 40;
+
+    if (nightAlpha > 0.01) {
+      ctx.fillStyle = `rgba(12, 18, 30, ${nightAlpha})`;
+      ctx.fillRect(cam.x - viewW * 0.5, cam.y - viewH * 0.5, viewW, viewH);
+    } else if (h >= 15.5 && h < 18.5) {
+      // Subtle late-afternoon warm golden tint
+      ctx.fillStyle = 'rgba(218, 152, 68, 0.075)';
+      ctx.fillRect(cam.x - viewW * 0.5, cam.y - viewH * 0.5, viewW, viewH);
+    }
+
+    if (engine.config.weather === 'chuva') {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(176, 198, 206, 0.24)';
+      ctx.lineWidth = 1.1;
+      const startX = cam.x - viewW * 0.5;
+      const startY = cam.y - viewH * 0.5;
+      for (let i = 0; i < 65; i++) {
+        const rx = startX + ((i * 173 + engine.time * 420) % viewW);
+        const ry = startY + ((i * 97 + engine.time * 680) % viewH);
+        ctx.beginPath();
+        ctx.moveTo(rx, ry);
+        ctx.lineTo(rx - 8, ry + 18);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
+  private drawVignette(ctx: CanvasRenderingContext2D, width: number, height: number) {
+    if (width <= 0 || height <= 0) return;
+    if (!this.vignetteCanvas || this.vignetteW !== width || this.vignetteH !== height) {
+      this.vignetteW = width;
+      this.vignetteH = height;
+      const vc = document.createElement('canvas');
+      vc.width = width;
+      vc.height = height;
+      const vCtx = vc.getContext('2d');
+      if (vCtx) {
+        const cx = width * 0.5;
+        const cy = height * 0.5;
+        const r = Math.hypot(cx, cy);
+        const g = vCtx.createRadialGradient(cx, cy, r * 0.52, cx, cy, r);
+        g.addColorStop(0, 'rgba(14, 12, 9, 0)');
+        g.addColorStop(0.76, 'rgba(14, 12, 9, 0.12)');
+        g.addColorStop(1, 'rgba(10, 9, 7, 0.36)');
+        vCtx.fillStyle = g;
+        vCtx.fillRect(0, 0, width, height);
+      }
+      this.vignetteCanvas = vc;
+    }
+    if (this.vignetteCanvas) {
+      ctx.drawImage(this.vignetteCanvas, 0, 0);
+    }
+  }
+
+  private drawSelectionBrackets(ctx: CanvasRenderingContext2D, w: number, h: number) {
+    const hw = w * 0.5;
+    const hh = h * 0.5;
+    const len = 7;
+    ctx.strokeStyle = 'rgba(232, 224, 196, 0.85)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    // Top-left
+    ctx.moveTo(-hw, -hh + len);
+    ctx.lineTo(-hw, -hh);
+    ctx.lineTo(-hw + len, -hh);
+    // Top-right
+    ctx.moveTo(hw - len, -hh);
+    ctx.lineTo(hw, -hh);
+    ctx.lineTo(hw, -hh + len);
+    // Bottom-right
+    ctx.moveTo(hw, hh - len);
+    ctx.lineTo(hw, hh);
+    ctx.lineTo(hw - len, hh);
+    // Bottom-left
+    ctx.moveTo(-hw + len, hh);
+    ctx.lineTo(-hw, hh);
+    ctx.lineTo(-hw, hh - len);
+    ctx.stroke();
+  }
+
+  private drawMiniBar(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    width: number,
+    ratio: number,
+    color: string
+  ) {
+    const clamped = Math.max(0, Math.min(1, ratio));
+    ctx.fillStyle = 'rgba(14, 15, 12, 0.78)';
+    ctx.fillRect(cx - width * 0.5, cy, width, 3);
+    ctx.fillStyle = color;
+    ctx.fillRect(cx - width * 0.5, cy, width * clamped, 3);
+  }
+}

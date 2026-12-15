@@ -1,0 +1,1104 @@
+import { useState } from 'react';
+import {
+  Building2,
+  Shield,
+  Users,
+  Truck,
+  ChevronRight,
+  ChevronLeft,
+  Volume2,
+  VolumeX,
+  Crosshair,
+  Shovel,
+  ArrowUpRight,
+  Handshake,
+  Activity,
+  X,
+} from 'lucide-react';
+import { BUILDING_SPECS } from '../game/buildings';
+import { RTSGameEngine } from '../game/engine';
+import {
+  FACTIONS,
+  FPV_SQUAD_SPECS,
+  getSquadTemplateForFaction,
+  ROLE_STATS,
+  SOLDIER_TRAIT_LABELS,
+  SQUAD_TEMPLATES,
+  VETERANCY_RANK_LABELS,
+} from '../game/factions';
+import { tacticalAudio } from '../game/audio';
+import { CameraState } from '../game/renderer';
+import { BuildingKind, SoldierAction, SquadKind, Stance } from '../game/types';
+import { Minimap } from './Minimap';
+import { TacticalCardSilhouette } from './TacticalIcons';
+
+const ACTION_LABELS: Record<SoldierAction, string> = {
+  idle: 'Em posição',
+  walking: 'Marchando',
+  running: 'Correndo',
+  firing: 'Atirando',
+  reloading: 'Recarregando',
+  digging: 'Cavando',
+  building: 'Construindo',
+  carrying: 'Carregando',
+  dragging: 'Resgatando',
+  garrisoning: 'Guarnecendo',
+  entering: 'Entrando',
+  exiting: 'Saindo',
+  surrendered: 'Rendido',
+};
+
+export type HudTab = 'obras' | 'defesas' | 'infantaria' | 'blindados';
+
+interface GameHUDProps {
+  engine: RTSGameEngine;
+  fps: number;
+  cam: CameraState;
+  viewportW: number;
+  viewportH: number;
+  activePlacement: BuildingKind | null;
+  activeAirId: string | null;
+  attackMoveArmed: boolean;
+  trenchDrawMode: boolean;
+  muted: boolean;
+  onSelectPlacement: (kind: BuildingKind | null) => void;
+  onSelectAir: (airId: string | null) => void;
+  onToggleAttackMove: () => void;
+  onToggleTrenchDraw: () => void;
+  onTogglePause: () => void;
+  onToggleSpeed: () => void;
+  onToggleMute: () => void;
+  onJumpCamera: (wx: number, wy: number) => void;
+  onExitToMenu: () => void;
+  onTickRefresh: () => void;
+}
+
+export function GameHUD({
+  engine,
+  fps,
+  cam,
+  viewportW,
+  viewportH,
+  activePlacement,
+  activeAirId,
+  attackMoveArmed,
+  trenchDrawMode,
+  muted,
+  onSelectPlacement,
+  onSelectAir,
+  onToggleAttackMove,
+  onToggleTrenchDraw,
+  onTogglePause,
+  onToggleSpeed,
+  onToggleMute,
+  onJumpCamera,
+  onExitToMenu,
+  onTickRefresh,
+}: GameHUDProps) {
+  const [tab, setTab] = useState<HudTab>('obras');
+  const [panelCollapsed, setPanelCollapsed] = useState(false);
+  const [showTips, setShowTips] = useState(false);
+  const [showRoster, setShowRoster] = useState(true);
+
+  const econ = engine.economy.player;
+  const fac = FACTIONS[engine.config.playerFaction];
+  const soldiersCount = engine.getTotalSoldiers();
+
+  const hasCompleted = (kind: BuildingKind) =>
+    engine.buildings.some((b) => b.team === 'player' && b.kind === kind && b.progress >= 100);
+
+  const playerSquads = engine.squads.filter((s) => s.team === 'player' && s.embarkedVehicleId === null);
+  const playerVehicles = engine.vehicles.filter((v) => v.team === 'player');
+  const selectedSquads = engine.squads.filter((s) => s.selected && s.team === 'player');
+  const selectedVehicles = engine.vehicles.filter((v) => v.selected && v.team === 'player');
+  const selectedBuildings = engine.buildings.filter((b) => b.selected && b.team === 'player');
+  const playerFobs = engine.buildings.filter(
+    (b) => b.team === 'player' && b.kind === 'base_avancada' && b.progress >= 100
+  );
+
+  const squadUsage = engine.getTeamSquadUsage('player');
+  const activeBuilds = engine.buildings.filter((b) => b.team === 'player' && b.progress < 100);
+  const queuedItems = engine.buildings
+    .filter((b) => b.team === 'player' && b.productionQueue.length > 0)
+    .flatMap((b) => b.productionQueue.map((item, idx) => ({ buildingName: b.name, item, isHead: idx === 0 })));
+  const centerPoint = engine.capturePoints.find((cp) => cp.id === 'B');
+
+  const formatTime = (hFloat: number) => {
+    const h = Math.floor(hFloat) % 24;
+    const m = Math.floor((hFloat % 1) * 60);
+    return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}`;
+  };
+
+  const obrasList: BuildingKind[] = [
+    'quartel',
+    'fabrica_municao',
+    'oficina',
+    'base_avancada',
+    'heliponto',
+    'pista',
+    'estacao_medica',
+    'fazenda',
+    'galpao',
+  ];
+  const defesasList: BuildingKind[] = ['trincheira', 'posto_mg', 'bunker_aa'];
+
+  const handleBuildingCardClick = (kind: BuildingKind) => {
+    if (activePlacement === kind) {
+      onSelectPlacement(null);
+      return;
+    }
+    const spec = BUILDING_SPECS[kind];
+    const count = engine.buildings.filter((b) => b.team === 'player' && b.kind === kind).length;
+    if (spec.maxCount !== undefined && count >= spec.maxCount) {
+      tacticalAudio.playError();
+      engine.notify(`${spec.name}: limite atingido (${count}/${spec.maxCount}).`, 'warn');
+      onTickRefresh();
+      return;
+    }
+    const missingReq = spec.requires?.find((r) => !hasCompleted(r));
+    if (missingReq) {
+      tacticalAudio.playError();
+      engine.notify(`${spec.name} exige ${BUILDING_SPECS[missingReq].name} operacional.`, 'warn');
+      onTickRefresh();
+      return;
+    }
+    if (econ.supply < spec.costSupply || econ.food < spec.costFood) {
+      tacticalAudio.playError();
+      engine.notify(
+        `Supply insuficiente para ${spec.name} (${Math.floor(econ.supply)}/${spec.costSupply}).`,
+        'warn'
+      );
+      onTickRefresh();
+      return;
+    }
+    onSelectPlacement(kind);
+  };
+
+  const renderBuildingTile = (kind: BuildingKind) => {
+    const spec = BUILDING_SPECS[kind];
+    const count = engine.buildings.filter((b) => b.team === 'player' && b.kind === kind).length;
+    const missingReq = spec.requires?.find((r) => !hasCompleted(r));
+    const atMax = spec.maxCount !== undefined && count >= spec.maxCount;
+    const cantAfford = econ.supply < spec.costSupply || econ.food < spec.costFood;
+    const isSelected = activePlacement === kind;
+
+    return (
+      <button
+        key={kind}
+        onClick={() => handleBuildingCardClick(kind)}
+        title={`${spec.name} (${spec.buildTime}s): ${spec.description}${missingReq ? ` (Exige ${BUILDING_SPECS[missingReq].name})` : ''}`}
+        className={`relative h-[86px] flex flex-col justify-between p-1.5 border text-left transition-colors cursor-pointer ${
+          isSelected
+            ? 'bg-[#2a3826]/95 border-[#84cc16] text-white'
+            : missingReq || atMax
+            ? 'bg-[#121512]/85 border-white/10 text-white/40 hover:border-white/25'
+            : cantAfford
+            ? 'bg-[#171915]/88 border-amber-500/35 text-amber-100/80 hover:border-amber-400'
+            : 'bg-[#171a16]/88 border-white/15 text-[#eef2ec] hover:border-white/50 hover:bg-[#20261f]/95'
+        }`}
+      >
+        <div className="flex items-center justify-between text-[11px] font-mono-num leading-none">
+          <span className={econ.supply < spec.costSupply ? 'text-red-400 font-semibold' : 'text-[#f3f4f6] font-semibold'}>
+            {spec.costSupply}
+          </span>
+          {spec.maxCount ? (
+            <span className="text-[10px] text-white/50">{count}/{spec.maxCount}</span>
+          ) : (
+            <span className="text-[10px] text-white/45">{spec.buildTime}s</span>
+          )}
+        </div>
+
+        <div className="flex items-center justify-center my-auto text-white/85">
+          <TacticalCardSilhouette id={kind} className="w-12 h-8" />
+        </div>
+
+        <div className="text-[9.5px] font-display font-semibold uppercase tracking-wide leading-tight truncate text-center">
+          {missingReq ? `Req: ${BUILDING_SPECS[missingReq].name.split(' ')[0]}` : spec.name}
+        </div>
+      </button>
+    );
+  };
+
+  return (
+    <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-2.5">
+      {/* TOP ROW: Left Menu/Quick-Select · Center Tickets · Right Resources & Minimap */}
+      <div className="flex items-start justify-between gap-2">
+        {/* TOP-LEFT: Menu / Tips / Pause + Quick-Select Squad Tiles */}
+        <div className="pointer-events-auto flex flex-col gap-2">
+          <div className="flex flex-wrap items-center gap-1">
+            <button
+              onClick={onExitToMenu}
+              className="px-2.5 py-1 bg-[#161916]/85 hover:bg-[#242a24] border border-white/20 text-[11px] font-display font-semibold tracking-wider text-white uppercase cursor-pointer"
+            >
+              Menu
+            </button>
+            <button
+              onClick={() => setShowTips((v) => !v)}
+              className={`px-2.5 py-1 border text-[11px] font-display font-semibold tracking-wider uppercase cursor-pointer ${
+                showTips
+                  ? 'bg-[#2a3826] border-[#84cc16] text-white'
+                  : 'bg-[#161916]/85 hover:bg-[#242a24] border-white/20 text-white'
+              }`}
+            >
+              Dicas
+            </button>
+            <button
+              onClick={onTogglePause}
+              className={`px-2.5 py-1 border text-[11px] font-display font-semibold tracking-wider uppercase cursor-pointer ${
+                engine.paused
+                  ? 'bg-amber-600/85 border-amber-300 text-white'
+                  : 'bg-[#161916]/85 hover:bg-[#242a24] border-white/20 text-white'
+              }`}
+            >
+              {engine.paused ? 'Retomar [Espaço]' : 'Pausar [Espaço]'}
+            </button>
+            <button
+              onClick={onToggleSpeed}
+              className={`px-2 py-1 border text-[11px] font-mono-num uppercase cursor-pointer ${
+                engine.speedMultiplier === 2
+                  ? 'bg-[#2a3826] border-[#84cc16] text-[#bef264]'
+                  : 'bg-[#161916]/85 border-white/20 text-white/85'
+              }`}
+            >
+              {engine.speedMultiplier}x
+            </button>
+            <button
+              onClick={onToggleMute}
+              title={muted ? 'Ativar som' : 'Silenciar'}
+              className="p-1 bg-[#161916]/85 hover:bg-[#242a24] border border-white/20 text-white cursor-pointer"
+            >
+              {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+            </button>
+          </div>
+
+          <div className="text-[11px] font-mono-num text-white/75 drop-shadow">
+            {fac.shortName} · {formatTime(engine.timeOfDay)} · {fps} FPS
+          </div>
+
+          {/* Left-edge Quick-Select Unit Tiles (just like the reference HUD) */}
+          <div className="flex flex-col gap-1.5 mt-1 max-h-[340px] overflow-y-auto pr-1">
+            {playerSquads.slice(0, 7).map((sq, idx) => {
+              const alive = sq.soldiers.filter((s) => s.state === 'alive').length;
+              return (
+                <button
+                  key={sq.id}
+                  onClick={(e) => {
+                    engine.selectSquadById(sq.id, e.shiftKey);
+                    onJumpCamera(sq.x, sq.y);
+                    onTickRefresh();
+                  }}
+                  title={`${sq.name} (Tecla ${idx + 1})`}
+                  className={`relative w-12 h-9 border flex items-center justify-center cursor-pointer transition-colors ${
+                    sq.selected
+                      ? 'bg-[#2563eb]/45 border-white text-white'
+                      : 'bg-[#161916]/82 border-white/20 text-white/85 hover:border-white/55'
+                  }`}
+                >
+                  <span className="absolute top-0.5 left-1 text-[9px] font-mono-num text-white/60">
+                    {idx + 1}
+                  </span>
+                  <TacticalCardSilhouette id={sq.kind} className="w-8 h-5" />
+                  <span className="absolute bottom-0.5 right-1 text-[10px] font-mono-num font-bold">
+                    {alive}
+                  </span>
+                </button>
+              );
+            })}
+
+            {playerVehicles.slice(0, 4).map((v) => (
+              <button
+                key={v.id}
+                onClick={(e) => {
+                  engine.selectVehicleById(v.id, e.shiftKey);
+                  onJumpCamera(v.x, v.y);
+                  onTickRefresh();
+                }}
+                title={v.spec.name}
+                className={`relative w-12 h-9 border flex items-center justify-center cursor-pointer transition-colors ${
+                  v.selected
+                    ? 'bg-[#2563eb]/45 border-white text-white'
+                    : 'bg-[#161916]/82 border-white/20 text-white/85 hover:border-white/55'
+                }`}
+              >
+                <TacticalCardSilhouette id={v.spec.id} className="w-8 h-5" />
+                {v.passengerSquadIds.length > 0 && (
+                  <span className="absolute bottom-0.5 right-1 text-[9px] font-mono-num text-sky-300 font-bold">
+                    10
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* TOP-CENTER: Tickets & A/B/C Capture Points Bar */}
+        <div className="pointer-events-auto flex flex-col items-center gap-1.5">
+          {engine.config.mode === 'fronteira' ? (
+            <div className="bg-[#161916]/88 backdrop-blur-md border border-white/15 px-4 py-1.5 shadow-xl flex items-center gap-5">
+              {/* Player Tickets */}
+              <div className="w-28">
+                <div className="flex items-baseline justify-between">
+                  <span className="font-mono-num text-xl font-bold text-white leading-none">
+                    {Math.ceil(engine.playerTickets)}
+                  </span>
+                  <span className="text-[10px] text-white/60 uppercase tracking-wider">Tickets</span>
+                </div>
+                <div className="h-1 bg-white/10 mt-1 overflow-hidden">
+                  <div
+                    className="h-full bg-[#3b82f6]"
+                    style={{ width: `${Math.min(100, (engine.playerTickets / 500) * 100)}%` }}
+                  />
+                </div>
+              </div>
+
+              {/* Capture Diamonds A B C */}
+              <div className="flex items-center gap-3 px-2">
+                {engine.capturePoints.map((cp) => (
+                  <button
+                    key={cp.id}
+                    onClick={() => onJumpCamera(cp.x, cp.y)}
+                    title={cp.name}
+                    className="flex flex-col items-center gap-0.5 cursor-pointer group"
+                  >
+                    <div
+                      className={`w-3.5 h-3.5 rotate-45 border transition-colors ${
+                        cp.owner === 'player'
+                          ? 'bg-[#3b82f6] border-white'
+                          : cp.owner === 'enemy'
+                          ? 'bg-[#ef4444] border-white'
+                          : 'bg-transparent border-[#d9a441] group-hover:bg-[#d9a441]/30'
+                      }`}
+                    />
+                    <span className="text-[10px] font-mono-num text-white/80 mt-0.5">{cp.id}</span>
+                  </button>
+                ))}
+              </div>
+
+              {/* Enemy Tickets */}
+              <div className="w-28 text-right">
+                <div className="flex items-baseline justify-between">
+                  <span className="text-[10px] text-white/60 uppercase tracking-wider">Inimigo</span>
+                  <span className="font-mono-num text-xl font-bold text-white leading-none">
+                    {Math.ceil(engine.enemyTickets)}
+                  </span>
+                </div>
+                <div className="h-1 bg-white/10 mt-1 overflow-hidden">
+                  <div
+                    className="h-full bg-[#ef4444] ml-auto"
+                    style={{ width: `${Math.min(100, (engine.enemyTickets / 500) * 100)}%` }}
+                  />
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="bg-[#161916]/88 backdrop-blur-md border border-white/15 px-5 py-2 shadow-xl flex items-center gap-4 text-xs">
+              <span className="font-display text-base font-bold text-amber-300 uppercase">
+                Defesa · Onda {engine.waveNumber}
+              </span>
+              <span className="font-mono-num text-white/80">
+                Próximo ataque: {Math.ceil(engine.waveTimer)}s
+              </span>
+            </div>
+          )}
+
+          {/* Center City Strategic Bonus + Active Production Queue */}
+          <div className="bg-[#161916]/84 border border-white/15 px-3 py-0.5 text-[11px] font-mono-num text-white/85 flex items-center gap-3">
+            {centerPoint && (
+              <span
+                className={
+                  centerPoint.owner === 'player'
+                    ? 'text-[#60a5fa]'
+                    : centerPoint.owner === 'enemy'
+                    ? 'text-[#f87171]'
+                    : 'text-[#d9a441]'
+                }
+              >
+                {centerPoint.owner === 'player'
+                  ? 'Centro B Aliado +30% Sup'
+                  : centerPoint.owner === 'enemy'
+                  ? 'Centro B Inimigo +30% Sup'
+                  : 'Centro B Neutro +30%'}
+              </span>
+            )}
+            <span className="text-white/25">|</span>
+            <span>
+              {engine.rebelDiplomacy.relation === 'allied'
+                ? 'Rebeldes Aliados'
+                : engine.rebelDiplomacy.relation === 'truce'
+                ? 'Trégua Rebelde'
+                : 'Rebeldes Hostis'}
+            </span>
+            {playerFobs.length > 0 && (
+              <>
+                <span className="text-white/25">|</span>
+                <span
+                  className={
+                    playerFobs.some((f) => f.fobSupply?.supplyCut) ? 'text-[#e07b72]' : 'text-[#cbd5b0]'
+                  }
+                >
+                  {playerFobs.some((f) => f.fobSupply?.supplyCut)
+                    ? 'FOB: LINHA CORTADA'
+                    : `FOB Mun ${Math.round(
+                        playerFobs.reduce((sum, f) => sum + (f.fobSupply?.fobAmmo ?? 0), 0) / playerFobs.length
+                      )}%`}
+                </span>
+              </>
+            )}
+          </div>
+
+          {(activeBuilds.length > 0 || queuedItems.length > 0) && (
+            <div className="bg-[#161916]/88 border border-white/15 px-3 py-1 text-[11px] font-mono-num flex flex-wrap items-center justify-center gap-3">
+              {activeBuilds.map((b) => (
+                <span key={b.id} className="text-sky-300">
+                  Obra {b.name} · {Math.floor(b.progress)}%
+                </span>
+              ))}
+              {queuedItems.slice(0, 3).map((q, idx) => (
+                <span key={`${q.item.key}-${idx}`} className={q.isHead ? 'text-amber-300' : 'text-white/65'}>
+                  {q.item.label} {q.isHead ? `· ${Math.ceil(q.item.remaining)}s` : '(Fila)'}
+                </span>
+              ))}
+              {queuedItems.length > 3 && (
+                <span className="text-white/55">+{queuedItems.length - 3} na fila</span>
+              )}
+            </div>
+          )}
+
+          {engine.paused && (
+            <div className="mt-1 bg-[#121512]/92 border border-white/30 px-5 py-1.5 text-center shadow-2xl">
+              <div className="font-display text-lg font-bold tracking-[0.22em] text-white uppercase">
+                PAUSADO
+              </div>
+              <div className="text-[10px] font-mono-num text-white/70">ESPAÇO para continuar</div>
+            </div>
+          )}
+        </div>
+
+        {/* TOP-RIGHT: Resources Bar + Diamond Minimap + 4-Tab 3-Column Build/Unit Grid */}
+        <div className="pointer-events-auto flex flex-col items-end gap-1.5">
+          {/* Resource Summary Header */}
+          <div className="bg-[#161916]/88 backdrop-blur-md border border-white/15 px-3 py-1.5 shadow-xl flex items-center gap-3 text-xs">
+            <div>
+              <div className="flex items-baseline gap-1 font-mono-num">
+                <span className="text-base font-bold text-white leading-none">{Math.floor(econ.supply)}</span>
+                <span className="text-[10px] text-[#a3e635]">+{econ.supplyIncomePerMin}/MIN</span>
+              </div>
+              <div className="text-[9px] text-white/55 uppercase tracking-wider">Supply</div>
+            </div>
+
+            <div className="border-l border-white/15 pl-2.5">
+              <div className="font-mono-num text-base font-bold text-[#fbbf24] leading-none">
+                {Math.floor(econ.food)}
+              </div>
+              <div className="text-[9px] text-white/55 uppercase tracking-wider">Alimento</div>
+            </div>
+
+            <div className="border-l border-white/15 pl-2.5">
+              <div className="flex items-baseline gap-1 font-mono-num">
+                <span className="text-base font-bold text-[#38bdf8] leading-none">{Math.floor(econ.fuel)}</span>
+                <span className="text-[10px] text-sky-300/75">+{econ.fuelIncomePerMin}</span>
+              </div>
+              <div className="text-[9px] text-white/55 uppercase tracking-wider">Comb.</div>
+            </div>
+
+            <div className="border-l border-white/15 pl-2.5">
+              <div className="font-mono-num text-base font-bold text-white leading-none">
+                {squadUsage.total}/{squadUsage.cap}
+              </div>
+              <div className="text-[9px] text-white/55 uppercase tracking-wider">Pelotões</div>
+            </div>
+
+            <div className="border-l border-white/15 pl-2.5">
+              <div className="font-mono-num text-base font-bold text-white leading-none">
+                {soldiersCount.player}
+              </div>
+              <div className="text-[9px] text-white/55 uppercase tracking-wider">Homens</div>
+            </div>
+
+            <button
+              onClick={() => setPanelCollapsed((c) => !c)}
+              title={panelCollapsed ? 'Expandir painel lateral' : 'Recolher painel lateral'}
+              className="ml-1 p-1 border border-white/15 hover:border-white/45 text-white/80 cursor-pointer"
+            >
+              {panelCollapsed ? <ChevronLeft className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+            </button>
+          </div>
+
+          {!panelCollapsed && (
+            <>
+              {/* Diamond Minimap */}
+              <Minimap
+                engine={engine}
+                cam={cam}
+                viewportW={viewportW}
+                viewportH={viewportH}
+                onJumpCamera={onJumpCamera}
+              />
+
+              {/* Compact Diplomacy + Stress Test Strip */}
+              <div className="w-[306px] flex items-center gap-1.5">
+                <button
+                  onClick={() => {
+                    engine.negotiateRebels();
+                    onTickRefresh();
+                  }}
+                  className={`flex-1 py-1 px-2 border text-[10px] font-display font-semibold uppercase tracking-wider flex items-center justify-center gap-1 cursor-pointer ${
+                    engine.rebelDiplomacy.relation === 'allied'
+                      ? 'bg-emerald-900/70 border-emerald-400 text-emerald-100'
+                      : engine.rebelDiplomacy.relation === 'truce'
+                      ? 'bg-sky-900/70 border-sky-400 text-sky-100'
+                      : 'bg-[#161916]/88 border-white/15 text-white/85 hover:border-[#84cc16]'
+                  }`}
+                >
+                  <Handshake className="w-3 h-3" />
+                  <span>
+                    {engine.rebelDiplomacy.relation === 'allied'
+                      ? 'Rebeldes Aliados'
+                      : engine.rebelDiplomacy.relation === 'truce'
+                      ? 'Trégua Ativa'
+                      : 'Negociar Rebeldes'}
+                  </span>
+                </button>
+
+                <button
+                  onClick={() => {
+                    engine.spawnStressSquads(10);
+                    onTickRefresh();
+                  }}
+                  title="Adicionar +100 soldados ativos para teste de FPS"
+                  className="py-1 px-2 bg-[#161916]/88 border border-white/15 hover:border-[#84cc16] text-[10px] font-display font-semibold uppercase tracking-wider text-white/80 flex items-center gap-1 cursor-pointer"
+                >
+                  <Activity className="w-3 h-3 text-[#a3e635]" />
+                  <span>+100</span>
+                </button>
+              </div>
+
+              {/* 4-Tab Icon Strip */}
+              <div className="w-[306px] grid grid-cols-4 gap-1">
+                <button
+                  onClick={() => setTab('obras')}
+                  title="Obras & Logística"
+                  className={`py-1.5 border flex items-center justify-center cursor-pointer transition-colors ${
+                    tab === 'obras'
+                      ? 'bg-white/20 border-white/60 text-white'
+                      : 'bg-[#161916]/82 border-white/15 text-white/55 hover:text-white'
+                  }`}
+                >
+                  <Building2 className="w-4 h-4" />
+                </button>
+                <button
+                  onClick={() => setTab('defesas')}
+                  title="Defesas & Suprimentos"
+                  className={`py-1.5 border flex items-center justify-center cursor-pointer transition-colors ${
+                    tab === 'defesas'
+                      ? 'bg-white/20 border-white/60 text-white'
+                      : 'bg-[#161916]/82 border-white/15 text-white/55 hover:text-white'
+                  }`}
+                >
+                  <Shield className="w-4 h-4" />
+                </button>
+                <button
+                  onClick={() => setTab('infantaria')}
+                  title="Infantaria"
+                  className={`py-1.5 border flex items-center justify-center cursor-pointer transition-colors ${
+                    tab === 'infantaria'
+                      ? 'bg-white/20 border-white/60 text-white'
+                      : 'bg-[#161916]/82 border-white/15 text-white/55 hover:text-white'
+                  }`}
+                >
+                  <Users className="w-4 h-4" />
+                </button>
+                <button
+                  onClick={() => setTab('blindados')}
+                  title="Blindados & Apoio Aéreo"
+                  className={`py-1.5 border flex items-center justify-center cursor-pointer transition-colors ${
+                    tab === 'blindados'
+                      ? 'bg-white/20 border-white/60 text-white'
+                      : 'bg-[#161916]/82 border-white/15 text-white/55 hover:text-white'
+                  }`}
+                >
+                  <Truck className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Tab Header Title */}
+              <div className="w-[306px] text-right text-[10px] font-display font-bold tracking-widest text-white/75 uppercase">
+                {tab === 'obras'
+                  ? 'Instalações & Logística'
+                  : tab === 'defesas'
+                  ? 'Defesas & Emergência'
+                  : tab === 'infantaria'
+                  ? 'Infantaria'
+                  : 'Blindados & Apoio Aéreo'}
+              </div>
+
+              {/* 3-Column Tactical Card Grid */}
+              <div className="w-[306px] grid grid-cols-3 gap-1 max-h-[300px] overflow-y-auto">
+                {tab === 'obras' && obrasList.map(renderBuildingTile)}
+
+                {tab === 'defesas' && (
+                  <>
+                    {defesasList.map(renderBuildingTile)}
+                    <button
+                      onClick={onToggleTrenchDraw}
+                      title="Arraste com o botão esquerdo no mapa para traçar uma linha de trincheira e conectar a ninhos MG/AA"
+                      className={`relative h-[86px] flex flex-col justify-between p-1.5 border text-left transition-colors cursor-pointer ${
+                        trenchDrawMode
+                          ? 'bg-[#2a3826]/95 border-[#84cc16] text-white'
+                          : 'bg-[#171a16]/88 border-white/15 hover:border-white/50 text-[#eef2ec]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between text-[11px] font-mono-num leading-none">
+                        <span className="font-semibold text-[#f3f4f6]">45-95</span>
+                        <span className="text-[10px] text-white/50">Arraste</span>
+                      </div>
+                      <div className="flex items-center justify-center my-auto text-white/90">
+                        <TacticalCardSilhouette id="draw_trench" className="w-12 h-8" />
+                      </div>
+                      <div className="text-[9.5px] font-display font-semibold uppercase tracking-wide text-center truncate">
+                        {trenchDrawMode ? 'Traçando...' : 'Traçar Vala'}
+                      </div>
+                    </button>
+                    <button
+                      onClick={() => {
+                        engine.callNationSupplyDrop('player');
+                        onTickRefresh();
+                      }}
+                      title="Requisitar carga nacional de emergência (40 Alimento → +210 Supply)"
+                      className="relative h-[86px] flex flex-col justify-between p-1.5 border bg-[#171a16]/88 border-white/15 hover:border-amber-400 text-[#eef2ec] cursor-pointer"
+                    >
+                      <div className="flex items-center justify-between text-[11px] font-mono-num">
+                        <span className="text-[#fbbf24] font-semibold">40a</span>
+                        <span className="text-[10px] text-white/60">
+                          {econ.nationDropsUsed}/{econ.nationDropMax}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-center my-auto text-amber-300">
+                        <TacticalCardSilhouette id="nation_drop" className="w-12 h-8" />
+                      </div>
+                      <div className="text-[9.5px] font-display font-semibold uppercase text-center truncate">
+                        {econ.nationDropCooldown > 0
+                          ? `${Math.ceil(econ.nationDropCooldown)}s`
+                          : 'Carga Nação'}
+                      </div>
+                    </button>
+                  </>
+                )}
+
+                {tab === 'infantaria' &&
+                  (Object.keys(SQUAD_TEMPLATES) as SquadKind[]).map((sk) => {
+                    const fpvFaction = sk === 'fpv_rebel' ? 'rebel' : engine.config.playerFaction;
+                    const tpl = getSquadTemplateForFaction(sk, fpvFaction);
+                    const fpvMeta = sk === 'fpv_squad' || sk === 'fpv_rebel' ? FPV_SQUAD_SPECS[fpvFaction] : null;
+                    const hasQuartel = hasCompleted('quartel');
+                    const atCap = squadUsage.total >= squadUsage.cap;
+                    const cantAfford = econ.supply < tpl.costSupply || econ.food < tpl.costFood;
+                    return (
+                      <button
+                        key={sk}
+                        onClick={() => {
+                          engine.queueSquad('player', sk);
+                          onTickRefresh();
+                        }}
+                        title={`${tpl.name} (${tpl.costSupply} Sup / ${tpl.costFood} Alim · ${tpl.buildTime}s) — ${tpl.shortDesc}`}
+                        className={`relative h-[86px] flex flex-col justify-between p-1.5 border text-left transition-colors cursor-pointer ${
+                          !hasQuartel || atCap
+                            ? 'bg-[#121512]/85 border-white/10 text-white/40'
+                            : cantAfford
+                            ? 'bg-[#171915]/88 border-amber-500/35 text-amber-100/80'
+                            : 'bg-[#171a16]/88 border-white/15 text-[#eef2ec] hover:border-white/50 hover:bg-[#20261f]/95'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between text-[11px] font-mono-num leading-none">
+                          <span className={econ.supply < tpl.costSupply ? 'text-red-400 font-semibold' : 'font-semibold'}>
+                            {tpl.costSupply}
+                          </span>
+                          <span className="text-[10px] text-amber-300/80">{tpl.costFood}a·{tpl.buildTime}s</span>
+                        </div>
+                        <div className="flex items-center justify-center my-auto text-white/85 relative">
+                          <TacticalCardSilhouette id={sk} className="w-12 h-8" />
+                          {fpvMeta && (
+                            <span
+                              className="absolute right-0.5 bottom-0 w-2 h-2 border border-black/60"
+                              style={{ backgroundColor: fpvMeta.droneAccent }}
+                            />
+                          )}
+                        </div>
+                        <div className="text-[9.5px] font-display font-semibold uppercase tracking-wide truncate text-center">
+                          {!hasQuartel
+                            ? 'Req: Quartel'
+                            : atCap
+                            ? `Teto ${squadUsage.cap}/${squadUsage.cap}`
+                            : fpvMeta
+                            ? fpvMeta.shortName
+                            : tpl.name.replace('Pelotão de ', '').replace('Esquadrão ', '').replace('Bateria de ', '')}
+                        </div>
+                      </button>
+                    );
+                  })}
+
+                {tab === 'blindados' && (
+                  <>
+                    {fac.vehicles.map((v) => {
+                      const hasOficina = hasCompleted('oficina');
+                      const cantAfford = econ.supply < v.costSupply || econ.fuel < v.costFuel;
+                      return (
+                        <button
+                          key={v.id}
+                          onClick={() => {
+                            engine.queueVehicle('player', v.id);
+                            onTickRefresh();
+                          }}
+                          title={`${v.name} — ${v.roleLabel}`}
+                          className={`relative h-[86px] flex flex-col justify-between p-1.5 border text-left transition-colors cursor-pointer ${
+                            !hasOficina
+                              ? 'bg-[#121512]/85 border-white/10 text-white/40'
+                              : cantAfford
+                              ? 'bg-[#171915]/88 border-amber-500/35 text-amber-100/80'
+                              : 'bg-[#171a16]/88 border-white/15 text-[#eef2ec] hover:border-white/50 hover:bg-[#20261f]/95'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between text-[11px] font-mono-num leading-none">
+                            <span className="font-semibold">{v.costSupply}</span>
+                            <span className="text-[10px] text-sky-300">{v.costFuel}c</span>
+                          </div>
+                          <div className="flex items-center justify-center my-auto text-white/85">
+                            <TacticalCardSilhouette id={v.id} className="w-12 h-8" />
+                          </div>
+                          <div className="text-[9.5px] font-display font-semibold uppercase tracking-wide truncate text-center">
+                            {!hasOficina ? 'Req: Oficina' : v.name}
+                          </div>
+                        </button>
+                      );
+                    })}
+
+                    {fac.aircraft.map((a) => {
+                      const hasAir = hasCompleted('heliponto') || hasCompleted('pista');
+                      const cd = engine.airCooldowns.player[a.id] ?? 0;
+                      const active = activeAirId === a.id;
+                      return (
+                        <button
+                          key={a.id}
+                          onClick={() => onSelectAir(active ? null : a.id)}
+                          title={`${a.name} — ${a.description}`}
+                          className={`relative h-[86px] flex flex-col justify-between p-1.5 border text-left transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-sky-900/75 border-sky-400 text-white'
+                              : !hasAir || cd > 0
+                              ? 'bg-[#121512]/85 border-white/10 text-white/40'
+                              : 'bg-[#171d20]/88 border-sky-400/25 text-amber-200 hover:border-sky-400'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between text-[11px] font-mono-num leading-none">
+                            <span className="font-semibold text-amber-300">{a.costSupply}</span>
+                            <span className="text-[10px] text-sky-300">{a.costFuel}c</span>
+                          </div>
+                          <div className="flex items-center justify-center my-auto text-amber-200/85">
+                            <TacticalCardSilhouette id={a.id} className="w-12 h-8" />
+                          </div>
+                          <div className="text-[9.5px] font-display font-semibold uppercase tracking-wide truncate text-center">
+                            {!hasAir ? 'Req: Helip.' : cd > 0 ? `${Math.ceil(cd)}s` : a.name}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* BOTTOM ROW: Left Selected Status Bar + Center Notifications/Placement Hint */}
+      <div className="flex flex-wrap items-end justify-between gap-2">
+        {/* Bottom-Left: Squad Roster Sheet + Selected Unit / Squad Bar */}
+        <div className="pointer-events-auto flex flex-col items-start gap-1.5">
+          {selectedSquads.length === 1 && showRoster && (
+            <div className="bg-[#161916]/92 backdrop-blur-md border border-white/15 p-2 w-[430px] max-w-[92vw] shadow-xl">
+              <div className="flex items-center justify-between border-b border-white/10 pb-1 mb-1.5 text-[10px] font-display uppercase tracking-wider">
+                <span className="text-[#e7dec0] font-bold">
+                  Ficha do Pelotão · {selectedSquads[0].name}
+                </span>
+                <button
+                  onClick={() => setShowRoster(false)}
+                  className="text-white/50 hover:text-white cursor-pointer"
+                >
+                  Ocultar
+                </button>
+              </div>
+              <div className="max-h-[138px] overflow-y-auto divide-y divide-white/5 text-[10.5px] font-mono-num">
+                {selectedSquads[0].soldiers.map((sol) => {
+                  const statusText =
+                    sol.state === 'dead'
+                      ? 'Baixa'
+                      : sol.state === 'downed'
+                      ? 'Ferido grave'
+                      : ACTION_LABELS[sol.action];
+                  const rankColor =
+                    sol.rank === 'veterano'
+                      ? 'text-[#e3c26b]'
+                      : sol.rank === 'experiente'
+                      ? 'text-[#b7c79a]'
+                      : 'text-white/60';
+                  return (
+                    <div
+                      key={sol.id}
+                      className={`py-0.5 flex items-center justify-between gap-2 ${
+                        sol.state === 'dead' ? 'opacity-40 line-through' : ''
+                      }`}
+                    >
+                      <span className="text-white/90 truncate w-24">{sol.name}</span>
+                      <span className="text-white/65 truncate w-24">{ROLE_STATS[sol.role].label}</span>
+                      <span className={`w-18 truncate ${rankColor}`}>{VETERANCY_RANK_LABELS[sol.rank]}</span>
+                      <span className="text-white/55 truncate w-24">{SOLDIER_TRAIT_LABELS[sol.trait]}</span>
+                      <span
+                        className={`w-9 text-right ${
+                          sol.moral < 35 ? 'text-[#e07b72]' : 'text-[#a8c47a]'
+                        }`}
+                      >
+                        {Math.round(sol.moral)}%
+                      </span>
+                      <span className="text-white/75 w-20 text-right truncate">{statusText}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {selectedSquads.length > 0 ? (
+            <div className="bg-[#161916]/88 backdrop-blur-md border border-white/15 px-3 py-1.5 flex flex-wrap items-center gap-3 text-xs">
+              <div className="flex items-center gap-2 font-mono-num">
+                <Users className="w-3.5 h-3.5 text-white/75" />
+                <span className="text-white/60 uppercase text-[10px]">Homens</span>
+                <span className="font-bold text-white">
+                  {selectedSquads.reduce((sum, s) => sum + s.soldiers.filter((x) => x.state === 'alive').length, 0)}
+                </span>
+              </div>
+
+              {selectedSquads.length === 1 && (
+                <div className="border-l border-white/15 pl-3 flex items-center gap-2 font-mono-num">
+                  <span className="text-white/60 uppercase text-[10px]">Moral</span>
+                  <span className="font-bold text-[#a3e635]">{Math.round(selectedSquads[0].moral)}%</span>
+                  <span className="text-white/40">·</span>
+                  <span className="text-white/60 uppercase text-[10px]">Mun</span>
+                  <span className={`font-bold ${selectedSquads[0].ammo < 15 ? 'text-red-400' : 'text-amber-200'}`}>
+                    {Math.round(selectedSquads[0].ammo)}%
+                  </span>
+                  {selectedSquads[0].veterancy > 0 && (
+                    <span className="text-amber-300">{'★'.repeat(selectedSquads[0].veterancy)}</span>
+                  )}
+                  {!showRoster && (
+                    <button
+                      onClick={() => setShowRoster(true)}
+                      className="ml-1 px-1.5 py-0.5 border border-white/20 text-[9.5px] uppercase text-white/80 hover:text-white cursor-pointer"
+                    >
+                      Ficha
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <div className="border-l border-white/15 pl-3 flex flex-wrap items-center gap-1">
+                {(['agressiva', 'defensiva', 'furtiva'] as Stance[]).map((st) => (
+                  <button
+                    key={st}
+                    onClick={() => {
+                      engine.setSelectedStance(st);
+                      onTickRefresh();
+                    }}
+                    className={`px-2 py-0.5 border text-[10px] uppercase font-display tracking-wider cursor-pointer ${
+                      selectedSquads[0].stance === st
+                        ? 'bg-[#2a3826] border-[#84cc16] text-white'
+                        : 'bg-black/30 border-white/15 text-white/70 hover:text-white'
+                    }`}
+                  >
+                    {st}
+                  </button>
+                ))}
+
+                <button
+                  onClick={onToggleAttackMove}
+                  className={`px-2 py-0.5 border text-[10px] uppercase font-display tracking-wider flex items-center gap-1 cursor-pointer ${
+                    attackMoveArmed
+                      ? 'bg-red-900/75 border-red-400 text-white'
+                      : 'bg-black/30 border-white/15 text-white/85 hover:border-red-400'
+                  }`}
+                >
+                  <Crosshair className="w-3 h-3" />
+                  <span>Atacar [Q]</span>
+                </button>
+
+                <button
+                  onClick={() => {
+                    engine.triggerSelectedSmoke();
+                    onTickRefresh();
+                  }}
+                  className="px-2 py-0.5 border border-white/15 bg-black/30 text-[10px] uppercase font-display tracking-wider text-white/85 hover:border-sky-400 cursor-pointer"
+                >
+                  Fumaça
+                </button>
+
+                {selectedSquads.some((s) => s.garrisonId !== null) && (
+                  <button
+                    onClick={() => {
+                      engine.triggerSelectedUngarrisonOrDisembark();
+                      onTickRefresh();
+                    }}
+                    className="px-2 py-0.5 border border-sky-400 bg-sky-900/60 text-[10px] uppercase font-display tracking-wider text-white cursor-pointer"
+                  >
+                    Sair Prédio
+                  </button>
+                )}
+
+                {selectedSquads.some((s) => s.kind === 'engenharia') && (
+                  <button
+                    onClick={() => {
+                      engine.triggerEngineerDigTrench();
+                      onTickRefresh();
+                    }}
+                    className="px-2 py-0.5 border border-amber-400/50 bg-black/30 text-[10px] uppercase font-display tracking-wider text-amber-200 flex items-center gap-1 cursor-pointer"
+                  >
+                    <Shovel className="w-3 h-3" />
+                    <span>Trincheira (45)</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : selectedVehicles.length > 0 ? (
+            <div className="bg-[#161916]/88 backdrop-blur-md border border-white/15 px-3 py-1.5 flex items-center gap-3 text-xs">
+              <span className="font-display font-bold uppercase text-white">
+                {selectedVehicles.length === 1 ? selectedVehicles[0].spec.name : `${selectedVehicles.length} Blindados`}
+              </span>
+              {selectedVehicles.length === 1 && (
+                <span className="font-mono-num text-[11px] text-white/75">
+                  HP {Math.round(selectedVehicles[0].hp)}/{selectedVehicles[0].spec.maxHp} · Comb{' '}
+                  {Math.round(selectedVehicles[0].fuel)}%
+                </span>
+              )}
+              <button
+                onClick={onToggleAttackMove}
+                className={`px-2 py-0.5 border text-[10px] uppercase font-display tracking-wider cursor-pointer ${
+                  attackMoveArmed ? 'bg-red-900/75 border-red-400 text-white' : 'bg-black/30 border-white/15 text-white/85'
+                }`}
+              >
+                Atacar [Q]
+              </button>
+              {selectedVehicles.some((v) => v.passengerSquadIds.length > 0) && (
+                <button
+                  onClick={() => {
+                    engine.triggerSelectedUngarrisonOrDisembark();
+                    onTickRefresh();
+                  }}
+                  className="px-2 py-0.5 border border-sky-400 bg-sky-900/60 text-[10px] uppercase font-display tracking-wider text-white flex items-center gap-1 cursor-pointer"
+                >
+                  <ArrowUpRight className="w-3 h-3" />
+                  <span>Desembarcar</span>
+                </button>
+              )}
+            </div>
+          ) : selectedBuildings.length > 0 ? (
+            <div className="bg-[#161916]/88 backdrop-blur-md border border-white/15 px-3 py-1.5 flex items-center gap-3 text-xs">
+              <span className="font-display font-bold uppercase text-white">{selectedBuildings[0].name}</span>
+              <span className="font-mono-num text-[11px] text-white/75">
+                HP {Math.round(selectedBuildings[0].hp)}/{selectedBuildings[0].maxHp}
+              </span>
+              {selectedBuildings[0].kind === 'base_avancada' && selectedBuildings[0].fobSupply && (
+                <span
+                  className={`font-mono-num text-[11px] ${
+                    selectedBuildings[0].fobSupply.supplyCut ? 'text-[#e07b72]' : 'text-[#d4c486]'
+                  }`}
+                >
+                  {selectedBuildings[0].fobSupply.supplyCut
+                    ? 'Linha de comboio cortada'
+                    : `Munição ${Math.round(selectedBuildings[0].fobSupply.fobAmmo)}%`}
+                </span>
+              )}
+              {(selectedBuildings[0].kind === 'quartel' || selectedBuildings[0].kind === 'oficina') && (
+                <span className="text-[11px] text-amber-300">Botão direito define Rally</span>
+              )}
+            </div>
+          ) : (
+            <div className="bg-[#161916]/82 border border-white/15 px-3 py-1.5 text-[11px] font-mono-num text-white/75 flex items-center gap-3">
+              <span>HOMENS {soldiersCount.player}</span>
+              <span className="text-white/35">|</span>
+              <span>TOTAL TEATRO {soldiersCount.total}</span>
+            </div>
+          )}
+        </div>
+
+        {/* Bottom-Center: Placement / Trench / Air Hint or Quiet Event Toast */}
+        <div className="pointer-events-auto flex flex-col items-center gap-1.5 max-w-md mx-auto">
+          {(activePlacement || activeAirId || attackMoveArmed || trenchDrawMode) && (
+            <div className="bg-[#161916]/95 border border-[#84cc16] px-3 py-1 text-xs flex items-center gap-3 shadow-lg">
+              <span className="text-[#d9f99d]">
+                {trenchDrawMode
+                  ? 'Traçar Trincheira · Arraste botão esquerdo no mapa · Dir. cancela'
+                  : activePlacement
+                  ? `Obra: ${BUILDING_SPECS[activePlacement].name} · Esq. constrói · Dir. cancela`
+                  : activeAirId
+                  ? 'Clique esquerdo no mapa para ataque/apoio aéreo · Dir. cancela'
+                  : 'Atacar-Movendo armado · Clique direito no alvo'}
+              </span>
+              <button
+                onClick={() => {
+                  onSelectPlacement(null);
+                  onSelectAir(null);
+                  if (trenchDrawMode) onToggleTrenchDraw();
+                  if (attackMoveArmed) onToggleAttackMove();
+                }}
+                className="px-1.5 py-0.5 bg-white/10 hover:bg-red-900/70 text-white text-[10px] uppercase cursor-pointer"
+              >
+                Cancelar
+              </button>
+            </div>
+          )}
+
+          {engine.notifications.slice(0, 2).map((n) => (
+            <div
+              key={n.id}
+              className={`px-3 py-1 text-[11px] border backdrop-blur-sm ${
+                n.tone === 'danger'
+                  ? 'bg-red-950/85 border-red-400/50 text-red-100'
+                  : n.tone === 'warn'
+                  ? 'bg-amber-950/85 border-amber-400/50 text-amber-100'
+                  : n.tone === 'success'
+                  ? 'bg-emerald-950/85 border-emerald-400/50 text-emerald-100'
+                  : 'bg-[#161916]/85 border-white/15 text-white/85'
+              }`}
+            >
+              {n.text}
+            </div>
+          ))}
+        </div>
+
+        <div className="hidden md:block w-[306px]" />
+      </div>
+
+      {/* Collapsible DICAS (Tips) Overlay */}
+      {showTips && (
+        <div className="pointer-events-auto fixed top-14 left-3 z-40 w-80 bg-[#161916]/95 backdrop-blur-md border border-white/20 p-4 shadow-2xl text-xs space-y-2.5">
+          <div className="flex items-center justify-between border-b border-white/15 pb-2">
+            <span className="font-display text-sm font-bold uppercase tracking-wider text-white">
+              Guia Tático Rápido
+            </span>
+            <button onClick={() => setShowTips(false)} className="text-white/60 hover:text-white cursor-pointer">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <p className="text-white/80 leading-relaxed">
+            <strong className="text-white">Economia Física:</strong> Colheitadeiras enchem caminhões que entregam no Galpão para gerar{' '}
+            <span className="text-[#a3e635]">Supply</span> e <span className="text-amber-300">Alimento</span>. Comboio destruído perde a carga!
+          </p>
+          <p className="text-white/80 leading-relaxed">
+            <strong className="text-white">Progressão:</strong> Quartel (200 Sup) → Fábrica de Munição (250 Sup) → Oficina Blindada (300 Sup). Segurar o Centro B dá +30% por entrega.
+          </p>
+          <p className="text-white/80 leading-relaxed">
+            <strong className="text-white">Atalhos:</strong> WASD/Setas movem câmera · Roda do mouse dá zoom · Teclas 1–7 selecionam esquadrões · Espaço pausa · Q arma Atacar-Movendo.
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,594 @@
+export type FactionId = 'brasil' | 'eua' | 'russia' | 'china';
+export type TeamId = 'player' | 'enemy' | 'rebel';
+export type GameMode = 'fronteira' | 'ondas';
+export type Difficulty = 'recruta' | 'tatico' | 'comandante';
+export type PhilosophyId = 'tatica' | 'economica' | 'humanitaria' | 'implacavel';
+export type WeatherType = 'limpo' | 'chuva';
+
+export type SquadKind =
+  | 'fuzileiros'
+  | 'recon'
+  | 'morteiros'
+  | 'engenharia'
+  | 'comandante'
+  | 'fpv_squad'
+  | 'fpv_rebel';
+export type SoldierRole =
+  | 'fuzileiro'
+  | 'medico'
+  | 'sniper'
+  | 'rocket'
+  | 'mg'
+  | 'fpv'
+  | 'morteiro'
+  | 'granadeiro'
+  | 'engenheiro'
+  | 'comandante'
+  | 'manpads'
+  | 'rebelde_ak'
+  | 'rebelde_rpg'
+  | 'rebelde_aa'
+  | 'milicia';
+
+export type Stance = 'agressiva' | 'defensiva' | 'furtiva';
+export type OrderType = 'idle' | 'move' | 'attack_move' | 'garrison' | 'embark' | 'dig' | 'build';
+
+export type VeterancyRank = 'recruta' | 'experiente' | 'veterano';
+export type SoldierTrait =
+  | 'calmo_sob_fogo'
+  | 'nervoso'
+  | 'veterano_trincheira'
+  | 'bom_de_mira'
+  | 'protetor_esquadrao';
+
+export type SoldierAction =
+  | 'idle'
+  | 'walking'
+  | 'running'
+  | 'firing'
+  | 'reloading'
+  | 'digging'
+  | 'building'
+  | 'carrying'
+  | 'dragging'
+  | 'garrisoning'
+  | 'entering'
+  | 'exiting'
+  | 'surrendered';
+
+export type BuildingKind =
+  | 'hq'
+  | 'fazenda'
+  | 'galpao'
+  | 'fabrica_municao'
+  | 'quartel'
+  | 'oficina'
+  | 'heliponto'
+  | 'pista'
+  | 'estacao_medica'
+  | 'base_avancada'
+  | 'trincheira'
+  | 'bunker_aa'
+  | 'posto_mg';
+
+export type UrbanBuildingKind =
+  | 'casa'
+  | 'apartamento'
+  | 'mercado'
+  | 'escola'
+  | 'posto_saude'
+  | 'igreja'
+  | 'praca';
+
+export type DamageState = 'inteiro' | 'danificado' | 'ruina';
+
+export interface Vec2 {
+  x: number;
+  y: number;
+}
+
+export interface CityZone {
+  team: 'player' | 'enemy';
+  side: 'west' | 'east';
+  x: number;
+  y: number;
+  radius: number;
+}
+
+export interface VehicleSpec {
+  id: string;
+  name: string;
+  roleLabel: string;
+  costSupply: number;
+  costFuel: number;
+  buildTime: number;
+  maxHp: number;
+  speed: number;
+  amphibious: boolean;
+  capacity: number; // number of squads (e.g. 1 = up to 10 soldiers)
+  range: number;
+  damage: number;
+  antiArmor: number;
+  antiAir: boolean;
+  fireRate: number; // shots/sec
+  fuelCapacity: number;
+  fuelBurnPerSec: number;
+  sightRange: number;
+  hullColor: string;
+  accentColor: string;
+  turretStyle: 'none' | 'mg' | 'autocannon' | 'tank' | 'artillery' | 'radar';
+  wheels: 4 | 6 | 8 | 0; // 0 = tracked
+}
+
+export interface AircraftSpec {
+  id: string;
+  name: string;
+  kind: 'cas' | 'strike' | 'supply' | 'radar' | 'heli_attack' | 'heli_transport';
+  description: string;
+  costSupply: number;
+  costFuel: number;
+  cooldown: number;
+  speed: number;
+  maxHp: number;
+  damage: number;
+  radius: number;
+  color: string;
+}
+
+export interface FactionSpec {
+  id: FactionId;
+  name: string;
+  shortName: string;
+  doctrine: string;
+  description: string;
+  primaryColor: string;
+  secondaryColor: string;
+  uniformColor: string;
+  helmetColor: string;
+  accentColor: string;
+  vehicles: VehicleSpec[];
+  aircraft: AircraftSpec[];
+}
+
+export interface BuildingSpec {
+  kind: BuildingKind;
+  name: string;
+  tab: 'obras' | 'municao' | 'fazenda' | 'defesa';
+  description: string;
+  costSupply: number;
+  costFood: number;
+  buildTime: number;
+  maxHp: number;
+  width: number;
+  height: number;
+  sightRange: number;
+  requires?: BuildingKind[];
+  maxCount?: number;
+  buildRadiusFromHQ?: number;
+  cityOnly?: boolean;
+  allowsFrontlinePlacement?: boolean;
+}
+
+export interface Soldier {
+  id: number;
+  squadId: number;
+  team: TeamId;
+  role: SoldierRole;
+  name: string;
+  rank: VeterancyRank;
+  xp: number;
+  moral: number;
+  accuracy: number;
+  courage: number;
+  trait: SoldierTrait;
+  skinTone: string;
+  helmetVariant: 0 | 1 | 2;
+  packVariant: 0 | 1 | 2;
+  action: SoldierAction;
+  recoilTimer: number;
+  reloadTimer: number;
+  ammoInMag: number;
+  maxMag: number;
+  workAnimPhase: number;
+  dragTargetId: number | null;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  angle: number;
+  hp: number;
+  maxHp: number;
+  state: 'alive' | 'downed' | 'dead';
+  downedTimer: number;
+  inCover: boolean;
+  directionalCover: number; // 0..1 directional protection from drawn trenches
+  suppressed: number; // 0..1
+  fireCooldown: number;
+  walkPhase: number;
+  heightScale: number;
+  colorJitter: number;
+  healingTargetId: number | null;
+  droneStock: number;
+  droneRecharge: number;
+}
+
+export interface Squad {
+  id: number;
+  team: TeamId;
+  faction: FactionId | 'rebel';
+  kind: SquadKind;
+  name: string;
+  soldiers: Soldier[];
+  x: number;
+  y: number;
+  targetX: number;
+  targetY: number;
+  order: OrderType;
+  stance: Stance;
+  moral: number; // 0..100
+  ammo: number; // 0..100
+  maxAmmo: number;
+  xp: number;
+  veterancy: 0 | 1 | 2 | 3;
+  selected: boolean;
+  garrisonId: number | null;
+  garrisonTransition: 'none' | 'entering' | 'exiting';
+  garrisonDoorX: number;
+  garrisonDoorY: number;
+  garrisonTransitionTimer: number;
+  embarkedVehicleId: number | null;
+  smokeCooldown: number;
+  digProgress: number;
+  targetBuildingId: number | null;
+  targetTrenchId: number | null;
+  targetVehicleId: number | null;
+  homePostX: number;
+  homePostY: number;
+  alertRadius: number;
+  isRetreating: boolean;
+  surrendered: boolean;
+  prisonerOwner: TeamId | null;
+  prisonerEscapeTimer: number;
+  prisonerRewarded: boolean;
+  speechText: string | null;
+  speechTimer: number;
+}
+
+export interface Vehicle {
+  id: number;
+  team: TeamId;
+  faction: FactionId | 'rebel';
+  spec: VehicleSpec;
+  x: number;
+  y: number;
+  angle: number;
+  turretAngle: number;
+  targetX: number;
+  targetY: number;
+  hp: number;
+  fuel: number;
+  selected: boolean;
+  passengerSquadIds: number[];
+  fireCooldown: number;
+  isMoving: boolean;
+  inWater: boolean;
+  xp: number;
+  veterancy: 0 | 1 | 2 | 3;
+  order: 'idle' | 'move' | 'attack_move';
+}
+
+export interface FobSupplyState {
+  truckX: number;
+  truckY: number;
+  truckAngle: number;
+  truckHp: number;
+  truckMaxHp: number;
+  truckState: 'at_city' | 'to_fob' | 'unloading' | 'to_city' | 'destroyed';
+  cargo: number;
+  maxCargo: number;
+  respawnTimer: number;
+  fobAmmo: number;
+  maxFobAmmo: number;
+  supplyCut: boolean;
+  cutTimer: number;
+}
+
+export interface Building {
+  id: number;
+  team: TeamId;
+  kind: BuildingKind;
+  name: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  hp: number;
+  maxHp: number;
+  progress: number; // 0..100 (100 = operational)
+  underFirePaused: boolean;
+  activeWorkers: number;
+  rallyX: number;
+  rallyY: number;
+  sightRange: number;
+  garrisonSquadIds: number[];
+  productionQueue: Array<{
+    type: 'squad' | 'vehicle';
+    key: string;
+    label: string;
+    remaining: number;
+    total: number;
+  }>;
+  workTimer: number;
+  fireCooldown: number;
+  selected: boolean;
+  fobSupply?: FobSupplyState;
+}
+
+export interface TrenchSegment {
+  id: number;
+  team: TeamId;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  length: number;
+  normalX: number;
+  normalY: number;
+  progress: number; // 0..100 (0 = staked trace, 100 = finished trench)
+  hp: number;
+  maxHp: number;
+  activeWorkers: number;
+  underFirePaused: boolean;
+  connectedBuildingIds: number[];
+}
+
+export interface UrbanBuilding {
+  id: number;
+  kind: UrbanBuildingKind;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  rotation: number;
+  wallColor: string;
+  roofColor: string;
+  hp: number;
+  maxHp: number;
+  damageState: DamageState;
+  garrisonSquadIds: number[];
+  ownerTeam: TeamId | 'neutral';
+}
+
+export interface FarmSite {
+  id: number;
+  name: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  ownerTeam: TeamId | 'neutral';
+  harvester: {
+    x: number;
+    y: number;
+    angle: number;
+    progress: number;
+    storedFood: number;
+    phase: number;
+  };
+  truck: {
+    x: number;
+    y: number;
+    angle: number;
+    state: 'at_farm' | 'to_base' | 'unloading' | 'to_farm' | 'destroyed';
+    cargo: number;
+    maxCargo: number;
+    hp: number;
+    maxHp: number;
+    respawnTimer: number;
+  };
+}
+
+export interface AircraftSortie {
+  id: number;
+  team: TeamId;
+  spec: AircraftSpec;
+  x: number;
+  y: number;
+  startX: number;
+  startY: number;
+  targetX: number;
+  targetY: number;
+  endX: number;
+  endY: number;
+  angle: number;
+  hp: number;
+  maxHp: number;
+  payloadDelivered: boolean;
+  progress: number; // 0..1
+  alive: boolean;
+}
+
+export interface CapturePoint {
+  id: 'A' | 'B' | 'C';
+  name: string;
+  x: number;
+  y: number;
+  radius: number;
+  owner: TeamId | 'neutral';
+  capturingTeam: TeamId | null;
+  progress: number; // -100 (enemy) .. 0 .. +100 (player)
+}
+
+export interface Projectile {
+  id: number;
+  team: TeamId;
+  x: number;
+  y: number;
+  startX: number;
+  startY: number;
+  targetX: number;
+  targetY: number;
+  vx: number;
+  vy: number;
+  speed: number;
+  damage: number;
+  antiArmor: number;
+  splashRadius: number;
+  kind: 'bullet' | 'tracer_mg' | 'sniper' | 'rocket' | 'shell' | 'mortar' | 'aa_missile' | 'fpv';
+  life: number;
+  maxLife: number;
+  isAntiAir: boolean;
+  targetAircraftId?: number;
+  targetDroneId?: number;
+}
+
+export interface Particle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  endSize: number;
+  color: string;
+  alpha: number;
+  life: number;
+  maxLife: number;
+  kind: 'dust' | 'smoke' | 'spark' | 'explosion' | 'heal' | 'ring';
+}
+
+export interface SmokeCloud {
+  x: number;
+  y: number;
+  radius: number;
+  life: number;
+  maxLife: number;
+}
+
+export interface Crater {
+  x: number;
+  y: number;
+  radius: number;
+  rotation: number;
+}
+
+export interface Civilian {
+  id: number;
+  x: number;
+  y: number;
+  targetX: number;
+  targetY: number;
+  workX: number;
+  workY: number;
+  homeX: number;
+  homeY: number;
+  activity: 'patrolling' | 'working' | 'fleeing';
+  workTimer: number;
+  animPhase: number;
+  shirtColor: string;
+  speed: number;
+  panic: boolean;
+}
+
+export interface FpvDrone {
+  id: number;
+  team: TeamId;
+  faction: FactionId | 'rebel';
+  x: number;
+  y: number;
+  startX: number;
+  startY: number;
+  targetX: number;
+  targetY: number;
+  targetKind: 'vehicle' | 'squad' | 'garrison' | 'building' | 'truck' | 'fob_truck';
+  targetId: number;
+  vx: number;
+  vy: number;
+  speed: number;
+  hp: number;
+  maxHp: number;
+  damage: number;
+  antiArmor: number;
+  splashRadius: number;
+  spread: number;
+  color: string;
+  accentColor: string;
+  unstable: boolean;
+  lostLock: boolean;
+  terminal: boolean;
+  life: number;
+  maxLife: number;
+}
+
+export interface PropItem {
+  id: number;
+  kind: 'tree' | 'palm' | 'lamp' | 'car' | 'car_wreck' | 'barricade' | 'crates' | 'fence';
+  x: number;
+  y: number;
+  rotation: number;
+  scale: number;
+  color: string;
+}
+
+export interface EconomyState {
+  supply: number;
+  food: number;
+  fuel: number;
+  maxSupply: number;
+  supplyIncomePerMin: number;
+  foodIncomePerMin: number;
+  fuelIncomePerMin: number;
+  nationDropCooldown: number;
+  nationDropsUsed: number;
+  nationDropMax: number;
+}
+
+export interface PlacementState {
+  kind: BuildingKind;
+  x: number;
+  y: number;
+  valid: boolean;
+  reason: string | null;
+}
+
+export interface TrenchDrawPreview {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  cost: number;
+  valid: boolean;
+  reason: string | null;
+  snappedBuildingIds: number[];
+}
+
+export interface GameConfig {
+  playerFaction: FactionId;
+  enemyFaction: FactionId;
+  difficulty: Difficulty;
+  philosophy: PhilosophyId;
+  mode: GameMode;
+  weather: WeatherType;
+  playerSide: 'west' | 'east';
+}
+
+export interface BattleStats {
+  playerSoldiersLost: number;
+  enemySoldiersLost: number;
+  rebelSoldiersLost: number;
+  playerVehiclesLost: number;
+  enemyVehiclesLost: number;
+  convoysIntercepted: number;
+  foodHarvested: number;
+  buildingsBuilt: number;
+  aircraftShotDown: number;
+  fpvDronesLaunched: number;
+  fpvDronesShotDown: number;
+  prisonersCaptured: number;
+}
+
+export interface HUDNotification {
+  id: number;
+  text: string;
+  tone: 'info' | 'warn' | 'danger' | 'success';
+  time: number;
+}
