@@ -65,6 +65,7 @@ interface GameHUDProps {
   onSelectAir: (airId: string | null) => void;
   onToggleAttackMove: () => void;
   onToggleTrenchDraw: () => void;
+  onCancelModes: () => void;
   onTogglePause: () => void;
   onToggleSpeed: () => void;
   onToggleMute: () => void;
@@ -88,6 +89,7 @@ export function GameHUD({
   onSelectAir,
   onToggleAttackMove,
   onToggleTrenchDraw,
+  onCancelModes,
   onTogglePause,
   onToggleSpeed,
   onToggleMute,
@@ -336,12 +338,19 @@ export function GameHUD({
           {engine.config.mode === 'fronteira' ? (
             <div className="bg-[#161916]/88 backdrop-blur-md border border-white/15 px-4 py-1.5 shadow-xl flex items-center gap-5">
               {/* Player Tickets */}
-              <div className="w-28">
+              <div className="w-32">
                 <div className="flex items-baseline justify-between">
                   <span className="font-mono-num text-xl font-bold text-white leading-none">
                     {Math.ceil(engine.playerTickets)}
                   </span>
-                  <span className="text-[10px] text-white/60 uppercase tracking-wider">Tickets</span>
+                  <span className="text-[10px] text-white/60 uppercase tracking-wider">
+                    Tickets
+                    {engine.playerTicketBleedPerMin > 0 && (
+                      <span className="ml-1 font-mono-num font-bold normal-case text-red-300">
+                        -{Math.round(engine.playerTicketBleedPerMin)}/min
+                      </span>
+                    )}
+                  </span>
                 </div>
                 <div className="h-1 bg-white/10 mt-1 overflow-hidden">
                   <div
@@ -375,9 +384,16 @@ export function GameHUD({
               </div>
 
               {/* Enemy Tickets */}
-              <div className="w-28 text-right">
+              <div className="w-32 text-right">
                 <div className="flex items-baseline justify-between">
-                  <span className="text-[10px] text-white/60 uppercase tracking-wider">Inimigo</span>
+                  <span className="text-[10px] text-white/60 uppercase tracking-wider">
+                    {engine.enemyTicketBleedPerMin > 0 && (
+                      <span className="mr-1 font-mono-num font-bold normal-case text-amber-300">
+                        -{Math.round(engine.enemyTicketBleedPerMin)}/min
+                      </span>
+                    )}
+                    Inimigo
+                  </span>
                   <span className="font-mono-num text-xl font-bold text-white leading-none">
                     {Math.ceil(engine.enemyTickets)}
                   </span>
@@ -487,8 +503,13 @@ export function GameHUD({
             </div>
 
             <div className="border-l border-white/15 pl-2.5">
-              <div className="font-mono-num text-base font-bold text-[#fbbf24] leading-none">
-                {Math.floor(econ.food)}
+              <div className="flex items-baseline gap-1 font-mono-num">
+                <span className="text-base font-bold text-[#fbbf24] leading-none">{Math.floor(econ.food)}</span>
+                {econ.foodUpkeepPerMin > 0 && (
+                  <span className="text-[10px] text-amber-300/80" title="Consumo de alimento da tropa">
+                    -{econ.foodUpkeepPerMin.toFixed(1)}/MIN
+                  </span>
+                )}
               </div>
               <div className="text-[9px] text-white/55 uppercase tracking-wider">Alimento</div>
             </div>
@@ -664,7 +685,7 @@ export function GameHUD({
                         engine.callNationSupplyDrop('player');
                         onTickRefresh();
                       }}
-                      title="Requisitar carga nacional de emergência (40 Alimento → +210 Supply)"
+                      title="Requisitar carga nacional de emergência (40 Alimento → +170 Supply)"
                       className="relative h-[86px] flex flex-col justify-between p-1.5 border bg-[#171a16]/88 border-white/15 hover:border-amber-400 text-[#eef2ec] cursor-pointer"
                     >
                       <div className="flex items-center justify-between text-[11px] font-mono-num">
@@ -1042,12 +1063,7 @@ export function GameHUD({
                   : 'Atacar-Movendo armado · Clique direito no alvo'}
               </span>
               <button
-                onClick={() => {
-                  onSelectPlacement(null);
-                  onSelectAir(null);
-                  if (trenchDrawMode) onToggleTrenchDraw();
-                  if (attackMoveArmed) onToggleAttackMove();
-                }}
+                onClick={onCancelModes}
                 className="px-1.5 py-0.5 bg-white/10 hover:bg-red-900/70 text-white text-[10px] uppercase cursor-pointer"
               >
                 Cancelar

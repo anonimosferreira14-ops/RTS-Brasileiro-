@@ -63,13 +63,16 @@ export const MAX_VEHICLES = 8;
 export class RTSGameEngine {
   public config: GameConfig;
   public time = 0; // seconds elapsed
-  public timeOfDay = 16.5; // 16:30 Brazilian golden afternoon -> cycles smoothly
+  public timeOfDay = 8.5; // 08:30 morning start: a real day of light before dusk
   public paused = false;
   public speedMultiplier: 1 | 2 = 1;
   public gameOver: { winner: TeamId; reason: string } | null = null;
 
   public playerTickets = 500;
   public enemyTickets = 500;
+  // Current ticket bleed (tickets/min) from holding fewer A/B/C points; 0 when even/ahead.
+  public playerTicketBleedPerMin = 0;
+  public enemyTicketBleedPerMin = 0;
   public waveNumber = 1;
   public waveTimer = 45;
 
@@ -162,10 +165,11 @@ export class RTSGameEngine {
         supply: startSupply,
         food: startFood,
         fuel: startFuel,
-        maxSupply: 900,
+        maxSupply: 700,
         supplyIncomePerMin: 0,
         foodIncomePerMin: 0,
-        fuelIncomePerMin: 15,
+        foodUpkeepPerMin: 0,
+        fuelIncomePerMin: 10,
         nationDropCooldown: 0,
         nationDropsUsed: 0,
         nationDropMax: 3,
@@ -174,10 +178,11 @@ export class RTSGameEngine {
         supply: 450,
         food: 100,
         fuel: 80,
-        maxSupply: 900,
+        maxSupply: 700,
         supplyIncomePerMin: 0,
         foodIncomePerMin: 0,
-        fuelIncomePerMin: 15,
+        foodUpkeepPerMin: 0,
+        fuelIncomePerMin: 10,
         nationDropCooldown: 0,
         nationDropsUsed: 0,
         nationDropMax: 3,
@@ -1036,12 +1041,12 @@ export class RTSGameEngine {
     }
 
     econ.food -= 40;
-    econ.supply = Math.min(econ.maxSupply, econ.supply + 210);
+    econ.supply = Math.min(econ.maxSupply, econ.supply + 170);
     econ.nationDropsUsed++;
     econ.nationDropCooldown = 55;
     if (team === 'player') {
       tacticalAudio.playAlert();
-      this.notify(`Suprimento nacional entregue (+210 Supply). Restam ${econ.nationDropMax - econ.nationDropsUsed}.`, 'success');
+      this.notify(`Suprimento nacional entregue (+170 Supply). Restam ${econ.nationDropMax - econ.nationDropsUsed}.`, 'success');
     }
     return true;
   }
@@ -1122,9 +1127,11 @@ export class RTSGameEngine {
     forcedRanks?: VeterancyRank[]
   ): Squad {
     const squadId = this.uid();
+    const usedNames = new Set<string>();
     const soldiers: Soldier[] = roles.map((role, idx) => {
       const stats = ROLE_STATS[role];
-      const profile = createUniqueSoldierProfile(faction, role, forcedRanks?.[idx], idx);
+      const profile = createUniqueSoldierProfile(faction, role, forcedRanks?.[idx], idx, usedNames);
+      usedNames.add(profile.name);
       const maxMag =
         role === 'mg'
           ? 28
@@ -1642,7 +1649,8 @@ export class RTSGameEngine {
     if (this.paused || this.gameOver) return;
     const dt = Math.min(0.05, rawDt) * this.speedMultiplier;
     this.time += dt;
-    this.timeOfDay = (this.timeOfDay + dt * 0.008) % 24;
+    // Half the old rate: 1 game hour = 250s at 1x, so 08:30 -> 18:30 dusk takes ~42 min.
+    this.timeOfDay = (this.timeOfDay + dt * 0.004) % 24;
 
     this.updateEconomyAndBuildings(dt);
     this.updateFarms(dt);
@@ -1678,9 +1686,17 @@ export class RTSGameEngine {
       const pistas = this.buildings.filter((b) => b.team === team && b.kind === 'pista' && b.progress >= 100).length;
       const fabricas = this.buildings.filter((b) => b.team === team && b.kind === 'fabrica_municao' && b.progress >= 100);
 
-      econ.maxSupply = 900 + galpoes * 250;
-      econ.fuelIncomePerMin = 15 + pistas * 10;
-      econ.fuel = Math.min(400, econ.fuel + (econ.fuelIncomePerMin / 60) * dt);
+      econ.maxSupply = 700 + galpoes * 200;
+      econ.fuelIncomePerMin = 10 + pistas * 8;
+      econ.fuel = Math.min(300, econ.fuel + (econ.fuelIncomePerMin / 60) * dt);
+
+      // Food upkeep scales with army size: 0.25/min per living soldier.
+      // Starving only blocks recruiting/refining (food floors at 0), no death spiral.
+      const aliveSoldiers = this.squads
+        .filter((sq) => sq.team === team)
+        .reduce((sum, sq) => sum + sq.soldiers.filter((sol) => sol.state === 'alive').length, 0);
+      econ.foodUpkeepPerMin = aliveSoldiers * 0.25;
+      econ.food = Math.max(0, econ.food - (econ.foodUpkeepPerMin / 60) * dt);
 
       // Decay recent physical convoy rate tracker smoothly (60s rolling average)
       this.convoyRateTracker[team] = Math.max(0, this.convoyRateTracker[team] * Math.exp(-dt / 45));
@@ -1689,9 +1705,9 @@ export class RTSGameEngine {
       let factoryRatePerMin = 0;
       for (const _fab of fabricas) {
         if (econ.food > 0.5) {
-          const foodConsumed = Math.min(econ.food, (25 / 60) * dt);
+          const foodConsumed = Math.min(econ.food, (20 / 60) * dt);
           econ.food -= foodConsumed;
-          factoryRatePerMin += 25;
+          factoryRatePerMin += 20;
           econ.supply = Math.min(econ.maxSupply, econ.supply + foodConsumed);
         }
       }
@@ -2083,7 +2099,7 @@ export class RTSGameEngine {
             this.buildings.filter((b) => b.team === 'enemy' && b.kind === 'fazenda' && b.progress >= 100).length * 0.25
           : 1.0;
 
-      h.storedFood = Math.min(90, h.storedFood + dt * 1.7 * ownerBonus);
+      h.storedFood = Math.min(90, h.storedFood + dt * 1.4 * ownerBonus);
 
       // Convoy truck logic
       const t = farm.truck;
@@ -2166,9 +2182,9 @@ export class RTSGameEngine {
           const centerBonus = centerPoint?.owner === team ? 1.3 : 1.0;
           const deliveredFood = Math.round(t.cargo);
           // Physical chain only: cargo converts ~1:1, center B gives its stated +30%.
-          const deliveredSupply = Math.round(t.cargo * 0.9 * centerBonus);
+          const deliveredSupply = Math.round(t.cargo * 0.75 * centerBonus);
 
-          this.economy[team].food += deliveredFood;
+          this.economy[team].food = Math.min(350, this.economy[team].food + deliveredFood);
           this.economy[team].supply = Math.min(
             this.economy[team].maxSupply,
             this.economy[team].supply + deliveredSupply
@@ -4157,6 +4173,8 @@ export class RTSGameEngine {
       // Ticket bleed ramps up: opening breathes (<=54 lost in first 6 min at 1-point
       // deficit), then territorial control decides the match at a readable pace.
       const bleedPerSec = this.time < 360 ? 0.15 : this.time < 900 ? 0.32 : 0.5;
+      this.playerTicketBleedPerMin = Math.max(0, enemyPoints - playerPoints) * bleedPerSec * 60;
+      this.enemyTicketBleedPerMin = Math.max(0, playerPoints - enemyPoints) * bleedPerSec * 60;
       if (playerPoints > enemyPoints) {
         this.enemyTickets = Math.max(0, this.enemyTickets - (playerPoints - enemyPoints) * bleedPerSec * dt);
       } else if (enemyPoints > playerPoints) {

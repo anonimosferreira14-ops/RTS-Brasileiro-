@@ -407,6 +407,15 @@ export default function App() {
           trenchDragRef.current.active = false;
           setTrenchDrawMode((v) => !v);
         }}
+        onCancelModes={() => {
+          // Direct clears only: chaining the toggle handlers above re-enabled
+          // trench/attack-move (queued setState(false) then !v flipped back on).
+          setActivePlacement(null);
+          setActiveAirId(null);
+          setAttackMoveArmed(false);
+          setTrenchDrawMode(false);
+          trenchDragRef.current.active = false;
+        }}
         onTogglePause={() => {
           engine.paused = !engine.paused;
           setHudTick((t) => t + 1);

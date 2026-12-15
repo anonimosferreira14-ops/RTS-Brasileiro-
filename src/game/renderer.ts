@@ -3479,11 +3479,12 @@ export class RTSRenderer {
     height: number
   ) {
     const h = engine.timeOfDay;
+    // Ambient floor: night tint caps at 16% so the map is never black/unreadable.
     let nightAlpha = 0;
     if (h >= 18.5 && h <= 24) {
-      nightAlpha = Math.min(0.22, ((h - 18.5) / 2.5) * 0.22);
+      nightAlpha = Math.min(0.16, ((h - 18.5) / 2.5) * 0.16);
     } else if (h >= 0 && h < 6) {
-      nightAlpha = Math.min(0.22, ((6 - h) / 2.5) * 0.22);
+      nightAlpha = Math.min(0.16, ((6 - h) / 2.5) * 0.16);
     }
 
     const viewW = width / cam.zoom + 40;

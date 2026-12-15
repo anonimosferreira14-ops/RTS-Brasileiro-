@@ -19,21 +19,26 @@ const FACTION_SOLDIER_NAMES: Record<FactionId | 'rebel', string[]> = {
     'Cb. Silva', 'Sd. Oliveira', 'Sd. Santos', 'Cb. Ferreira', 'Sd. Rocha', 'Sgt. Mendes',
     'Sd. Almeida', 'Sd. Ribeiro', 'Cb. Costa', 'Sd. Teixeira', 'Sd. Barbosa', 'Sgt. Cardoso',
     'Sd. Azevedo', 'Cb. Carvalho', 'Sd. Martins', 'Sd. Pereira',
+    'Sd. Freitas', 'Cb. Gomes', 'Sd. Vieira', 'Sgt. Duarte',
   ],
   eua: [
     'Pfc. Miller', 'Cpl. Davis', 'Pvt. Carter', 'Sgt. Brooks', 'Spc. Hayes', 'Pfc. Reed',
     'Cpl. Walker', 'Pvt. Foster', 'Sgt. Grant', 'Spc. Bennett', 'Pfc. Cooper', 'Cpl. Price',
+    'Pvt. Ross', 'Spc. Kelly', 'Pfc. Ward', 'Sgt. Hughes',
   ],
   russia: [
     'Ryad. Ivanov', 'Yefr. Petrov', 'Ml.Szt. Volkov', 'Ryad. Sokolov', 'Ryad. Morozov', 'Sgt. Orlov',
     'Yefr. Lebedev', 'Ryad. Kozlov', 'Ryad. Pavlov', 'Sgt. Smirnov', 'Ryad. Popov', 'Yefr. Novikov',
+    'Ryad. Fedorov', 'Yefr. Egorov', 'Ryad. Nikolaev', 'Sgt. Andreev',
   ],
   china: [
     'Bing. Zhang', 'Shang. Wang', 'Ban. Li', 'Bing. Chen', 'Bing. Liu', 'Fu. Zhao',
     'Shang. Yang', 'Bing. Wu', 'Ban. Zhou', 'Bing. Xu', 'Shang. Sun', 'Bing. Ma',
+    'Bing. Guo', 'Shang. He', 'Ban. Luo', 'Bing. Liang',
   ],
   rebel: [
     'Zeca', 'Beto', 'Duda', 'Marquinho', 'Rafa', 'Tonho', 'Ceará', 'Nando', 'Léo', 'Chico', 'Vitor', 'Tião',
+    'Paulinho', 'Renan', 'Guga', 'Fabrício',
   ],
 };
 
@@ -56,12 +61,16 @@ export function createUniqueSoldierProfile(
   faction: FactionId | 'rebel',
   role: SoldierRole,
   forcedRank?: VeterancyRank,
-  seedOffset = 0
+  seedOffset = 0,
+  excludedNames?: ReadonlySet<string>
 ): UniqueSoldierProfile {
   const pool = FACTION_SOLDIER_NAMES[faction];
+  // Unique within the squad: never repeat a name already used by a squadmate.
+  const available = excludedNames ? pool.filter((n) => !excludedNames.has(n)) : pool;
+  const candidates = available.length > 0 ? available : pool;
   const r1 = Math.random();
   const r2 = Math.random();
-  const name = pool[Math.floor((r1 * pool.length + seedOffset) % pool.length)];
+  const name = candidates[Math.floor((r1 * candidates.length + seedOffset) % candidates.length)];
 
   let rank: VeterancyRank = forcedRank ?? (r2 < 0.44 ? 'recruta' : r2 < 0.82 ? 'experiente' : 'veterano');
   if (role === 'comandante') rank = 'veterano';

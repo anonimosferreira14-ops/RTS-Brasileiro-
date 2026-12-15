@@ -536,6 +536,7 @@ export interface EconomyState {
   maxSupply: number;
   supplyIncomePerMin: number;
   foodIncomePerMin: number;
+  foodUpkeepPerMin: number;
   fuelIncomePerMin: number;
   nationDropCooldown: number;
   nationDropsUsed: number;
