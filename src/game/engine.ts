@@ -332,6 +332,8 @@ export class RTSGameEngine {
       targetY: 1310,
       hp: REBEL_TECHNICAL_SPEC.maxHp,
       fuel: 100,
+      fuelLowWarned: false,
+      fuelEmptyWarned: false,
       selected: false,
       passengerSquadIds: [],
       fireCooldown: 0,
@@ -1229,6 +1231,8 @@ export class RTSGameEngine {
       moral: baseMoral,
       ammo: 100,
       maxAmmo: 100,
+      ammoLowWarned: false,
+      ammoEmptyWarned: false,
       xp: 0,
       veterancy: 0,
       selected: false,
@@ -1288,6 +1292,8 @@ export class RTSGameEngine {
       targetY: destY,
       hp: spec.maxHp,
       fuel: spec.fuelCapacity,
+      fuelLowWarned: false,
+      fuelEmptyWarned: false,
       selected: false,
       passengerSquadIds: [],
       fireCooldown: 0,
@@ -2475,12 +2481,15 @@ export class RTSGameEngine {
         }
       }
 
-      // Ammo resupply near HQ/Galpão/Fábrica or when out of direct combat (unless cut off at forward FOB)
+      // Ammo is finite: NO passive regen out of combat. Resupply only at a
+      // friendly HQ/Galpão/Quartel/Fábrica (240m, 12/s), at a stocked FOB
+      // (handled in updateFobSupplyLines via its truck line), or — rebels
+      // only — from the crate at their own post when no enemy is near.
       const nearSupplyHub = this.buildings.some(
         (b) =>
           b.team === sq.team &&
           b.progress >= 100 &&
-          (b.kind === 'hq' || b.kind === 'galpao' || b.kind === 'fabrica_municao') &&
+          (b.kind === 'hq' || b.kind === 'galpao' || b.kind === 'quartel' || b.kind === 'fabrica_municao') &&
           Math.hypot(b.x - sq.x, b.y - sq.y) < 240
       );
       const nearCutFob = this.buildings.some(
@@ -2495,8 +2504,32 @@ export class RTSGameEngine {
       const enemyNear = this.findNearestGroundEnemy(sq.team, sq.x, sq.y, 260);
       if (nearSupplyHub) {
         sq.ammo = Math.min(sq.maxAmmo, sq.ammo + 12 * dt);
-      } else if (!nearCutFob && !enemyNear) {
-        sq.ammo = Math.min(sq.maxAmmo, sq.ammo + 2.4 * dt);
+      } else if (
+        sq.team === 'rebel' &&
+        !enemyNear &&
+        Math.hypot(sq.x - sq.homePostX, sq.y - sq.homePostY) < 95
+      ) {
+        sq.ammo = Math.min(sq.maxAmmo, sq.ammo + 4 * dt);
+      }
+
+      // One clear warning per dip (reset after a real resupply past 35%).
+      if (sq.ammo > 35) {
+        sq.ammoLowWarned = false;
+        sq.ammoEmptyWarned = false;
+      } else if (sq.team === 'player' && sq.ammo <= 0.5 && !sq.ammoEmptyWarned) {
+        sq.ammoEmptyWarned = true;
+        sq.ammoLowWarned = true;
+        sq.speechText = 'Sem munição!';
+        sq.speechTimer = 3;
+        this.notify(
+          `${sq.name} SEM MUNIÇÃO — não atira. Volte a Galpão/Quartel/Fábrica ou a uma FOB abastecida.`,
+          'danger'
+        );
+      } else if (sq.team === 'player' && sq.ammo <= 20 && !sq.ammoLowWarned) {
+        sq.ammoLowWarned = true;
+        sq.speechText = 'Munição baixa!';
+        sq.speechTimer = 2.6;
+        this.notify(`${sq.name} com munição baixa (${Math.round(sq.ammo)}%). Planeje o retorno ao Galpão/Quartel/Fábrica ou FOB.`, 'warn');
       }
 
       // Morale surrender check (broken moral, out of ammo, or vastly
@@ -3135,6 +3168,9 @@ export class RTSGameEngine {
     const effectiveRange =
       sol.role === 'fpv' ? 420 * (garrisoned ? 1.15 : 1.0) : stats.range * (garrisoned ? 1.2 : 1.0);
 
+    // Every firing path pays squad ammo — no free AA/MG anti-drone fire.
+    if (sq.ammo <= 0.5) return;
+
     // Anti-air check first for MANPADS / rebelde_aa (aircraft + FPV drones)
     if (stats.antiAir) {
       const air = this.aircraft.find(
@@ -3142,6 +3178,7 @@ export class RTSGameEngine {
       );
       if (air) {
         sol.angle = Math.atan2(air.y - sol.y, air.x - sol.x);
+        sq.ammo = Math.max(0, sq.ammo - 1.2);
         sol.fireCooldown = 1 / stats.fireRate;
         sol.recoilTimer = 0.2;
         sol.action = 'firing';
@@ -3154,6 +3191,7 @@ export class RTSGameEngine {
       );
       if (drone) {
         sol.angle = Math.atan2(drone.y - sol.y, drone.x - sol.x);
+        sq.ammo = Math.max(0, sq.ammo - 1.2);
         sol.fireCooldown = 1 / (stats.fireRate * 1.15);
         sol.recoilTimer = 0.2;
         sol.action = 'firing';
@@ -3170,6 +3208,7 @@ export class RTSGameEngine {
       );
       if (drone) {
         sol.angle = Math.atan2(drone.y - sol.y, drone.x - sol.x);
+        sq.ammo = Math.max(0, sq.ammo - 0.22);
         sol.fireCooldown = 0.42;
         sol.recoilTimer = 0.16;
         sol.action = 'firing';
@@ -3180,7 +3219,7 @@ export class RTSGameEngine {
 
     // FPV operator launches low-flying FPV drone(s)
     if (sol.role === 'fpv') {
-      if (sol.droneStock <= 0 || sq.ammo <= 1) return;
+      if (sol.droneStock <= 0 || sq.ammo < 6) return; // a launch costs 6 ammo, paid in full
       const fpvTarget = this.findNearestFpvTarget(sq.team, sol.x, sol.y, effectiveRange);
       if (!fpvTarget) return;
       const fpvSpec = FPV_SQUAD_SPECS[sq.faction];
@@ -3194,14 +3233,14 @@ export class RTSGameEngine {
       return;
     }
 
-    if (sq.ammo <= 0.5) return;
-
     // Ground target selection
     const target = this.findNearestGroundEnemy(sq.team, sol.x, sol.y, effectiveRange);
     if (!target) return;
 
     sol.angle = Math.atan2(target.y - sol.y, target.x - sol.x);
-    sq.ammo = Math.max(0, sq.ammo - (stats.kind === 'mortar' || stats.kind === 'rocket' ? 1.8 : 0.48));
+    // Tuned so a full squad in sustained fire empties in roughly a minute,
+    // not ~20s: logistics bites, but a firefight is still fightable.
+    sq.ammo = Math.max(0, sq.ammo - (stats.kind === 'mortar' || stats.kind === 'rocket' ? 0.9 : 0.22));
 
     const vetBonus = 1 + sq.veterancy * 0.12 + (sol.rank === 'veterano' ? 0.12 : sol.rank === 'experiente' ? 0.05 : -0.05);
     const philRate = sq.team === 'player' && this.config.philosophy === 'implacavel' ? 1.18 : 1.0;
@@ -3269,12 +3308,40 @@ export class RTSGameEngine {
 
       v.inWater = isPointInRiver(v.x, v.y);
 
-      // Refuel near HQ or Oficina
+      // Refuel near HQ/Oficina/Galpão, paid from the team fuel stock:
+      // 10 tank/s at 0.2 stock per tank unit, so a full 100 tank costs 20
+      // stock — about 2 min of the base 10/min fuel income. Empty stock,
+      // no refuel (rebel technical has no stock and never burns fuel).
       const nearSupport = this.buildings.some(
-        (b) => b.team === v.team && (b.kind === 'hq' || b.kind === 'oficina') && Math.hypot(b.x - v.x, b.y - v.y) < 170
+        (b) =>
+          b.team === v.team &&
+          b.progress >= 100 &&
+          (b.kind === 'hq' || b.kind === 'oficina' || b.kind === 'galpao') &&
+          Math.hypot(b.x - v.x, b.y - v.y) < 170
       );
-      if (nearSupport) {
-        v.fuel = Math.min(v.spec.fuelCapacity, v.fuel + dt * 16);
+      if (nearSupport && v.fuel < v.spec.fuelCapacity && (v.team === 'player' || v.team === 'enemy')) {
+        const econ = this.economy[v.team];
+        const added = Math.min(v.spec.fuelCapacity - v.fuel, dt * 10, econ.fuel / 0.2);
+        if (added > 0) {
+          v.fuel += added;
+          econ.fuel = Math.max(0, econ.fuel - added * 0.2);
+        }
+      }
+
+      // One clear warning per dip (reset after refuelling past 35).
+      if (v.fuel > 35) {
+        v.fuelLowWarned = false;
+        v.fuelEmptyWarned = false;
+      } else if (v.team === 'player' && v.fuel <= 0 && !v.fuelEmptyWarned) {
+        v.fuelEmptyWarned = true;
+        v.fuelLowWarned = true;
+        this.notify(
+          `${v.spec.name} SEM COMBUSTÍVEL — marcha lenta (18%). Volte ao HQ/Oficina/Galpão para reabastecer.`,
+          'danger'
+        );
+      } else if (v.team === 'player' && v.fuel <= 20 && v.spec.fuelBurnPerSec > 0 && !v.fuelLowWarned) {
+        v.fuelLowWarned = true;
+        this.notify(`${v.spec.name} com combustível baixo (${Math.round(v.fuel)}%). Planeje o retorno ao HQ/Oficina/Galpão.`, 'warn');
       }
 
       // Repair by nearby Engenharia squad
@@ -3313,15 +3380,19 @@ export class RTSGameEngine {
         if (enemy) pauseForTarget = true;
       }
 
-      if (dist > 14 && v.fuel > 0 && !pauseForTarget) {
+      if (dist > 14 && !pauseForTarget) {
         v.isMoving = true;
-        const speedMult = v.inWater ? 0.58 : 1.0;
+        // Empty tank = limp-home crawl at 18% speed (no burn, no soft-lock
+        // far from base); a full tank still only lasts ~2-5 min of driving
+        // at the spec burn rates (0.34-0.75/s), so fuel stays a real limit.
+        const dryMult = v.fuel > 0 ? 1.0 : 0.18;
+        const speedMult = (v.inWater ? 0.58 : 1.0) * dryMult;
         const targetAngle = Math.atan2(dy, dx);
         v.angle = targetAngle;
         const step = Math.min(dist, v.spec.speed * speedMult * dt);
         v.x += Math.cos(v.angle) * step;
         v.y += Math.sin(v.angle) * step;
-        v.fuel = Math.max(0, v.fuel - v.spec.fuelBurnPerSec * dt);
+        if (v.fuel > 0) v.fuel = Math.max(0, v.fuel - v.spec.fuelBurnPerSec * dt);
 
         if (Math.random() < 0.3) {
           this.particles.push({
@@ -4555,10 +4626,21 @@ export class RTSGameEngine {
     if (unfinishedEnemyBuilding) {
       const hasBuilder = enemySquads.some((s) => s.order === 'build' && s.targetBuildingId === unfinishedEnemyBuilding.id);
       if (!hasBuilder) {
+        const freeCrew = enemySquads.filter(
+          (s) =>
+            s.embarkedVehicleId === null &&
+            s.garrisonId === null &&
+            !s.isRetreating &&
+            s.order !== 'build' &&
+            s.order !== 'dig' &&
+            s.ammo >= 18 &&
+            s.moral >= 35 &&
+            s.soldiers.filter((sol) => sol.state === 'alive').length > 2
+        );
         const candidate =
-          enemySquads.find((s) => s.kind === 'engenharia' && s.order !== 'build') ||
-          enemySquads.find((s) => s.order === 'idle') ||
-          enemySquads[0];
+          freeCrew.find((s) => s.kind === 'engenharia') ||
+          freeCrew.find((s) => s.order === 'idle') ||
+          (enemySquads.length > 2 ? freeCrew[0] : undefined);
         if (candidate) this.assignSquadToBuild(candidate, unfinishedEnemyBuilding);
       }
     }
@@ -4573,7 +4655,9 @@ export class RTSGameEngine {
     if (hasQuartelDone && !techSaving && enemySquads.length < desiredSquadCap && econ.supply >= 95 && econ.food >= 15) {
       const fpvChance = this.config.enemyFaction === 'china' ? 0.34 : 0.22;
       const kind: SquadKind =
-        this.aiMemory.playerArmorSightings > 2 && Math.random() < 0.35
+        !enemySquads.some((s) => s.kind === 'engenharia') && this.time > 40 && Math.random() < 0.3
+          ? 'engenharia' // builders/trench diggers, same paid queue as the player
+          : this.aiMemory.playerArmorSightings > 2 && Math.random() < 0.35
           ? 'morteiros'
           : Math.random() < fpvChance
           ? 'fpv_squad'
@@ -4603,27 +4687,200 @@ export class RTSGameEngine {
       }
     }
 
-    // Layer 2: Tactical orders for idle enemy squads & vehicles (contest A/B/C & pressure player!)
-    const uncapturedPoints = this.capturePoints.filter((cp) => cp.owner !== 'enemy');
-    const priorityTarget =
-      uncapturedPoints.length > 0
-        ? uncapturedPoints[Math.floor(Math.random() * uncapturedPoints.length)]
-        : { x: pBase.x, y: pBase.y };
+    // Layer 2: Tactical orders. Honest fog: defender counts only use what
+    // the enemy can currently see; point ownership is public (HUD diamonds
+    // show it to the player too). No resource or vision cheating.
+    const aliveOf = (sq: Squad) => sq.soldiers.filter((s) => s.state === 'alive').length;
+    const nearestEnemyBuilding = (x: number, y: number, kinds: BuildingKind[]) =>
+      this.buildings
+        .filter((b) => b.team === 'enemy' && b.progress >= 100 && kinds.includes(b.kind))
+        .sort((a, b) => Math.hypot(a.x - x, a.y - y) - Math.hypot(b.x - x, b.y - y))[0];
+    const visibleDefenders = (x: number, y: number, radius: number) => {
+      let power = 0;
+      for (const sq of this.squads) {
+        if (sq.surrendered || !this.areHostile('enemy', sq.team) || sq.embarkedVehicleId !== null) continue;
+        if (Math.hypot(sq.x - x, sq.y - y) <= radius && this.isVisibleTo('enemy', sq.x, sq.y)) {
+          power += aliveOf(sq);
+        }
+      }
+      for (const v of this.vehicles) {
+        if (this.areHostile('enemy', v.team) && Math.hypot(v.x - x, v.y - y) <= radius && this.isVisibleTo('enemy', v.x, v.y)) {
+          power += 8;
+        }
+      }
+      return power;
+    };
 
-    for (let i = 0; i < enemySquads.length; i++) {
-      const sq = enemySquads[i];
-      if (sq.order === 'idle' && !sq.isRetreating) {
-        const cpTarget =
-          uncapturedPoints.length > 0
-            ? uncapturedPoints[i % uncapturedPoints.length]
-            : priorityTarget;
-        sq.targetX = cpTarget.x + (Math.random() - 0.5) * 140;
-        sq.targetY = cpTarget.y + (Math.random() - 0.5) * 140;
-        sq.order = 'attack_move';
+    // Broken / dry squads fall back to resupply instead of dying in place:
+    // low ammo, shattered morale or <=2 men. They hold at the hub until
+    // rearmed (ammo >= 70) and steadied, exactly like a player squad must.
+    const fallingBack = new Set<number>();
+    for (const sq of enemySquads) {
+      if (sq.embarkedVehicleId !== null || sq.order === 'build' || sq.order === 'dig') continue;
+      const broken = aliveOf(sq) <= 2 || sq.moral < 35 || sq.ammo < 18;
+      if (!broken) continue;
+      const cityHub = nearestEnemyBuilding(sq.x, sq.y, ['hq', 'galpao', 'quartel', 'fabrica_municao']);
+      const fob = nearestEnemyBuilding(sq.x, sq.y, ['base_avancada']);
+      const fobUsable = fob?.fobSupply && !fob.fobSupply.supplyCut && fob.fobSupply.fobAmmo >= 15;
+      const hub =
+        fobUsable &&
+        (!cityHub || Math.hypot(fob.x - sq.x, fob.y - sq.y) < Math.hypot(cityHub.x - sq.x, cityHub.y - sq.y))
+          ? fob
+          : cityHub;
+      if (!hub) continue;
+      fallingBack.add(sq.id);
+      if (sq.garrisonId !== null) this.ungarrisonSquad(sq);
+      const atHub = Math.hypot(hub.x - sq.x, hub.y - sq.y) < 230;
+      if (atHub && (sq.ammo < 70 || sq.moral < 55)) {
+        sq.order = 'idle'; // stay and rearm/steady; not sent back out dry
+        sq.isRetreating = false;
+      } else if (!atHub) {
+        sq.targetX = hub.x + (Math.random() - 0.5) * 90;
+        sq.targetY = hub.y + (Math.random() - 0.5) * 90;
+        sq.order = 'move';
+        sq.targetBuildingId = null;
+        sq.targetTrenchId = null;
+        sq.isRetreating = sq.moral < 35 || aliveOf(sq) <= 2;
       }
     }
 
+    const fitSquads = enemySquads.filter(
+      (s) =>
+        !fallingBack.has(s.id) &&
+        s.embarkedVehicleId === null &&
+        s.garrisonId === null &&
+        s.order !== 'build' &&
+        s.order !== 'dig' &&
+        s.ammo >= 18 &&
+        s.moral >= 30
+    );
+    const aiStrength =
+      fitSquads.reduce((sum, s) => sum + aliveOf(s), 0) +
+      enemyVehicles.filter((v) => v.fuel > 20 && v.hp > v.spec.maxHp * 0.3).length * 8;
+
+    // Weakest reachable point first; the player base only with clear
+    // superiority over what is visibly defending it, otherwise hold ours.
+    const candidates = this.capturePoints
+      .filter((cp) => cp.owner !== 'enemy')
+      .map((cp) => {
+        const defenders = visibleDefenders(cp.x, cp.y, 340);
+        return { x: cp.x, y: cp.y, defenders, score: defenders + Math.hypot(cp.x - eBase.x, cp.y - eBase.y) / 900 - (cp.owner === 'player' ? 3 : 0) };
+      })
+      .sort((a, b) => a.score - b.score);
+    const ownPoints = this.capturePoints.filter((cp) => cp.owner === 'enemy');
+    const holdTarget =
+      ownPoints.length > 0
+        ? ownPoints
+            .map((cp) => ({
+              x: cp.x,
+              y: cp.y,
+              presence: enemySquads.filter((s) => Math.hypot(s.x - cp.x, s.y - cp.y) < 340).length,
+            }))
+            .sort((a, b) => a.presence - b.presence)[0]
+        : { x: eBase.x, y: eBase.y };
+    let priorityTarget: { x: number; y: number } = holdTarget;
+    if (candidates.length > 0 && (aiStrength >= candidates[0].defenders * 1.15 || candidates[0].defenders <= 12)) {
+      priorityTarget = candidates[0];
+    } else if (candidates.length === 0) {
+      const baseDefenders = visibleDefenders(pBase.x, pBase.y, 430);
+      if (aiStrength >= baseDefenders * 1.3 + 12) priorityTarget = { x: pBase.x, y: pBase.y };
+    }
+
+    // Engineers dig one paid trench on the enemy side of the objective
+    // (max 2), then man it via the normal idle assignment below.
+    const idleEngineer = fitSquads.find((s) => s.kind === 'engenharia' && s.order === 'idle');
+    if (idleEngineer && this.trenchSegments.filter((t) => t.team === 'enemy').length < 2 && econ.supply >= 110) {
+      const cx = priorityTarget.x - eDir * 135;
+      for (const dy of [0, -95, 95]) {
+        const seg = this.placeTrenchLine('enemy', cx, priorityTarget.y + dy - 70, cx, priorityTarget.y + dy + 70);
+        if (seg) {
+          this.assignSquadToTrench(idleEngineer, seg);
+          break;
+        }
+      }
+    }
+
+    let garrisonsOrdered = 0;
+    for (let i = 0; i < enemySquads.length; i++) {
+      const sq = enemySquads[i];
+      if (sq.order !== 'idle' || sq.isRetreating || fallingBack.has(sq.id)) continue;
+      if (sq.embarkedVehicleId !== null || sq.garrisonId !== null) continue;
+      const dest =
+        i % 3 === 2 && candidates.length > 1 && candidates[1].defenders <= 12 ? candidates[1] : priorityTarget;
+
+      // Infantry garrisons an empty house covering the objective (one per
+      // decision tick, never a building another squad is already entering).
+      if (garrisonsOrdered < 1 && (sq.kind === 'fuzileiros' || sq.kind === 'recon' || sq.kind === 'comandante')) {
+        const house = this.urbanBuildings.find(
+          (ub) =>
+            ub.kind !== 'praca' &&
+            ub.damageState !== 'ruina' &&
+            ub.garrisonSquadIds.length === 0 &&
+            Math.hypot(ub.x - dest.x, ub.y - dest.y) < 300 &&
+            !enemySquads.some((o) => o.order === 'garrison' && o.targetBuildingId === ub.id)
+        );
+        if (house) {
+          sq.order = 'garrison';
+          sq.targetBuildingId = house.id;
+          sq.targetTrenchId = null;
+          sq.garrisonDoorX = house.x;
+          sq.garrisonDoorY = house.y + house.height * 0.5 + 12;
+          sq.garrisonTransition = 'none';
+          sq.targetX = sq.garrisonDoorX;
+          sq.targetY = sq.garrisonDoorY;
+          garrisonsOrdered++;
+          continue;
+        }
+      }
+
+      // Man a finished friendly trench near the objective instead of
+      // standing in the open on the point.
+      const trench = this.trenchSegments.find(
+        (t) =>
+          t.team === 'enemy' &&
+          t.progress >= 100 &&
+          Math.hypot((t.x1 + t.x2) * 0.5 - dest.x, (t.y1 + t.y2) * 0.5 - dest.y) < 270
+      );
+      if (trench && sq.kind !== 'fpv_squad' && sq.kind !== 'morteiros') {
+        const t = 0.25 + (i % 3) * 0.25;
+        sq.targetX = trench.x1 + (trench.x2 - trench.x1) * t;
+        sq.targetY = trench.y1 + (trench.y2 - trench.y1) * t;
+        sq.order = 'move';
+        sq.targetTrenchId = trench.id;
+        continue;
+      }
+
+      // Already standing on a contested/own point: hold it (capture/defend)
+      // instead of abandoning it for this tick's weakest point.
+      const holdingPoint = this.capturePoints.some(
+        (cp) =>
+          Math.hypot(sq.x - cp.x, sq.y - cp.y) < 320 &&
+          (cp.owner !== 'enemy' || candidates.length === 0)
+      );
+      if (holdingPoint) continue;
+
+      // FPV operators stay a step behind the objective, in launch range.
+      const backOff = sq.kind === 'fpv_squad' ? 170 : 0;
+      const toBase = Math.hypot(eBase.x - dest.x, eBase.y - dest.y) || 1;
+      sq.targetX = dest.x + ((eBase.x - dest.x) / toBase) * backOff + (Math.random() - 0.5) * 130;
+      sq.targetY = dest.y + ((eBase.y - dest.y) / toBase) * backOff + (Math.random() - 0.5) * 130;
+      sq.order = 'attack_move';
+    }
+
     for (const v of enemyVehicles) {
+      const support = nearestEnemyBuilding(v.x, v.y, ['hq', 'oficina', 'galpao']);
+      const needsSupport = v.fuel < 25 || v.hp < v.spec.maxHp * 0.3;
+      if (needsSupport && support) {
+        if (Math.hypot(support.x - v.x, support.y - v.y) < 165 && v.fuel < 80) {
+          v.order = 'idle'; // refuelling at the support building
+        } else if (Math.hypot(support.x - v.x, support.y - v.y) >= 165) {
+          v.targetX = support.x + (Math.random() - 0.5) * 80;
+          v.targetY = support.y + (Math.random() - 0.5) * 80;
+          v.order = 'move';
+          v.isMoving = true;
+        }
+        continue;
+      }
       if (v.order === 'idle') {
         v.targetX = priorityTarget.x + (Math.random() - 0.5) * 160;
         v.targetY = priorityTarget.y + (Math.random() - 0.5) * 160;

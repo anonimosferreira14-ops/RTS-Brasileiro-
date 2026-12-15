@@ -232,6 +232,8 @@ export interface Squad {
   moral: number; // 0..100
   ammo: number; // 0..100
   maxAmmo: number;
+  ammoLowWarned: boolean;
+  ammoEmptyWarned: boolean;
   xp: number;
   veterancy: 0 | 1 | 2 | 3;
   selected: boolean;
@@ -272,6 +274,8 @@ export interface Vehicle {
   targetY: number;
   hp: number;
   fuel: number;
+  fuelLowWarned: boolean;
+  fuelEmptyWarned: boolean;
   selected: boolean;
   passengerSquadIds: number[];
   fireCooldown: number;

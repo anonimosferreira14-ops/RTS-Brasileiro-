@@ -222,7 +222,24 @@ export function GameHUD({
   };
 
   return (
-    <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-2.5">
+    <div
+      className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-2.5"
+      onContextMenu={(e) => {
+        // Right-clicks landing on a HUD panel never reach the canvas, so
+        // they used to vanish silently. Cancel armed modes like the canvas
+        // does, and otherwise say plainly that no order was given.
+        e.preventDefault();
+        if (activePlacement || activeAirId || trenchDrawMode || attackMoveArmed) {
+          onCancelModes();
+          engine.notify('Modo cancelado (clique direito sobre o painel).', 'info');
+          onTickRefresh();
+        } else if (selectedSquads.length > 0 || selectedVehicles.length > 0 || selectedBuildings.length > 0) {
+          tacticalAudio.playError();
+          engine.notify('Ordem não dada: esse clique caiu sobre o painel. Clique com o botão direito no mapa.', 'warn');
+          onTickRefresh();
+        }
+      }}
+    >
       {/* TOP ROW: Left Menu/Quick-Select · Center Tickets · Right Resources & Minimap */}
       <div className="flex items-start justify-between gap-2">
         {/* TOP-LEFT: Menu / Tips / Pause + Quick-Select Squad Tiles */}
@@ -289,9 +306,11 @@ export function GameHUD({
                     onJumpCamera(sq.x, sq.y);
                     onTickRefresh();
                   }}
-                  title={`${sq.name} (Tecla ${idx + 1})`}
+                  title={`${sq.name} (Tecla ${idx + 1}) · Munição ${Math.round(sq.ammo)}%${sq.ammo <= 0.5 ? ' — SEM MUNIÇÃO, não atira' : sq.ammo < 20 ? ' — baixa' : ''}`}
                   className={`relative w-12 h-9 border flex items-center justify-center cursor-pointer transition-colors ${
-                    sq.selected
+                    sq.ammo <= 0.5
+                      ? 'bg-red-950/85 border-red-400 text-red-100'
+                      : sq.selected
                       ? 'bg-[#2563eb]/45 border-white text-white'
                       : 'bg-[#161916]/82 border-white/20 text-white/85 hover:border-white/55'
                   }`}
@@ -302,6 +321,12 @@ export function GameHUD({
                   <TacticalCardSilhouette id={sq.kind} className="w-8 h-5" />
                   <span className="absolute bottom-0.5 right-1 text-[10px] font-mono-num font-bold">
                     {alive}
+                  </span>
+                  <span className="absolute bottom-0 left-0 h-[3px] bg-black/50" style={{ width: '100%' }}>
+                    <span
+                      className={`block h-full ${sq.ammo < 20 ? 'bg-red-400' : 'bg-amber-300'}`}
+                      style={{ width: `${Math.max(0, Math.min(100, sq.ammo))}%` }}
+                    />
                   </span>
                 </button>
               );
@@ -315,9 +340,11 @@ export function GameHUD({
                   onJumpCamera(v.x, v.y);
                   onTickRefresh();
                 }}
-                title={v.spec.name}
+                title={`${v.spec.name} · Combustível ${Math.round(v.fuel)}%${v.fuel <= 0 ? ' — SEM COMBUSTÍVEL, marcha lenta' : v.fuel < 20 ? ' — baixo' : ''}`}
                 className={`relative w-12 h-9 border flex items-center justify-center cursor-pointer transition-colors ${
-                  v.selected
+                  v.fuel <= 0
+                    ? 'bg-red-950/85 border-red-400 text-red-100'
+                    : v.selected
                     ? 'bg-[#2563eb]/45 border-white text-white'
                     : 'bg-[#161916]/82 border-white/20 text-white/85 hover:border-white/55'
                 }`}
@@ -328,6 +355,12 @@ export function GameHUD({
                     10
                   </span>
                 )}
+                <span className="absolute bottom-0 left-0 h-[3px] bg-black/50" style={{ width: '100%' }}>
+                  <span
+                    className={`block h-full ${v.fuel < 20 ? 'bg-red-400' : 'bg-sky-300'}`}
+                    style={{ width: `${Math.max(0, Math.min(100, v.fuel))}%` }}
+                  />
+                </span>
               </button>
             ))}
           </div>
@@ -904,9 +937,14 @@ export function GameHUD({
                   <span className="font-bold text-[#a3e635]">{Math.round(selectedSquads[0].moral)}%</span>
                   <span className="text-white/40">·</span>
                   <span className="text-white/60 uppercase text-[10px]">Mun</span>
-                  <span className={`font-bold ${selectedSquads[0].ammo < 15 ? 'text-red-400' : 'text-amber-200'}`}>
+                  <span className={`font-bold ${selectedSquads[0].ammo < 20 ? 'text-red-400' : 'text-amber-200'}`}>
                     {Math.round(selectedSquads[0].ammo)}%
                   </span>
+                  {selectedSquads[0].ammo <= 0.5 ? (
+                    <span className="font-bold text-red-300 uppercase">Sem munição — não atira · Galpão/Quartel/Fábrica/FOB</span>
+                  ) : selectedSquads[0].ammo < 20 ? (
+                    <span className="font-bold text-amber-300 uppercase">Munição baixa</span>
+                  ) : null}
                   {selectedSquads[0].veterancy > 0 && (
                     <span className="text-amber-300">{'★'.repeat(selectedSquads[0].veterancy)}</span>
                   )}
@@ -995,7 +1033,14 @@ export function GameHUD({
               {selectedVehicles.length === 1 && (
                 <span className="font-mono-num text-[11px] text-white/75">
                   HP {Math.round(selectedVehicles[0].hp)}/{selectedVehicles[0].spec.maxHp} · Comb{' '}
-                  {Math.round(selectedVehicles[0].fuel)}%
+                  <span className={selectedVehicles[0].fuel < 20 ? 'font-bold text-red-400' : ''}>
+                    {Math.round(selectedVehicles[0].fuel)}%
+                  </span>
+                  {selectedVehicles[0].fuel <= 0 ? (
+                    <span className="font-bold text-red-300 uppercase"> · Sem combustível — marcha lenta · HQ/Oficina/Galpão</span>
+                  ) : selectedVehicles[0].fuel < 20 ? (
+                    <span className="font-bold text-amber-300 uppercase"> · Combustível baixo</span>
+                  ) : null}
                 </span>
               )}
               <button
@@ -1109,6 +1154,9 @@ export function GameHUD({
           </p>
           <p className="text-white/80 leading-relaxed">
             <strong className="text-white">Progressão:</strong> Quartel (200 Sup) → Fábrica de Munição (250 Sup) → Oficina Blindada (300 Sup). Segurar o Centro B dá +30% por entrega.
+          </p>
+          <p className="text-white/80 leading-relaxed">
+            <strong className="text-white">Logística:</strong> munição não regenera sozinha — esquadrão sem munição não atira; reabasteça perto de Galpão, Quartel, Fábrica ou FOB abastecida. Blindado sem combustível anda em marcha lenta e reabastece no HQ, Oficina ou Galpão, consumindo o estoque de combustível.
           </p>
           <p className="text-white/80 leading-relaxed">
             <strong className="text-white">Atalhos:</strong> WASD/Setas movem câmera · Roda do mouse dá zoom · Teclas 1–7 selecionam esquadrões · Espaço pausa · Q arma Atacar-Movendo.

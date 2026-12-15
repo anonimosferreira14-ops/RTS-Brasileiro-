@@ -6,6 +6,9 @@ interface VictoryModalProps {
   reason: string;
   stats: BattleStats;
   elapsedSeconds: number;
+  playerTickets: number;
+  enemyTickets: number;
+  pointsHeld: { player: number; enemy: number };
   onPlayAgain: () => void;
   onBackToMenu: () => void;
 }
@@ -15,6 +18,9 @@ export function VictoryModal({
   reason,
   stats,
   elapsedSeconds,
+  playerTickets,
+  enemyTickets,
+  pointsHeld,
   onPlayAgain,
   onBackToMenu,
 }: VictoryModalProps) {
@@ -45,15 +51,39 @@ export function VictoryModal({
             </div>
           </div>
           <div>
-            <div className="text-[#8d9c87]">Alimento Colhido</div>
-            <div className="font-mono-num text-base font-semibold text-[#fbbf24]">
-              {stats.foodHarvested} un
+            <div className="text-[#8d9c87]">Pontos A/B/C (você / inimigo)</div>
+            <div className="font-mono-num text-base font-semibold text-white">
+              {pointsHeld.player} / {pointsHeld.enemy}
+            </div>
+          </div>
+          <div>
+            <div className="text-[#8d9c87]">Tickets Restantes (você / inimigo)</div>
+            <div className="font-mono-num text-base font-semibold text-white">
+              {Math.ceil(playerTickets)} / {Math.ceil(enemyTickets)}
             </div>
           </div>
           <div>
             <div className="text-[#8d9c87]">Baixas Aliadas / Inimigas</div>
             <div className="font-mono-num text-base font-semibold text-white">
               {stats.playerSoldiersLost} / {stats.enemySoldiersLost}
+            </div>
+          </div>
+          <div>
+            <div className="text-[#8d9c87]">Prisioneiros Entregues</div>
+            <div className="font-mono-num text-base font-semibold text-[#a3e635]">
+              {stats.prisonersCaptured}
+            </div>
+          </div>
+          <div>
+            <div className="text-[#8d9c87]">Blindados Perdidos (você / inimigo)</div>
+            <div className="font-mono-num text-base font-semibold text-white">
+              {stats.playerVehiclesLost} / {stats.enemyVehiclesLost}
+            </div>
+          </div>
+          <div>
+            <div className="text-[#8d9c87]">Alimento Colhido</div>
+            <div className="font-mono-num text-base font-semibold text-[#fbbf24]">
+              {stats.foodHarvested} un
             </div>
           </div>
           <div>

@@ -149,14 +149,14 @@ export const SQUAD_TEMPLATES: Record<SquadKind, SquadTemplate> = {
   },
   recon: {
     kind: 'recon',
-    name: 'Esquadrão Recon & FPV',
-    shortDesc: '3 snipers de longo alcance + 2 operadores de drone FPV.',
+    name: 'Esquadrão Recon & Snipers',
+    shortDesc: '3 snipers de longo alcance + 2 fuzileiros de proteção. Visão ampla, sem drone: FPV é o esquadrão dedicado da facção.',
     costSupply: 110,
     costFood: 15,
     buildTime: 8,
     speed: 58,
     sightRange: 420,
-    roles: ['sniper', 'sniper', 'sniper', 'fpv', 'fpv'],
+    roles: ['sniper', 'sniper', 'sniper', 'fuzileiro', 'fuzileiro'],
   },
   morteiros: {
     kind: 'morteiros',

@@ -442,6 +442,12 @@ export default function App() {
           reason={engine.gameOver.reason}
           stats={engine.stats}
           elapsedSeconds={engine.time}
+          playerTickets={engine.playerTickets}
+          enemyTickets={engine.enemyTickets}
+          pointsHeld={{
+            player: engine.capturePoints.filter((cp) => cp.owner === 'player').length,
+            enemy: engine.capturePoints.filter((cp) => cp.owner === 'enemy').length,
+          }}
           onPlayAgain={() => startNewGame(config)}
           onBackToMenu={() => setConfig(null)}
         />
