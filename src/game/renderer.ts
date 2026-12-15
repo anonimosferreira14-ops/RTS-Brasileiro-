@@ -2146,8 +2146,17 @@ export class RTSRenderer {
 
       // Dig cycle: 0 = blade biting the ground (bent over), 0.5 = upright toss
       const digBend = isDigging ? 0.5 + 0.5 * Math.cos(sol.workAnimPhase) : 0;
-      const crouch =
-        (isSurrendered ? 4.4 : isDragging ? 3.8 : isDigging ? 1.2 + digBend * 2.6 : sol.inCover ? 2.5 : 0);
+      // Visible suppression: heavy fire makes the soldier duck/crouch even
+      // out of cover; in cover he stays low. Surrendered kneel lowest.
+      const suppressionCrouch =
+        !isRunning && sol.suppressed > 0.3 ? Math.min(3.8, (sol.suppressed - 0.3) * 5.2) : 0;
+      const crouch = isSurrendered
+        ? 4.4
+        : isDragging
+        ? 3.8
+        : isDigging
+        ? 1.2 + digBend * 2.6
+        : Math.max(sol.inCover ? 2.5 : 0, suppressionCrouch);
       const stride =
         isSurrendered && sq.prisonerOwner === null
           ? 0
@@ -2681,6 +2690,23 @@ export class RTSRenderer {
 
       if (sol.hp < sol.maxHp && !isSurrendered) {
         this.drawMiniBar(ctx, sol.x, sol.y - 22, 12, sol.hp / sol.maxHp, sq.team === 'player' ? '#5e88b8' : '#a84743');
+      }
+      if (sol.suppressed > 0.55 && !isSurrendered) {
+        // Pinned marker: amber chevrons pressing down over the helmet
+        ctx.save();
+        ctx.translate(sol.x, sol.y - 27);
+        ctx.strokeStyle = 'rgba(217, 164, 65, 0.95)';
+        ctx.lineWidth = 1.8;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-4.5, -2.5);
+        ctx.lineTo(0, 1.5);
+        ctx.lineTo(4.5, -2.5);
+        ctx.moveTo(-4.5, 1.5);
+        ctx.lineTo(0, 5.5);
+        ctx.lineTo(4.5, 1.5);
+        ctx.stroke();
+        ctx.restore();
       }
     }
 

@@ -203,6 +203,10 @@ export interface Soldier {
   inCover: boolean;
   directionalCover: number; // 0..1 directional protection from drawn trenches
   suppressed: number; // 0..1
+  // Cached autonomous cover decision (re-evaluated on a staggered tick, not per frame)
+  coverTargetX: number | null;
+  coverTargetY: number | null;
+  coverDecisionTimer: number;
   fireCooldown: number;
   walkPhase: number;
   heightScale: number;
@@ -250,6 +254,7 @@ export interface Squad {
   prisonerOwner: TeamId | null;
   prisonerEscapeTimer: number;
   prisonerRewarded: boolean;
+  surrenderCheckTimer: number; // staggered decision tick for the surrender roll
   speechText: string | null;
   speechTimer: number;
 }

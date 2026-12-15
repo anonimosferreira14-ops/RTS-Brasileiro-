@@ -1183,6 +1183,9 @@ export class RTSGameEngine {
         inCover: false,
         directionalCover: 0,
         suppressed: 0,
+        coverTargetX: null,
+        coverTargetY: null,
+        coverDecisionTimer: idx * 0.07, // stagger cover decisions across the squad
         fireCooldown: Math.random() * 0.5,
         walkPhase: Math.random() * Math.PI * 2,
         heightScale: 0.94 + Math.random() * 0.14,
@@ -1248,6 +1251,7 @@ export class RTSGameEngine {
       prisonerOwner: null,
       prisonerEscapeTimer: 0,
       prisonerRewarded: false,
+      surrenderCheckTimer: Math.random() * 0.5,
       speechText: null,
       speechTimer: 0,
     };
@@ -2282,6 +2286,18 @@ export class RTSGameEngine {
     return { x: tx, y: ty };
   }
 
+  // How much suppression (0..1) a soldier shrugs off before accuracy, fire rate
+  // and advance break down. Veterans and calm/high-courage traits hold far
+  // longer than nervous recruits.
+  private suppressionTolerance(sol: Soldier): number {
+    let tol = sol.rank === 'veterano' ? 0.72 : sol.rank === 'experiente' ? 0.55 : 0.38;
+    tol += (sol.courage - 55) / 220;
+    if (sol.trait === 'calmo_sob_fogo' || sol.trait === 'veterano_trincheira') tol += 0.12;
+    else if (sol.trait === 'nervoso') tol -= 0.14;
+    else if (sol.trait === 'protetor_esquadrao') tol += 0.04;
+    return Math.max(0.2, Math.min(0.9, tol));
+  }
+
   private updateSquads(dt: number) {
     for (let si = this.squads.length - 1; si >= 0; si--) {
       const sq = this.squads[si];
@@ -2316,6 +2332,15 @@ export class RTSGameEngine {
       // Surrendered squad: kneel, raise weapons, wave white flag, can be captured/escorted or escape
       if (sq.surrendered) {
         if (sq.garrisonId !== null) this.ungarrisonSquad(sq);
+        // Incapacitated prisoners without medical help still die on the same clock
+        for (const dSol of sq.soldiers) {
+          if (dSol.state !== 'downed') continue;
+          dSol.downedTimer -= dt;
+          if (dSol.downedTimer <= 0) {
+            dSol.state = 'dead';
+            this.recordCasualty(sq.team);
+          }
+        }
         sq.selected = false;
         sq.isRetreating = false;
 
@@ -2335,8 +2360,15 @@ export class RTSGameEngine {
             sq.prisonerEscapeTimer = 28;
             sq.speechText = 'Prisioneiro capturado!';
             sq.speechTimer = 2.6;
+            // Simple immediate reward on capture; the bigger philosophy bonus
+            // still comes only when the escort delivers them to Galpão/HQ.
+            const captureSupply = aliveSoldiers.length * 6;
+            if (capturer.team === 'player' || capturer.team === 'enemy') {
+              const econ = this.economy[capturer.team];
+              econ.supply = Math.min(econ.maxSupply, econ.supply + captureSupply);
+            }
             if (capturer.team === 'player') {
-              this.notify(`${sq.name} capturado! Escoltando para a base.`, 'success');
+              this.notify(`${sq.name} capturado (+${captureSupply} Supply)! Escoltando para a base.`, 'success');
               tacticalAudio.playOrder();
             }
           } else {
@@ -2460,18 +2492,25 @@ export class RTSGameEngine {
           (b.fobSupply.supplyCut || b.fobSupply.fobAmmo < 15) &&
           Math.hypot(b.x - sq.x, b.y - sq.y) < 265
       );
+      const enemyNear = this.findNearestGroundEnemy(sq.team, sq.x, sq.y, 260);
       if (nearSupplyHub) {
         sq.ammo = Math.min(sq.maxAmmo, sq.ammo + 12 * dt);
-      } else if (!nearCutFob && !this.findNearestGroundEnemy(sq.team, sq.x, sq.y, 260)) {
+      } else if (!nearCutFob && !enemyNear) {
         sq.ammo = Math.min(sq.maxAmmo, sq.ammo + 2.4 * dt);
       }
 
-      // Morale surrender check (broken moral, out of ammo, or vastly outnumbered/surrounded)
-      if (aliveSoldiers.length > 0 && sq.kind !== 'comandante') {
-        const surrenderChance = this.computeSurrenderChancePerSec(sq, aliveSoldiers.length);
-        if (surrenderChance > 0 && Math.random() < surrenderChance * dt) {
-          this.surrenderSquad(sq);
-          continue;
+      // Morale surrender check (broken moral, out of ammo, or vastly
+      // outnumbered/surrounded), rolled on a 0.5s decision tick per squad.
+      // Applies to player squads too: broken and surrounded, they can give up.
+      sq.surrenderCheckTimer -= dt;
+      if (sq.surrenderCheckTimer <= 0) {
+        sq.surrenderCheckTimer = 0.5;
+        if (aliveSoldiers.length > 0 && sq.kind !== 'comandante') {
+          const surrenderChance = this.computeSurrenderChancePerSec(sq, aliveSoldiers.length);
+          if (surrenderChance > 0 && Math.random() < surrenderChance * 0.5) {
+            this.surrenderSquad(sq);
+            continue;
+          }
         }
       }
 
@@ -2581,7 +2620,7 @@ export class RTSGameEngine {
           other.embarkedVehicleId === null &&
           Math.hypot(other.x - sq.x, other.y - sq.y) < 230
       );
-      if (!nearCutFob) {
+      if (!nearCutFob && !enemyNear) {
         sq.moral = Math.min(100, sq.moral + dt * (hasCmdAura ? 6.5 : 2.6));
       }
 
@@ -2680,6 +2719,18 @@ export class RTSGameEngine {
         const engageDist = Math.min(390, maxRange * 0.88);
         const threat = this.findNearestGroundEnemy(sq.team, sq.x, sq.y, engageDist);
         if (threat) engagePause = true;
+        // Heavy suppression pins the squad: average suppression past the
+        // squad's average tolerance (rank/courage/trait) stops the advance
+        // until it decays. A plain 'move' order is never overridden.
+        if (!engagePause && aliveSoldiers.length > 0) {
+          let suppSum = 0;
+          let tolSum = 0;
+          for (const s of aliveSoldiers) {
+            suppSum += s.suppressed;
+            tolSum += this.suppressionTolerance(s);
+          }
+          if (suppSum / aliveSoldiers.length > tolSum / aliveSoldiers.length) engagePause = true;
+        }
       }
 
       const stopDist = activeWorkBuilding ? Math.max(activeWorkBuilding.width, activeWorkBuilding.height) * 0.55 + 24 : activeDigTrench ? 28 : 14;
@@ -2737,20 +2788,43 @@ export class RTSGameEngine {
         const sol = sq.soldiers[i];
         if (sol.state !== 'alive') continue;
 
-        sol.suppressed = Math.max(0, sol.suppressed - dt * 0.35);
+        sol.suppressed = Math.max(0, sol.suppressed - dt * (sol.inCover ? 0.62 : 0.35));
         sol.recoilTimer = Math.max(0, sol.recoilTimer - dt);
         sol.dragTargetId = null;
 
-        // Medic rescue logic
-        if (sol.role === 'medico' && downedList.length > 0 && sq.order !== 'move') {
-          const patient = downedList[0];
+        // Medic rescue logic: own squad first, otherwise the nearest
+        // incapacitated friendly within 190px (another squad's medic work).
+        // A patient claimed via healingTargetId is not chased by two medics.
+        if (sol.role === 'medico' && sq.order !== 'move') {
+          let patient: Soldier | null = downedList[0] ?? null;
+          if (!patient) {
+            let bestDist = 190;
+            for (const other of this.squads) {
+              if (other.team !== sq.team || other.surrendered || other.embarkedVehicleId !== null || other.garrisonId !== null) continue;
+              for (const cand of other.soldiers) {
+                if (cand.state !== 'downed') continue;
+                const claimed = this.squads.some((ms) =>
+                  ms.soldiers.some((m) => m.state === 'alive' && m.role === 'medico' && m.id !== sol.id && m.healingTargetId === cand.id)
+                );
+                if (claimed) continue;
+                const d = Math.hypot(cand.x - sol.x, cand.y - sol.y);
+                if (d < bestDist) {
+                  bestDist = d;
+                  patient = cand;
+                }
+              }
+            }
+          }
+          if (patient) {
+          sol.healingTargetId = patient.id;
           const pdx = patient.x - sol.x;
           const pdy = patient.y - sol.y;
           const pdist = Math.hypot(pdx, pdy);
           if (pdist > 14) {
             sol.angle = Math.atan2(pdy, pdx);
-            sol.x += Math.cos(sol.angle) * squadSpeed * 1.25 * dt;
-            sol.y += Math.sin(sol.angle) * squadSpeed * 1.25 * dt;
+            const medicSpeed = squadSpeed * 1.25 * (1 - sol.suppressed * 0.35);
+            sol.x += Math.cos(sol.angle) * medicSpeed * dt;
+            sol.y += Math.sin(sol.angle) * medicSpeed * dt;
             sol.walkPhase += dt * 12;
             sol.action = 'running';
           } else {
@@ -2776,12 +2850,17 @@ export class RTSGameEngine {
             if (patient.downedTimer >= 15) {
               patient.state = 'alive';
               patient.hp = patient.maxHp * 0.65;
+              sol.healingTargetId = null;
               sq.speechText = 'Ferido resgatado!';
               sq.speechTimer = 1.6;
             }
           }
           continue;
+          }
+          sol.healingTargetId = null;
         }
+
+        if (sol.role === 'medico' && sq.order === 'move') sol.healingTargetId = null;
 
         // Comrade drag-to-cover logic
         if (sol.id === draggerId && dragPatient) {
@@ -2798,7 +2877,7 @@ export class RTSGameEngine {
             sol.action = 'dragging';
             sol.dragTargetId = dragPatient.id;
             sol.workAnimPhase += dt * 6;
-            dragPatient.downedTimer += dt * 0.85;
+            dragPatient.downedTimer += dt * 0.45; // dragging buys time, does not stabilize forever
             const safeCover = this.findNearestCover(sol.x, sol.y, 130, i) ?? { x: sq.x, y: sq.y };
             const cdx = safeCover.x - sol.x;
             const cdy = safeCover.y - sol.y;
@@ -2853,14 +2932,39 @@ export class RTSGameEngine {
         sol.inCover = false;
         sol.directionalCover = 0;
 
-        // Autonomous seeking of nearby cover when idle or nervous under fire
-        const seekRadius = sol.trait === 'nervoso' && sol.suppressed > 0.25 ? 72 : 38;
-        if (!isMoving && !activeWorkBuilding && !activeDigTrench) {
-          const cover = this.findNearestCover(desiredX, desiredY, seekRadius, i);
-          if (cover) {
-            desiredX = cover.x;
-            desiredY = cover.y;
-            sol.inCover = Math.hypot(sol.x - cover.x, sol.y - cover.y) < 22;
+        // Autonomous cover seeking: a stationary/in-position soldier under
+        // fire moves to nearby cover on his own (trench, building wall,
+        // sandbag post, barricade). Never while a movement order is actively
+        // marching the squad, and never far from the squad position (leash).
+        // The choice is cached and re-decided on a staggered ~0.55s tick.
+        sol.coverDecisionTimer -= dt;
+        if (isMoving || activeWorkBuilding || activeDigTrench) {
+          sol.coverTargetX = null;
+          sol.coverTargetY = null;
+        } else {
+          if (sol.coverDecisionTimer <= 0) {
+            sol.coverDecisionTimer = 0.55;
+            const underFire = sol.suppressed > 0.12;
+            // Already settled in cover: hold the position instead of
+            // drifting back to formation between bursts of fire.
+            const settled =
+              !underFire &&
+              sol.coverTargetX !== null &&
+              sol.coverTargetY !== null &&
+              Math.hypot(sol.x - sol.coverTargetX, sol.y - sol.coverTargetY) < 24;
+            if (!settled) {
+            const seekRadius = underFire
+              ? 95 + sol.suppressed * 55 + (sol.trait === 'nervoso' ? 20 : 0)
+              : 42;
+            const cover = this.findNearestCover(desiredX, desiredY, seekRadius, i, sq.x, sq.y);
+            sol.coverTargetX = cover ? cover.x : null;
+            sol.coverTargetY = cover ? cover.y : null;
+            }
+          }
+          if (sol.coverTargetX !== null && sol.coverTargetY !== null) {
+            desiredX = sol.coverTargetX;
+            desiredY = sol.coverTargetY;
+            sol.inCover = Math.hypot(sol.x - desiredX, sol.y - desiredY) < 22;
           }
         }
         // Standing inside a completed drawn trench or prefabricated trench gives cover
@@ -3019,9 +3123,11 @@ export class RTSGameEngine {
     }
     if (sol.fireCooldown > 0) return;
 
-    // Nervous trait hesitates briefly under moderate suppression
-    if (sol.trait === 'nervoso' && sol.suppressed > 0.5 && Math.random() < 0.35) {
-      sol.fireCooldown = 0.28;
+    // Suppression past the soldier's tolerance makes him hesitate/duck
+    // instead of firing; veterans and calm traits rarely reach this.
+    const tol = this.suppressionTolerance(sol);
+    if (sol.suppressed > tol + 0.22 && Math.random() < 0.4) {
+      sol.fireCooldown = 0.3;
       return;
     }
 
@@ -3056,6 +3162,22 @@ export class RTSGameEngine {
       }
     }
 
+    // Machine gunner engages low FPV drones with tracer fire (3-5 hits:
+    // 6 dmg vs 16-28 drone HP). AA buildings/MANPADS already covered this.
+    if (sol.role === 'mg') {
+      const drone = this.fpvDrones.find(
+        (d) => this.areHostile(sq.team, d.team) && Math.hypot(d.x - sol.x, d.y - sol.y) <= effectiveRange * 1.05
+      );
+      if (drone) {
+        sol.angle = Math.atan2(drone.y - sol.y, drone.x - sol.x);
+        sol.fireCooldown = 0.42;
+        sol.recoilTimer = 0.16;
+        sol.action = 'firing';
+        this.fireProjectile(sq.team, sol.x, sol.y, drone.x, drone.y, 6, 0, 0, 'tracer_mg', true, undefined, drone.id);
+        return;
+      }
+    }
+
     // FPV operator launches low-flying FPV drone(s)
     if (sol.role === 'fpv') {
       if (sol.droneStock <= 0 || sq.ammo <= 1) return;
@@ -3083,7 +3205,7 @@ export class RTSGameEngine {
 
     const vetBonus = 1 + sq.veterancy * 0.12 + (sol.rank === 'veterano' ? 0.12 : sol.rank === 'experiente' ? 0.05 : -0.05);
     const philRate = sq.team === 'player' && this.config.philosophy === 'implacavel' ? 1.18 : 1.0;
-    const suppFactor = 1 - sol.suppressed * (sol.trait === 'calmo_sob_fogo' ? 0.2 : 0.45);
+    const suppFactor = 1 - sol.suppressed * (0.68 - tol * 0.48);
     sol.fireCooldown = (1 / (stats.fireRate * vetBonus * philRate * Math.max(0.35, suppFactor))) * (0.9 + Math.random() * 0.2);
     sol.recoilTimer = 0.16;
     sol.action = 'firing';
@@ -3093,8 +3215,10 @@ export class RTSGameEngine {
       sol.reloadTimer = sol.role === 'mg' ? 2.1 : sol.role === 'rocket' || sol.role === 'morteiro' ? 2.3 : 1.5;
     }
 
-    // Accuracy spread: Recruits scatter more (~1.43x), Veterans shoot tighter (~0.75x)
-    const spreadMult = (1 / Math.max(0.55, sol.accuracy)) * (1 + sol.suppressed * 0.45);
+    // Accuracy spread: recruits scatter more, veterans shoot tighter, and
+    // suppression widens spread far more for low-tolerance soldiers
+    // (nervous recruit ~+95% at full suppression, calm veteran ~+30%).
+    const spreadMult = (1 / Math.max(0.55, sol.accuracy)) * (1 + sol.suppressed * (1.15 - tol));
 
     this.fireProjectile(
       sq.team,
@@ -3341,6 +3465,9 @@ export class RTSGameEngine {
     if (!lowMorale && !outOfAmmo && !surrounded) return 0;
 
     let rate = 0.2;
+    const alive = sq.soldiers.filter((s) => s.state === 'alive');
+    const avgCourage = alive.length > 0 ? alive.reduce((a, s) => a + s.courage, 0) / alive.length : 50;
+    rate *= Math.max(0.45, Math.min(1.05, 1.25 - avgCourage / 100));
     if (ratio >= 3.0) rate *= 2.5;
     else if (ratio >= 2.0) rate *= 1.65;
     if (sq.ammo <= 2) rate *= 1.8;
@@ -4026,7 +4153,17 @@ export class RTSGameEngine {
       return;
     }
 
-    const hasMedic = sq.soldiers.some((s) => s.state === 'alive' && s.role === 'medico');
+    const hasMedic =
+      sq.soldiers.some((s) => s.state === 'alive' && s.role === 'medico') ||
+      this.squads.some(
+        (other) =>
+          other.team === sq.team &&
+          !other.surrendered &&
+          other.embarkedVehicleId === null &&
+          other.soldiers.some(
+            (s) => s.state === 'alive' && s.role === 'medico' && Math.hypot(s.x - sol.x, s.y - sol.y) < 260
+          )
+      );
     if (hasMedic && sol.role !== 'medico' && Math.random() < 0.72) {
       sol.state = 'downed';
       sol.hp = 0;
@@ -4592,35 +4729,75 @@ export class RTSGameEngine {
     }
   }
 
-  private findNearestCover(x: number, y: number, radius: number, slotIndex: number): { x: number; y: number } | null {
+  // Nearest usable cover point within `radius` of (x, y): drawn/prefab
+  // trench, sandbag MG/AA post, urban building wall, barricade/crates/wreck.
+  // Scored by distance minus a quality bonus, and (when a squad anchor is
+  // given) leashed to 125px of the squad position so nobody abandons it.
+  private findNearestCover(
+    x: number,
+    y: number,
+    radius: number,
+    slotIndex: number,
+    anchorX?: number,
+    anchorY?: number
+  ): { x: number; y: number } | null {
+    let best: { x: number; y: number } | null = null;
+    let bestScore = Infinity;
+    const consider = (cx: number, cy: number, qualityBonus: number) => {
+      const d = Math.hypot(cx - x, cy - y);
+      if (d > radius + qualityBonus) return;
+      if (anchorX !== undefined && anchorY !== undefined && Math.hypot(cx - anchorX, cy - anchorY) > 125) return;
+      const score = d - qualityBonus;
+      if (score < bestScore) {
+        bestScore = score;
+        best = { x: cx, y: cy };
+      }
+    };
+
     for (const seg of this.trenchSegments) {
       if (seg.progress < 100) continue;
       const info = this.pointToSegmentInfo(x, y, seg.x1, seg.y1, seg.x2, seg.y2);
-      if (info.dist <= radius + 24) {
-        const slotT = Math.max(0.08, Math.min(0.92, ((slotIndex % 10) + 0.5) / 10));
-        return {
-          x: seg.x1 + (seg.x2 - seg.x1) * slotT,
-          y: seg.y1 + (seg.y2 - seg.y1) * slotT,
-        };
-      }
+      if (info.dist > radius + 30) continue;
+      // Slot along the trench near the projection, spread by soldier index
+      const segLen = Math.max(1, seg.length);
+      const along = ((slotIndex % 5) - 2) * 13;
+      const ux = (seg.x2 - seg.x1) / segLen;
+      const uy = (seg.y2 - seg.y1) / segLen;
+      consider(info.cx + ux * along, info.cy + uy * along, 30);
     }
+
     for (const b of this.buildings) {
-      if (b.kind === 'trincheira' && Math.hypot(b.x - x, b.y - y) <= radius + 36) {
+      if (b.progress < 100) continue;
+      if (b.kind === 'trincheira') {
         const offset = ((slotIndex % 5) - 2) * 14;
         const row = Math.floor(slotIndex / 5) * 10 - 5;
-        return { x: b.x + offset, y: b.y + row };
-      }
-    }
-    for (const p of this.props) {
-      if ((p.kind === 'barricade' || p.kind === 'tree' || p.kind === 'car') && Math.hypot(p.x - x, p.y - y) <= radius) {
+        consider(b.x + offset, b.y + row, 30);
+      } else if (b.kind === 'posto_mg' || b.kind === 'bunker_aa') {
+        // Sandbag ring around the post
         const a = (slotIndex * 1.15) % (Math.PI * 2);
-        const r = p.kind === 'tree' ? 19 : 22;
-        return { x: p.x + Math.cos(a) * r, y: p.y + Math.sin(a) * r };
+        const r = Math.max(b.width, b.height) * 0.5 + 12;
+        consider(b.x + Math.cos(a) * r, b.y + Math.sin(a) * r, 22);
       }
     }
-    return null;
-  }
 
+    for (const ub of this.urbanBuildings) {
+      if (ub.kind === 'praca' || ub.damageState === 'ruina') continue;
+      // Point just outside the nearest wall
+      const cx = Math.max(ub.x - ub.width * 0.5 - 12, Math.min(ub.x + ub.width * 0.5 + 12, x + ((slotIndex % 3) - 1) * 12));
+      const cy = Math.max(ub.y - ub.height * 0.5 - 12, Math.min(ub.y + ub.height * 0.5 + 12, y));
+      if (Math.abs(cx - ub.x) < ub.width * 0.5 + 6 && Math.abs(cy - ub.y) < ub.height * 0.5 + 6) continue;
+      consider(cx, cy, 18);
+    }
+
+    for (const p of this.props) {
+      if (p.kind !== 'barricade' && p.kind !== 'crates' && p.kind !== 'car' && p.kind !== 'car_wreck' && p.kind !== 'tree') continue;
+      const a = (slotIndex * 1.15) % (Math.PI * 2);
+      const r = p.kind === 'tree' ? 19 : 22;
+      consider(p.x + Math.cos(a) * r, p.y + Math.sin(a) * r, p.kind === 'tree' ? 8 : 16);
+    }
+
+    return best;
+  }
   private updateFogOfWar() {
     // Demote visible (2) to explored (1)
     for (let i = 0; i < this.fogPlayer.length; i++) {
