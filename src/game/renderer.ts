@@ -115,8 +115,8 @@ export class RTSRenderer {
     };
 
     // Fine grass, dry earth, and mud procedural noise layer (zero recognizable ellipses)
-    const nw = 560;
-    const nh = 326;
+    const nw = 1120;
+    const nh = 652;
     const noiseCanvas = document.createElement('canvas');
     noiseCanvas.width = nw;
     noiseCanvas.height = nh;
@@ -126,8 +126,8 @@ export class RTSRenderer {
       const data = img.data;
       for (let py = 0; py < nh; py++) {
         for (let px = 0; px < nw; px++) {
-          const nGrass = fbm(px * 0.055, py * 0.055, 11);
-          const nMud = fbm(px * 0.085 + 17.3, py * 0.085 - 9.1, 47);
+          const nGrass = fbm(px * 0.032, py * 0.032, 11);
+          const nMud = fbm(px * 0.05 + 17.3, py * 0.05 - 9.1, 47);
           const nFine = valueNoise(px * 0.68, py * 0.68, 93);
 
           // Base olive grass palette
@@ -3290,6 +3290,17 @@ export class RTSRenderer {
 
       ctx.restore();
       this.drawMiniBar(ctx, mx, my + 16, Math.min(90, seg.length * 0.65), pct / 100, seg.underFirePaused ? '#b85042' : '#c28b30');
+      ctx.fillStyle = 'rgba(22, 26, 20, 0.9)';
+      ctx.fillRect(mx - 52, my - 30, 104, 13);
+      ctx.fillStyle = '#e8dfc8';
+      ctx.font = 'bold 8px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(
+        seg.activeWorkers > 0 ? `CAVANDO ${Math.floor(pct)}% · ${seg.activeWorkers}` : `AGUARDANDO CAVADORES ${Math.floor(pct)}%`,
+        mx,
+        my - 23.5
+      );
       if (seg.underFirePaused) {
         ctx.fillStyle = 'rgba(112, 34, 28, 0.9)';
         ctx.fillRect(mx - 36, my - 24, 72, 11);
@@ -3470,16 +3481,16 @@ export class RTSRenderer {
     const h = engine.timeOfDay;
     let nightAlpha = 0;
     if (h >= 18.5 && h <= 24) {
-      nightAlpha = Math.min(0.36, ((h - 18.5) / 2.0) * 0.36);
+      nightAlpha = Math.min(0.22, ((h - 18.5) / 2.5) * 0.22);
     } else if (h >= 0 && h < 6) {
-      nightAlpha = Math.min(0.36, ((6 - h) / 2.0) * 0.36);
+      nightAlpha = Math.min(0.22, ((6 - h) / 2.5) * 0.22);
     }
 
     const viewW = width / cam.zoom + 40;
     const viewH = height / cam.zoom + 40;
 
     if (nightAlpha > 0.01) {
-      ctx.fillStyle = `rgba(12, 18, 30, ${nightAlpha})`;
+      ctx.fillStyle = `rgba(30, 44, 76, ${nightAlpha})`;
       ctx.fillRect(cam.x - viewW * 0.5, cam.y - viewH * 0.5, viewW, viewH);
     } else if (h >= 15.5 && h < 18.5) {
       // Subtle late-afternoon warm golden tint
@@ -3521,7 +3532,7 @@ export class RTSRenderer {
         const g = vCtx.createRadialGradient(cx, cy, r * 0.52, cx, cy, r);
         g.addColorStop(0, 'rgba(14, 12, 9, 0)');
         g.addColorStop(0.76, 'rgba(14, 12, 9, 0.12)');
-        g.addColorStop(1, 'rgba(10, 9, 7, 0.36)');
+        g.addColorStop(1, 'rgba(10, 9, 7, 0.22)');
         vCtx.fillStyle = g;
         vCtx.fillRect(0, 0, width, height);
       }

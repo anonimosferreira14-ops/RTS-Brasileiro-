@@ -686,10 +686,10 @@ export function GameHUD({
                 )}
 
                 {tab === 'infantaria' &&
-                  (Object.keys(SQUAD_TEMPLATES) as SquadKind[]).map((sk) => {
-                    const fpvFaction = sk === 'fpv_rebel' ? 'rebel' : engine.config.playerFaction;
+                  (Object.keys(SQUAD_TEMPLATES) as SquadKind[]).filter((sk) => sk !== 'fpv_rebel').map((sk) => {
+                    const fpvFaction = engine.config.playerFaction;
                     const tpl = getSquadTemplateForFaction(sk, fpvFaction);
-                    const fpvMeta = sk === 'fpv_squad' || sk === 'fpv_rebel' ? FPV_SQUAD_SPECS[fpvFaction] : null;
+                    const fpvMeta = sk === 'fpv_squad' ? FPV_SQUAD_SPECS[fpvFaction] : null;
                     const hasQuartel = hasCompleted('quartel');
                     const atCap = squadUsage.total >= squadUsage.cap;
                     const cantAfford = econ.supply < tpl.costSupply || econ.food < tpl.costFood;

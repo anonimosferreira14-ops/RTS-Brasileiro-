@@ -760,16 +760,25 @@ export class RTSGameEngine {
       if (selBuilders.length > 0) {
         for (const sq of selBuilders) this.assignSquadToTrench(sq, seg);
       } else {
-        const nearestIdle = this.squads.find(
-          (s) =>
-            s.team === 'player' &&
-            !s.surrendered &&
-            s.embarkedVehicleId === null &&
-            s.order === 'idle' &&
-            Math.hypot(s.x - midX, s.y - midY) < 420
-        );
-        if (nearestIdle) {
+        const candidates = this.squads
+          .filter(
+            (s) =>
+              s.team === 'player' &&
+              !s.surrendered &&
+              s.embarkedVehicleId === null &&
+              s.soldiers.some((sol) => sol.state === 'alive')
+          )
+          .sort((a, b) => {
+            const score = (s: Squad) =>
+              Math.hypot(s.x - midX, s.y - midY) -
+              (s.kind === 'engenharia' ? 260 : 0) -
+              (s.order === 'idle' ? 140 : 0);
+            return score(a) - score(b);
+          });
+        const nearestIdle = candidates[0];
+        if (nearestIdle && Math.hypot(nearestIdle.x - midX, nearestIdle.y - midY) < 1400) {
           this.assignSquadToTrench(nearestIdle, seg);
+          this.notify(`${nearestIdle.name} a caminho para cavar a trincheira.`, 'info');
         } else {
           this.notify('Traçado marcado! Envie soldados ou engenheiros para cavar a trincheira.', 'info');
         }
@@ -1633,7 +1642,7 @@ export class RTSGameEngine {
     if (this.paused || this.gameOver) return;
     const dt = Math.min(0.05, rawDt) * this.speedMultiplier;
     this.time += dt;
-    this.timeOfDay = (this.timeOfDay + dt * 0.018) % 24;
+    this.timeOfDay = (this.timeOfDay + dt * 0.008) % 24;
 
     this.updateEconomyAndBuildings(dt);
     this.updateFarms(dt);
@@ -1680,10 +1689,10 @@ export class RTSGameEngine {
       let factoryRatePerMin = 0;
       for (const _fab of fabricas) {
         if (econ.food > 0.5) {
-          const foodConsumed = Math.min(econ.food, (22 / 60) * dt);
+          const foodConsumed = Math.min(econ.food, (25 / 60) * dt);
           econ.food -= foodConsumed;
-          factoryRatePerMin += 70;
-          econ.supply = Math.min(econ.maxSupply, econ.supply + (70 / 60) * dt);
+          factoryRatePerMin += 25;
+          econ.supply = Math.min(econ.maxSupply, econ.supply + foodConsumed);
         }
       }
       econ.supplyIncomePerMin = Math.round(factoryRatePerMin + this.convoyRateTracker[team]);
@@ -1896,7 +1905,7 @@ export class RTSGameEngine {
         for (const sol of sq.soldiers) {
           if (sol.state !== 'alive') continue;
           const info = this.pointToSegmentInfo(sol.x, sol.y, seg.x1, seg.y1, seg.x2, seg.y2);
-          if (info.dist > 85) continue;
+          if (info.dist > 115) continue;
 
           const pauseThresh =
             sol.trait === 'nervoso'
@@ -2074,7 +2083,7 @@ export class RTSGameEngine {
             this.buildings.filter((b) => b.team === 'enemy' && b.kind === 'fazenda' && b.progress >= 100).length * 0.25
           : 1.0;
 
-      h.storedFood = Math.min(90, h.storedFood + dt * 5.6 * ownerBonus);
+      h.storedFood = Math.min(90, h.storedFood + dt * 1.7 * ownerBonus);
 
       // Convoy truck logic
       const t = farm.truck;
@@ -2155,22 +2164,20 @@ export class RTSGameEngine {
           const team = farm.ownerTeam as 'player' | 'enemy';
           const centerPoint = this.capturePoints.find((cp) => cp.id === 'B');
           const centerBonus = centerPoint?.owner === team ? 1.3 : 1.0;
-          const postBonus =
-            1.0 +
-            this.buildings.filter((b) => b.team === team && b.kind === 'fazenda' && b.progress >= 100).length * 0.2;
           const deliveredFood = Math.round(t.cargo);
-          const deliveredSupply = Math.round(t.cargo * 1.85 * centerBonus * postBonus);
+          // Physical chain only: cargo converts ~1:1, center B gives its stated +30%.
+          const deliveredSupply = Math.round(t.cargo * 0.9 * centerBonus);
 
           this.economy[team].food += deliveredFood;
           this.economy[team].supply = Math.min(
             this.economy[team].maxSupply,
             this.economy[team].supply + deliveredSupply
           );
-          this.convoyRateTracker[team] += deliveredSupply * 1.4;
+          this.convoyRateTracker[team] += deliveredSupply;
 
           if (team === 'player') {
             this.stats.foodHarvested += deliveredFood;
-            this.economy[team].foodIncomePerMin = Math.round(deliveredFood * 2.2);
+            this.economy[team].foodIncomePerMin = deliveredFood;
           }
           t.cargo = 0;
           t.state = 'to_farm';
@@ -2754,8 +2761,8 @@ export class RTSGameEngine {
           const stagger = row % 2 === 1 ? 8 : -5;
           const jitterX = Math.sin(seed) * 7.5;
           const jitterY = Math.cos(seed * 1.37) * 6.5;
-          const localX = (col - (cols - 1) / 2) * 19 + stagger + jitterX;
-          const localY = (row - 0.5) * 18 + jitterY;
+          const localX = (col - (cols - 1) / 2) * 23 + stagger + jitterX;
+          const localY = (row - 0.5) * 21 + jitterY;
           const cosA = Math.cos(moveAngle - Math.PI / 2);
           const sinA = Math.sin(moveAngle - Math.PI / 2);
           desiredX = sq.x + localX * cosA - localY * sinA;
@@ -2810,7 +2817,10 @@ export class RTSGameEngine {
         const sprinting = isMoving && (sq.isRetreating || sq.order === 'move');
 
         if (sdist > 3) {
-          const moveSpd = squadSpeed * (sprinting ? 1.2 : medic && downedList.length > 0 ? 0.9 : 1.08);
+          // Catch-up term: every living soldier keeps up with the squad center
+          // instead of trailing behind in a clump.
+          const catchUp = isMoving ? Math.min(70, sdist * 1.1) : 0;
+          const moveSpd = squadSpeed * (sprinting ? 1.25 : medic && downedList.length > 0 ? 0.9 : 1.12) + catchUp;
           const step = Math.min(sdist, moveSpd * dt);
           sol.x += (sdx / sdist) * step;
           sol.y += (sdy / sdist) * step;
@@ -2822,7 +2832,7 @@ export class RTSGameEngine {
             sol.action = sprinting ? 'running' : 'walking';
           }
         } else if (sq.garrisonTransition !== 'exiting') {
-          sol.action = 'idle';
+          sol.action = isMoving ? (sprinting ? 'running' : 'walking') : 'idle';
         }
 
         // Building / Trench digging worker animations when positioned on-site
@@ -2884,7 +2894,7 @@ export class RTSGameEngine {
           const dx = sb.x - sa.x;
           const dy = sb.y - sa.y;
           const d = Math.hypot(dx, dy);
-          const minDist = 12;
+          const minDist = 15;
           if (d < minDist) {
             const nx = d > 0.01 ? dx / d : Math.cos(a * 1.7);
             const ny = d > 0.01 ? dy / d : Math.sin(a * 1.7);
@@ -4109,7 +4119,7 @@ export class RTSGameEngine {
 
         if (pWeight > eWeight + rWeight) {
           cp.capturingTeam = 'player';
-          cp.progress = Math.min(100, cp.progress + dt * 15);
+          cp.progress = Math.min(100, cp.progress + dt * 9);
           if (cp.owner === 'enemy' && cp.progress >= -10) {
             cp.owner = 'rebel';
             this.notify(`${cp.name} neutralizado!`, 'info');
@@ -4126,7 +4136,7 @@ export class RTSGameEngine {
           }
         } else if (eWeight > pWeight + rWeight) {
           cp.capturingTeam = 'enemy';
-          cp.progress = Math.max(-100, cp.progress - dt * 15);
+          cp.progress = Math.max(-100, cp.progress - dt * 9);
           if (cp.owner === 'player' && cp.progress <= 10) {
             cp.owner = 'rebel';
             this.notify(`${cp.name} foi neutralizado pelo inimigo!`, 'warn');
@@ -4144,10 +4154,13 @@ export class RTSGameEngine {
         else if (cp.owner === 'enemy') enemyPoints++;
       }
 
+      // Ticket bleed ramps up: opening breathes (<=54 lost in first 6 min at 1-point
+      // deficit), then territorial control decides the match at a readable pace.
+      const bleedPerSec = this.time < 360 ? 0.15 : this.time < 900 ? 0.32 : 0.5;
       if (playerPoints > enemyPoints) {
-        this.enemyTickets = Math.max(0, this.enemyTickets - (playerPoints - enemyPoints) * 2.5 * dt);
+        this.enemyTickets = Math.max(0, this.enemyTickets - (playerPoints - enemyPoints) * bleedPerSec * dt);
       } else if (enemyPoints > playerPoints) {
-        this.playerTickets = Math.max(0, this.playerTickets - (enemyPoints - playerPoints) * 2.5 * dt);
+        this.playerTickets = Math.max(0, this.playerTickets - (enemyPoints - playerPoints) * bleedPerSec * dt);
       }
     } else {
       // Wave Defense Mode
