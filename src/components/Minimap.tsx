@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { RTSGameEngine } from '../game/engine';
-import { getRiverCenterX, MAIN_ROADS, WORLD_HEIGHT, WORLD_WIDTH } from '../game/mapGen';
+import { BRIDGES, getRiverCenterX, MAIN_ROADS, WORLD_HEIGHT, WORLD_WIDTH } from '../game/mapGen';
 import { CameraState } from '../game/renderer';
 
 interface MinimapProps {
@@ -28,13 +28,26 @@ export function Minimap({ engine, cam, viewportW, viewportH, onJumpCamera }: Min
           const sx = MINI_W / WORLD_WIDTH;
           const sy = MINI_H / WORLD_HEIGHT;
 
-          // Desaturated tactical radar background
-          ctx.fillStyle = '#1b211a';
+          // Fundo tático com zonas: campo, cidade central e bases legíveis
+          ctx.fillStyle = '#232b1e';
           ctx.fillRect(0, 0, MINI_W, MINI_H);
+          ctx.fillStyle = 'rgba(96, 92, 74, 0.55)';
+          ctx.fillRect(1900 * sx, 510 * sy, 1160 * sx, 1700 * sy); // cidade central
+          ctx.fillStyle = 'rgba(70, 96, 128, 0.35)';
+          ctx.beginPath(); ctx.arc(500 * sx, 1400 * sy, 580 * sx, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = 'rgba(128, 70, 64, 0.35)';
+          ctx.beginPath(); ctx.arc(4260 * sx, 1400 * sy, 580 * sx, 0, Math.PI * 2); ctx.fill();
+          // Quarteirões urbanos
+          ctx.fillStyle = 'rgba(196, 188, 168, 0.5)';
+          for (const ub of engine.urbanBuildings) {
+            if (ub.kind === 'praca') continue;
+            ctx.fillRect((ub.x - ub.width * 0.5) * sx, (ub.y - ub.height * 0.5) * sy,
+              Math.max(1.6, ub.width * sx), Math.max(1.4, ub.height * sy));
+          }
 
           // Main roads
-          ctx.strokeStyle = 'rgba(130, 124, 108, 0.28)';
-          ctx.lineWidth = 1.4;
+          ctx.strokeStyle = 'rgba(168, 160, 140, 0.55)';
+          ctx.lineWidth = 1.8;
           for (const r of MAIN_ROADS) {
             ctx.beginPath();
             ctx.moveTo(r.x1 * sx, r.y1 * sy);
@@ -53,18 +66,35 @@ export function Minimap({ engine, cam, viewportW, viewportH, onJumpCamera }: Min
           }
           ctx.stroke();
 
+          // Pontes sobre o rio
+          ctx.fillStyle = '#9aa0a2';
+          for (const b of BRIDGES) {
+            ctx.fillRect((b.x - b.width * 0.5) * sx, (b.y - 14) * sy, b.width * sx, Math.max(2, 28 * sy));
+          }
+
           // Farms
           for (const f of engine.farms) {
             ctx.fillStyle = '#685231';
             ctx.fillRect((f.x - f.width * 0.5) * sx, (f.y - f.height * 0.5) * sy, f.width * sx, f.height * sy);
           }
 
-          // Capture Points A/B/C
+          // Capture Points A/B/C com letra e anel do dono
+          ctx.font = 'bold 8px monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
           for (const cp of engine.capturePoints) {
-            ctx.fillStyle = cp.owner === 'player' ? '#60a5fa' : cp.owner === 'enemy' ? '#ef4444' : '#d9a441';
+            const col = cp.owner === 'player' ? '#60a5fa' : cp.owner === 'enemy' ? '#ef4444' : '#d9a441';
+            ctx.strokeStyle = col;
+            ctx.lineWidth = 1.4;
             ctx.beginPath();
-            ctx.arc(cp.x * sx, cp.y * sy, 3.6, 0, Math.PI * 2);
+            ctx.arc(cp.x * sx, cp.y * sy, 7, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.fillStyle = 'rgba(10, 12, 10, 0.85)';
+            ctx.beginPath();
+            ctx.arc(cp.x * sx, cp.y * sy, 5.4, 0, Math.PI * 2);
             ctx.fill();
+            ctx.fillStyle = col;
+            ctx.fillText(cp.id, cp.x * sx, cp.y * sy + 0.5);
           }
 
           // Drawn Trenches
@@ -135,9 +165,21 @@ export function Minimap({ engine, cam, viewportW, viewportH, onJumpCamera }: Min
           const vh = (viewportH / cam.zoom) * sy;
           const vx = cam.x * sx - vw * 0.5;
           const vy = cam.y * sy - vh * 0.5;
-          ctx.strokeStyle = 'rgba(255,255,255,0.88)';
-          ctx.lineWidth = 1.2;
+          ctx.strokeStyle = 'rgba(255,255,255,0.75)';
+          ctx.lineWidth = 1.1;
           ctx.strokeRect(vx, vy, vw, vh);
+          // Cantos reforçados do viewport + norte
+          ctx.strokeStyle = '#f0d98c';
+          ctx.lineWidth = 1.8;
+          const cl = 7;
+          ctx.beginPath();
+          for (const [cx, cy, dx, dy] of [[vx, vy, 1, 1], [vx + vw, vy, -1, 1], [vx, vy + vh, 1, -1], [vx + vw, vy + vh, -1, -1]] as const) {
+            ctx.moveTo(cx + dx * cl, cy); ctx.lineTo(cx, cy); ctx.lineTo(cx, cy + dy * cl);
+          }
+          ctx.stroke();
+          ctx.fillStyle = 'rgba(240, 217, 140, 0.9)';
+          ctx.font = 'bold 8px monospace';
+          ctx.fillText('N', MINI_W - 8, 8);
         }
       }
       anim = requestAnimationFrame(renderMini);
