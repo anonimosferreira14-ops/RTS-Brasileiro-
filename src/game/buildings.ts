@@ -179,7 +179,8 @@ export const BUILDING_SPECS: Record<BuildingKind, BuildingSpec> = {
     kind: 'posto_mg',
     name: 'Posto de Metralhadora',
     tab: 'defesa',
-    description: 'Casamata automática com metralhadora pesada contra infantaria.',
+    description:
+      'Casamata automática com metralhadora pesada contra infantaria. Munição finita (240 tiros): reabastece perto de Galpão/Quartel/Fábrica/FOB, de comboio ou com infantaria/engenharia ao lado.',
     costSupply: 110,
     costFood: 0,
     buildTime: 14,
@@ -188,12 +189,15 @@ export const BUILDING_SPECS: Record<BuildingKind, BuildingSpec> = {
     height: 46,
     sightRange: 290,
     allowsFrontlinePlacement: true,
+    turretMaxAmmo: 240,
+    turretAmmoLabel: 'tiros',
   },
   bunker_aa: {
     kind: 'bunker_aa',
     name: 'Bateria Antiaérea',
     tab: 'defesa',
-    description: 'Dispara mísseis terra-ar contra aeronaves e helicópteros inimigos.',
+    description:
+      'Dispara mísseis terra-ar contra aeronaves e helicópteros inimigos. Munição finita (24 mísseis): reabastece perto de Galpão/Quartel/Fábrica/FOB, de comboio ou com infantaria/engenharia ao lado.',
     costSupply: 185,
     costFood: 0,
     buildTime: 18,
@@ -203,6 +207,8 @@ export const BUILDING_SPECS: Record<BuildingKind, BuildingSpec> = {
     sightRange: 440,
     requires: ['fabrica_municao'],
     allowsFrontlinePlacement: true,
+    turretMaxAmmo: 24,
+    turretAmmoLabel: 'mísseis',
   },
 };
 

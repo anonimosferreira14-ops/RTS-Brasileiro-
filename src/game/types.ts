@@ -164,6 +164,8 @@ export interface BuildingSpec {
   sightRange: number;
   requires?: BuildingKind[];
   maxCount?: number;
+  turretMaxAmmo?: number; // finite ammunition for defensive structures (posto_mg / bunker_aa)
+  turretAmmoLabel?: string; // 'tiros' | 'mísseis'
   buildRadiusFromHQ?: number;
   cityOnly?: boolean;
   allowsFrontlinePlacement?: boolean;
@@ -347,6 +349,11 @@ export interface Building {
   selected: boolean;
   flood?: number; // 0..1 rainwater flooding (prefab 'trincheira' only)
   floodWarned?: boolean;
+  turretAmmo?: number; // remaining rounds/missiles (posto_mg / bunker_aa only)
+  turretMaxAmmo?: number;
+  turretAmmoLowWarned?: boolean;
+  turretAmmoEmptyWarned?: boolean;
+  turretResupplySource?: string | null; // label of the source currently feeding this post
   drainingWorkers?: number; // engineers currently draining this trench
   fobSupply?: FobSupplyState;
 }

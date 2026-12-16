@@ -118,6 +118,28 @@ export function GameHUD({
     (b) => b.team === 'player' && b.kind === 'base_avancada' && b.progress >= 100
   );
 
+  // Persistent, clickable alert chips (playtest legibility): only the states
+  // the player must act on, each jumping the camera to the problem.
+  const dryTurrets = engine.buildings.filter(
+    (b) =>
+      b.team === 'player' &&
+      b.progress >= 100 &&
+      (b.kind === 'posto_mg' || b.kind === 'bunker_aa') &&
+      (b.turretAmmo ?? 1) < 1
+  );
+  const lowTurrets = engine.buildings.filter(
+    (b) =>
+      b.team === 'player' &&
+      b.progress >= 100 &&
+      (b.kind === 'posto_mg' || b.kind === 'bunker_aa') &&
+      (b.turretAmmo ?? 0) >= 1 &&
+      (b.turretAmmo ?? 0) <= (b.turretMaxAmmo ?? 1) * 0.25
+  );
+  const floodedTrenches = engine.trenchSegments.filter((t) => t.team === 'player' && t.flood >= 0.55);
+  const floodedPrefab = engine.buildings.filter(
+    (b) => b.team === 'player' && b.kind === 'trincheira' && (b.flood ?? 0) >= 0.55
+  );
+
   const squadUsage = engine.getTeamSquadUsage('player');
   const activeBuilds = engine.buildings.filter((b) => b.team === 'player' && b.progress < 100);
   const queuedItems = engine.buildings
@@ -506,6 +528,45 @@ export function GameHUD({
             )}
           </div>
 
+          {(dryTurrets.length > 0 || lowTurrets.length > 0 || floodedTrenches.length + floodedPrefab.length > 0) && (
+            <div className="flex flex-wrap items-center justify-center gap-1.5">
+              {dryTurrets.length > 0 && (
+                <button
+                  onClick={() => onJumpCamera(dryTurrets[0].x, dryTurrets[0].y)}
+                  title="Posto defensivo sem munição não atira e fica vulnerável. Clique para ir até ele."
+                  className="bg-red-950/88 border border-red-400/60 px-2.5 py-0.5 text-[11px] font-mono-num font-bold text-red-100 cursor-pointer hover:border-red-300"
+                >
+                  {dryTurrets[0].name.toUpperCase()} SEM MUNIÇÃO{dryTurrets.length > 1 ? ` ×${dryTurrets.length}` : ''}
+                </button>
+              )}
+              {lowTurrets.length > 0 && (
+                <button
+                  onClick={() => onJumpCamera(lowTurrets[0].x, lowTurrets[0].y)}
+                  title="Munição do posto acabando. Clique para ir até ele."
+                  className="bg-amber-950/88 border border-amber-400/50 px-2.5 py-0.5 text-[11px] font-mono-num text-amber-100 cursor-pointer hover:border-amber-300"
+                >
+                  {lowTurrets[0].name.toUpperCase()} MUN BAIXA{lowTurrets.length > 1 ? ` ×${lowTurrets.length}` : ''}
+                </button>
+              )}
+              {floodedTrenches.length + floodedPrefab.length > 0 && (
+                <button
+                  onClick={() => {
+                    const seg = floodedTrenches[0];
+                    if (seg) onJumpCamera((seg.x1 + seg.x2) / 2, (seg.y1 + seg.y2) / 2);
+                    else if (floodedPrefab[0]) onJumpCamera(floodedPrefab[0].x, floodedPrefab[0].y);
+                  }}
+                  title="Trincheira alagada: moral e cobertura caem. Engenheiros drenam. Clique para ir até ela."
+                  className="bg-sky-950/88 border border-sky-400/50 px-2.5 py-0.5 text-[11px] font-mono-num text-sky-100 cursor-pointer hover:border-sky-300"
+                >
+                  TRINCHEIRA ALAGADA
+                  {floodedTrenches.length + floodedPrefab.length > 1
+                    ? ` ×${floodedTrenches.length + floodedPrefab.length}`
+                    : ''}
+                </button>
+              )}
+            </div>
+          )}
+
           {(activeBuilds.length > 0 || queuedItems.length > 0) && (
             <div className="bg-[#161916]/88 border border-white/15 px-3 py-1 text-[11px] font-mono-num flex flex-wrap items-center justify-center gap-3">
               {activeBuilds.map((b) => (
@@ -541,6 +602,7 @@ export function GameHUD({
             <div>
               <div className="flex items-baseline gap-1 font-mono-num">
                 <span className="text-base font-bold text-white leading-none">{Math.floor(econ.supply)}</span>
+                <span className="text-[10px] text-white/45">/{econ.maxSupply}</span>
                 <span className="text-[10px] text-[#a3e635]">+{econ.supplyIncomePerMin}/MIN</span>
               </div>
               <div className="text-[9px] text-white/55 uppercase tracking-wider">Supply</div>
@@ -729,11 +791,11 @@ export function GameHUD({
                         engine.callNationSupplyDrop('player');
                         onTickRefresh();
                       }}
-                      title="Requisitar carga nacional de emergência (40 Alimento → +170 Supply)"
+                      title="Requisitar carga nacional de emergência (60 Alimento → +120 Supply, recarga 90s, máx. 3)"
                       className="relative h-[86px] flex flex-col justify-between p-1.5 border bg-[#171a16]/88 border-white/15 hover:border-amber-400 text-[#eef2ec] cursor-pointer"
                     >
                       <div className="flex items-center justify-between text-[11px] font-mono-num">
-                        <span className="text-[#fbbf24] font-semibold">40a</span>
+                        <span className="text-[#fbbf24] font-semibold">60a</span>
                         <span className="text-[10px] text-white/60">
                           {econ.nationDropsUsed}/{econ.nationDropMax}
                         </span>
@@ -1081,6 +1143,26 @@ export function GameHUD({
               <span className="font-mono-num text-[11px] text-white/75">
                 HP {Math.round(selectedBuildings[0].hp)}/{selectedBuildings[0].maxHp}
               </span>
+              {(selectedBuildings[0].kind === 'posto_mg' || selectedBuildings[0].kind === 'bunker_aa') &&
+                (selectedBuildings[0].turretMaxAmmo ?? 0) > 0 && (
+                  <span
+                    className={`font-mono-num text-[11px] ${
+                      (selectedBuildings[0].turretAmmo ?? 0) < 1
+                        ? 'font-bold text-red-300'
+                        : (selectedBuildings[0].turretAmmo ?? 0) <= (selectedBuildings[0].turretMaxAmmo ?? 1) * 0.25
+                        ? 'font-bold text-amber-300'
+                        : 'text-[#d4c486]'
+                    }`}
+                  >
+                    Munição {Math.ceil(selectedBuildings[0].turretAmmo ?? 0)}/{selectedBuildings[0].turretMaxAmmo}{' '}
+                    {BUILDING_SPECS[selectedBuildings[0].kind].turretAmmoLabel}
+                    {(selectedBuildings[0].turretAmmo ?? 0) < 1
+                      ? ' · SEM MUNIÇÃO — não atira, vulnerável · FOB/comboio/infantaria ao lado'
+                      : selectedBuildings[0].turretResupplySource
+                      ? ` · reabastecendo: ${selectedBuildings[0].turretResupplySource}`
+                      : ''}
+                  </span>
+                )}
               {selectedBuildings[0].kind === 'base_avancada' && selectedBuildings[0].fobSupply && (
                 <span
                   className={`font-mono-num text-[11px] ${
@@ -1167,7 +1249,10 @@ export function GameHUD({
             <strong className="text-white">Progressão:</strong> Quartel (200 Sup) → Fábrica de Munição (250 Sup) → Oficina Blindada (300 Sup). Segurar o Centro B dá +30% por entrega.
           </p>
           <p className="text-white/80 leading-relaxed">
-            <strong className="text-white">Logística:</strong> munição não regenera sozinha — esquadrão sem munição não atira; reabasteça perto de Galpão, Quartel, Fábrica ou FOB abastecida. Blindado sem combustível anda em marcha lenta e reabastece no HQ, Oficina ou Galpão, consumindo o estoque de combustível.
+            <strong className="text-white">Logística:</strong> munição não regenera sozinha — esquadrão sem munição não atira; reabasteça perto de Galpão, Quartel, Fábrica ou FOB abastecida. Posto MG (240 tiros) e Bateria AA (24 mísseis) também têm munição finita: secos, não atiram e ficam vulneráveis; reabastecem perto dessas estruturas, de comboio ao lado ou com infantaria/engenharia junto ao posto (eles cedem da própria munição, guardando reserva). Blindado sem combustível anda em marcha lenta e reabastece no HQ, Oficina ou Galpão, consumindo o estoque de combustível.
+          </p>
+          <p className="text-white/80 leading-relaxed">
+            <strong className="text-white">Tickets:</strong> segurar menos pontos A/B/C sangra tickets por minuto (o número vermelho ao lado dos tickets); cada soldado morto custa 0,5 ticket e cada blindado perdido, 3 — preservar a tropa também ganha a partida.
           </p>
           <p className="text-white/80 leading-relaxed">
             <strong className="text-white">Atalhos:</strong> WASD/Setas movem câmera · Roda do mouse dá zoom · Teclas 1–7 selecionam esquadrões · Espaço pausa · Q arma Atacar-Movendo.

@@ -407,6 +407,13 @@ export class RTSGameEngine {
       flood: kind === 'trincheira' ? 0 : undefined,
       floodWarned: false,
       drainingWorkers: 0,
+      // Defensive posts are built with one full load included in the cost;
+      // after that every round/missile comes from the supply chain.
+      turretAmmo: spec.turretMaxAmmo,
+      turretMaxAmmo: spec.turretMaxAmmo,
+      turretAmmoLowWarned: false,
+      turretAmmoEmptyWarned: false,
+      turretResupplySource: null,
       fobSupply:
         kind === 'base_avancada'
           ? {
@@ -1074,21 +1081,25 @@ export class RTSGameEngine {
       }
       return false;
     }
-    if (econ.food < 40) {
+    // Emergency conversion, deliberately worse than it was (40 food -> 170
+    // supply every 55s let the player dump starting food for +340 supply in
+    // the first minute, a rush the AI never mirrors): now 60 -> 120 every
+    // 90s, still a real lifeline at 2:1 vs the factory's 1:1 over time.
+    if (econ.food < 60) {
       if (team === 'player') {
         tacticalAudio.playError();
-        this.notify('Requer 40 de Alimento para requisitar carga aérea nacional.', 'warn');
+        this.notify('Requer 60 de Alimento para requisitar carga aérea nacional.', 'warn');
       }
       return false;
     }
 
-    econ.food -= 40;
-    econ.supply = Math.min(econ.maxSupply, econ.supply + 170);
+    econ.food -= 60;
+    econ.supply = Math.min(econ.maxSupply, econ.supply + 120);
     econ.nationDropsUsed++;
-    econ.nationDropCooldown = 55;
+    econ.nationDropCooldown = 90;
     if (team === 'player') {
       tacticalAudio.playAlert();
-      this.notify(`Suprimento nacional entregue (+170 Supply). Restam ${econ.nationDropMax - econ.nationDropsUsed}.`, 'success');
+      this.notify(`Suprimento nacional entregue (+120 Supply). Restam ${econ.nationDropMax - econ.nationDropsUsed}.`, 'success');
     }
     return true;
   }
@@ -1986,6 +1997,7 @@ export class RTSGameEngine {
 
       // Decay recent physical convoy rate tracker smoothly (60s rolling average)
       this.convoyRateTracker[team] = Math.max(0, this.convoyRateTracker[team] * Math.exp(-dt / 45));
+      econ.foodIncomePerMin = Math.max(0, econ.foodIncomePerMin * Math.exp(-dt / 45));
 
       // Munition factories refine physically delivered Food -> extra Supply (NO passive free supply trickle!)
       let factoryRatePerMin = 0;
@@ -1993,7 +2005,9 @@ export class RTSGameEngine {
         if (econ.food > 0.5) {
           const foodConsumed = Math.min(econ.food, (20 / 60) * dt);
           econ.food -= foodConsumed;
-          factoryRatePerMin += 20;
+          // Display the rate actually refined (was a flat +20 even when the
+          // food stock ran dry mid-second and almost nothing was converted).
+          factoryRatePerMin += dt > 0 ? (foodConsumed / dt) * 60 : 0;
           econ.supply = Math.min(econ.maxSupply, econ.supply + foodConsumed);
         }
       }
@@ -2120,40 +2134,47 @@ export class RTSGameEngine {
         }
       }
 
-      // Defensive turrets (posto_mg & bunker_aa)
-      if (b.kind === 'posto_mg') {
+      // Defensive turrets (posto_mg & bunker_aa): finite ammunition, same
+      // rule for player and enemy AI. A dry post does not fire at all.
+      if (b.kind === 'posto_mg' || b.kind === 'bunker_aa') {
+        this.updateTurretAmmo(b, dt);
         b.fireCooldown = Math.max(0, b.fireCooldown - dt);
         if (b.fireCooldown <= 0) {
-          const droneTarget = this.fpvDrones.find(
-            (d) => this.areHostile(b.team, d.team) && Math.hypot(d.x - b.x, d.y - b.y) <= 295
-          );
-          if (droneTarget) {
-            b.fireCooldown = 0.22;
-            this.fireProjectile(b.team, b.x, b.y, droneTarget.x, droneTarget.y, 12, 0, 0, 'tracer_mg', true, undefined, droneTarget.id);
-          } else {
-            const target = this.findNearestGroundEnemy(b.team, b.x, b.y, 275 * (1 - 0.15 * this.rainIntensity));
-            if (target) {
-              b.fireCooldown = 0.25;
-              this.fireProjectile(b.team, b.x, b.y, target.x, target.y, 13, 3, 0, 'tracer_mg', false);
-            }
-          }
-        }
-      } else if (b.kind === 'bunker_aa') {
-        b.fireCooldown = Math.max(0, b.fireCooldown - dt);
-        if (b.fireCooldown <= 0) {
-          const airTarget = this.aircraft.find(
-            (a) => a.alive && this.areHostile(b.team, a.team) && Math.hypot(a.x - b.x, a.y - b.y) <= 490
-          );
-          if (airTarget) {
-            b.fireCooldown = 1.1;
-            this.fireProjectile(b.team, b.x, b.y, airTarget.x, airTarget.y, 48, 40, 22, 'aa_missile', true, airTarget.id);
-          } else {
+          if ((b.turretAmmo ?? 0) < 1) {
+            b.fireCooldown = 0.3; // dry: re-check soon, no free shots
+          } else if (b.kind === 'posto_mg') {
             const droneTarget = this.fpvDrones.find(
-              (d) => this.areHostile(b.team, d.team) && Math.hypot(d.x - b.x, d.y - b.y) <= 430
+              (d) => this.areHostile(b.team, d.team) && Math.hypot(d.x - b.x, d.y - b.y) <= 295
             );
             if (droneTarget) {
-              b.fireCooldown = 0.85;
-              this.fireProjectile(b.team, b.x, b.y, droneTarget.x, droneTarget.y, 32, 0, 12, 'aa_missile', true, undefined, droneTarget.id);
+              b.fireCooldown = 0.22;
+              b.turretAmmo = Math.max(0, (b.turretAmmo ?? 0) - 1);
+              this.fireProjectile(b.team, b.x, b.y, droneTarget.x, droneTarget.y, 12, 0, 0, 'tracer_mg', true, undefined, droneTarget.id);
+            } else {
+              const target = this.findNearestGroundEnemy(b.team, b.x, b.y, 275 * (1 - 0.15 * this.rainIntensity));
+              if (target) {
+                b.fireCooldown = 0.25;
+                b.turretAmmo = Math.max(0, (b.turretAmmo ?? 0) - 1);
+                this.fireProjectile(b.team, b.x, b.y, target.x, target.y, 13, 3, 0, 'tracer_mg', false);
+              }
+            }
+          } else {
+            const airTarget = this.aircraft.find(
+              (a) => a.alive && this.areHostile(b.team, a.team) && Math.hypot(a.x - b.x, a.y - b.y) <= 490
+            );
+            if (airTarget) {
+              b.fireCooldown = 1.1;
+              b.turretAmmo = Math.max(0, (b.turretAmmo ?? 0) - 1);
+              this.fireProjectile(b.team, b.x, b.y, airTarget.x, airTarget.y, 48, 40, 22, 'aa_missile', true, airTarget.id);
+            } else {
+              const droneTarget = this.fpvDrones.find(
+                (d) => this.areHostile(b.team, d.team) && Math.hypot(d.x - b.x, d.y - b.y) <= 430
+              );
+              if (droneTarget) {
+                b.fireCooldown = 0.85;
+                b.turretAmmo = Math.max(0, (b.turretAmmo ?? 0) - 1);
+                this.fireProjectile(b.team, b.x, b.y, droneTarget.x, droneTarget.y, 32, 0, 12, 'aa_missile', true, undefined, droneTarget.id);
+              }
             }
           }
         }
@@ -2252,6 +2273,166 @@ export class RTSGameEngine {
         }
       }
     }
+  }
+
+  // Finite ammunition for posto_mg (240 rounds, ~60s of sustained fire) and
+  // bunker_aa (24 missiles). Resupply mirrors the squad chain and is fully
+  // symmetric (enemy AI posts obey the same numbers): best single source
+  // wins, no stacking. Rates are % of the post's load per second.
+  //   supply hub (HQ/Galpão/Quartel/Fábrica, 240m)  9%/s, free like squads
+  //   stocked FOB (265m)                            9%/s, drains fobAmmo
+  //   farm/FOB convoy truck alongside (140m)        7%/s, eats truck cargo
+  //   Engenharia squad alongside (95m)              6%/s, paid from squad ammo
+  //   any other infantry alongside (95m)            3%/s, paid from squad ammo
+  // Squads keep a reserve (engenharia 25, others 40) so feeding a post never
+  // disarms its own defenders. Field resupply (everything except the hub)
+  // slows up to -35% in heavy rain: wet belts and missiles handled in mud.
+  private updateTurretAmmo(b: Building, dt: number) {
+    const max = b.turretMaxAmmo ?? 0;
+    if (max <= 0) return;
+    if (b.turretAmmo === undefined) b.turretAmmo = max;
+    const ratio = b.turretAmmo / max;
+
+    // One clear warning per dip (reset after a real resupply past 40%).
+    if (ratio > 0.4) {
+      b.turretAmmoLowWarned = false;
+      b.turretAmmoEmptyWarned = false;
+    } else if (b.turretAmmo < 1 && !b.turretAmmoEmptyWarned) {
+      b.turretAmmoEmptyWarned = true;
+      b.turretAmmoLowWarned = true;
+      this.spawnPing(b.x, b.y, '#e07b72');
+      if (b.team === 'player') {
+        tacticalAudio.playAlert();
+        this.notify(
+          `${b.name} SEM MUNIÇÃO — não atira e fica vulnerável. Reabasteça com FOB/comboio ao lado ou infantaria/engenharia junto ao posto.`,
+          'danger'
+        );
+      } else if (b.team === 'enemy' && this.isVisibleTo('player', b.x, b.y)) {
+        this.notify(`${b.name} inimiga sem munição — janela para avançar!`, 'success');
+      }
+    } else if (ratio <= 0.25 && !b.turretAmmoLowWarned) {
+      b.turretAmmoLowWarned = true;
+      if (b.team === 'player') {
+        this.notify(
+          `${b.name} com munição baixa (${Math.ceil(b.turretAmmo)}/${max}). Planeje FOB, comboio ou infantaria ao lado.`,
+          'warn'
+        );
+      }
+    }
+
+    if (b.turretAmmo >= max) {
+      b.turretResupplySource = null;
+      return;
+    }
+
+    const rainFactor = 1 - 0.35 * this.rainIntensity;
+    let ratePctPerSec = 0;
+    let source: string | null = null;
+    let pay: ((addedPct: number) => void) | null = null;
+    let maxAddedPct = Infinity;
+
+    const nearHub = this.buildings.some(
+      (hb) =>
+        hb.team === b.team &&
+        hb.progress >= 100 &&
+        (hb.kind === 'hq' || hb.kind === 'galpao' || hb.kind === 'quartel' || hb.kind === 'fabrica_municao') &&
+        Math.hypot(hb.x - b.x, hb.y - b.y) < 240
+    );
+    if (nearHub) {
+      ratePctPerSec = 9;
+      source = 'Galpão/Quartel';
+    } else {
+      const fob = this.buildings.find(
+        (fb) =>
+          fb.team === b.team &&
+          fb.kind === 'base_avancada' &&
+          fb.progress >= 100 &&
+          fb.fobSupply &&
+          !fb.fobSupply.supplyCut &&
+          fb.fobSupply.fobAmmo >= 15 &&
+          Math.hypot(fb.x - b.x, fb.y - b.y) <= 265
+      );
+      if (fob?.fobSupply) {
+        const fobSupply = fob.fobSupply;
+        ratePctPerSec = 9 * rainFactor;
+        source = 'FOB';
+        pay = (addedPct) => {
+          fobSupply.fobAmmo = Math.max(0, fobSupply.fobAmmo - addedPct * 0.22);
+        };
+      } else {
+        // Convoy truck alongside: farm truck with cargo, or the FOB truck
+        // hauling its load forward. The cargo it hands over is cargo that
+        // will not be delivered as food/supply — a real trade.
+        const farmTruck = this.farms.find(
+          (f) =>
+            f.ownerTeam === b.team &&
+            f.truck.state !== 'destroyed' &&
+            f.truck.cargo > 0.5 &&
+            Math.hypot(f.truck.x - b.x, f.truck.y - b.y) < 140
+        );
+        const fobTruck = this.buildings.find(
+          (fb) =>
+            fb.team === b.team &&
+            fb.kind === 'base_avancada' &&
+            fb.fobSupply &&
+            fb.fobSupply.truckState === 'to_fob' &&
+            fb.fobSupply.cargo > 0.5 &&
+            Math.hypot(fb.fobSupply.truckX - b.x, fb.fobSupply.truckY - b.y) < 140
+        );
+        if (farmTruck || fobTruck?.fobSupply) {
+          ratePctPerSec = 7 * rainFactor;
+          source = 'Comboio';
+          const cargoOf = () => (farmTruck ? farmTruck.truck.cargo : fobTruck!.fobSupply!.cargo);
+          maxAddedPct = cargoOf() / 0.045;
+          pay = (addedPct) => {
+            if (farmTruck) farmTruck.truck.cargo = Math.max(0, farmTruck.truck.cargo - addedPct * 0.045);
+            else if (fobTruck?.fobSupply)
+              fobTruck.fobSupply.cargo = Math.max(0, fobTruck.fobSupply.cargo - addedPct * 0.045);
+          };
+        } else {
+          // Infantry alongside hands over belts/missiles from its own stock.
+          const feeder = this.squads
+            .filter(
+              (sq) =>
+                sq.team === b.team &&
+                !sq.surrendered &&
+                sq.embarkedVehicleId === null &&
+                sq.soldiers.some((sol) => sol.state === 'alive') &&
+                Math.hypot(sq.x - b.x, sq.y - b.y) < 95 &&
+                sq.ammo > (sq.kind === 'engenharia' ? 25 : 40)
+            )
+            .sort((s1, s2) => {
+              const e1 = s1.kind === 'engenharia' ? 0 : 1;
+              const e2 = s2.kind === 'engenharia' ? 0 : 1;
+              return e1 - e2 || Math.hypot(s1.x - b.x, s1.y - b.y) - Math.hypot(s2.x - b.x, s2.y - b.y);
+            })[0];
+          if (feeder) {
+            const engineer = feeder.kind === 'engenharia';
+            const reserve = engineer ? 25 : 40;
+            const costPerPct = engineer ? 0.18 : 0.23;
+            ratePctPerSec = (engineer ? 6 : 3) * rainFactor;
+            source = engineer ? 'Engenharia' : 'Infantaria';
+            maxAddedPct = (feeder.ammo - reserve) / costPerPct;
+            pay = (addedPct) => {
+              feeder.ammo = Math.max(reserve, feeder.ammo - addedPct * costPerPct);
+            };
+          }
+        }
+      }
+    }
+
+    b.turretResupplySource = source;
+    if (ratePctPerSec <= 0) return;
+    const addedPct = Math.min(ratePctPerSec * dt, ((max - b.turretAmmo) / max) * 100, maxAddedPct);
+    if (addedPct <= 0) return;
+    b.turretAmmo = Math.min(max, b.turretAmmo + (addedPct / 100) * max);
+    if (pay) pay(addedPct);
+  }
+
+  // A dry defensive post cannot keep heads down: it takes +35% damage until
+  // resupplied. Detail with consequence, same for both sides.
+  private turretDamageMult(b: Building): number {
+    return (b.kind === 'posto_mg' || b.kind === 'bunker_aa') && (b.turretAmmo ?? 1) < 1 ? 1.35 : 1;
   }
 
   private updateFobSupplyLines(dt: number) {
@@ -2486,9 +2667,11 @@ export class RTSGameEngine {
           );
           this.convoyRateTracker[team] += deliveredSupply;
 
+          // Rolling food income (same decay as the supply tracker); was set
+          // to the raw cargo size for the player only and never decayed.
+          this.economy[team].foodIncomePerMin += deliveredFood;
           if (team === 'player') {
             this.stats.foodHarvested += deliveredFood;
-            this.economy[team].foodIncomePerMin = deliveredFood;
           }
           t.cargo = 0;
           t.state = 'to_farm';
@@ -3653,6 +3836,11 @@ export class RTSGameEngine {
         tacticalAudio.playExplosion();
         if (v.team === 'player') this.stats.playerVehiclesLost++;
         else if (v.team === 'enemy') this.stats.enemyVehiclesLost++;
+        // A lost vehicle costs 3 tickets (Fronteira), like 6 soldiers.
+        if (this.config.mode === 'fronteira') {
+          if (v.team === 'player') this.playerTickets = Math.max(0, this.playerTickets - 3);
+          else if (v.team === 'enemy') this.enemyTickets = Math.max(0, this.enemyTickets - 3);
+        }
         // Eject passengers with heavy damage
         for (const sqId of v.passengerSquadIds) {
           const sq = this.squads.find((s) => s.id === sqId);
@@ -4266,7 +4454,7 @@ export class RTSGameEngine {
     for (const b of this.buildings) {
       if (!this.areHostile(d.team, b.team)) continue;
       if (Math.hypot(b.x - d.x, b.y - d.y) <= d.splashRadius + 24) {
-        b.hp -= d.damage * 0.25;
+        b.hp -= d.damage * 0.25 * this.turretDamageMult(b);
       }
     }
   }
@@ -4548,7 +4736,7 @@ export class RTSGameEngine {
     for (const b of this.buildings) {
       if (!this.areHostile(attackerTeam, b.team)) continue;
       if (Math.abs(x - b.x) <= b.width * 0.55 && Math.abs(y - b.y) <= b.height * 0.55) {
-        b.hp -= Math.max(damage * 0.5, antiArmor * 0.65);
+        b.hp -= Math.max(damage * 0.5, antiArmor * 0.65) * this.turretDamageMult(b);
         return;
       }
     }
@@ -4599,7 +4787,7 @@ export class RTSGameEngine {
       if (!this.areHostile(attackerTeam, b.team)) continue;
       const d = Math.hypot(b.x - x, b.y - y);
       if (d <= radius + 35) {
-        b.hp -= Math.max(damage * 0.5, antiArmor * 0.8);
+        b.hp -= Math.max(damage * 0.5, antiArmor * 0.8) * this.turretDamageMult(b);
       }
     }
 
@@ -4626,6 +4814,7 @@ export class RTSGameEngine {
     if (sq.surrendered) {
       sol.state = 'dead';
       sol.hp = 0;
+      this.recordCasualty(sq.team); // was missing: prisoner deaths never hit the stats
       if (this.config.philosophy === 'implacavel') {
         let penalized = false;
         for (const ps of this.squads) {
@@ -4707,6 +4896,13 @@ export class RTSGameEngine {
     if (team === 'player') this.stats.playerSoldiersLost++;
     else if (team === 'enemy') this.stats.enemySoldiersLost++;
     else this.stats.rebelSoldiersLost++;
+    // Casualties cost tickets too (Fronteira only): 0.5 per soldier, so a
+    // human-wave stalemate at equal A/B/C points still bleeds toward an end
+    // and preserving veterans matters beyond morale. Rebels have no tickets.
+    if (this.config.mode === 'fronteira') {
+      if (team === 'player') this.playerTickets = Math.max(0, this.playerTickets - 0.5);
+      else if (team === 'enemy') this.enemyTickets = Math.max(0, this.enemyTickets - 0.5);
+    }
   }
 
   /** What a round lands on, for impact effects: river, concrete (paved road
@@ -4960,9 +5156,14 @@ export class RTSGameEngine {
         else if (cp.owner === 'enemy') enemyPoints++;
       }
 
-      // Ticket bleed ramps up: opening breathes (<=54 lost in first 6 min at 1-point
-      // deficit), then territorial control decides the match at a readable pace.
-      const bleedPerSec = this.time < 360 ? 0.15 : this.time < 900 ? 0.32 : 0.5;
+      // Ticket bleed ramps up: opening breathes (<=54 lost in first 6 min at
+      // 1-point deficit), then territory decides at a readable pace. Rates
+      // eased slightly (0.32->0.30 mid, 0.50->0.44 late) because casualties
+      // now also cost tickets (see recordCasualty): a 1-point deficit from
+      // t=0 bleeds out in ~26 min, and with the real capture delay plus
+      // casualty tickets a contested match lands in the 25-40 min window
+      // instead of stalemating forever at equal points.
+      const bleedPerSec = this.time < 360 ? 0.15 : this.time < 900 ? 0.3 : 0.44;
       this.playerTicketBleedPerMin = Math.max(0, enemyPoints - playerPoints) * bleedPerSec * 60;
       this.enemyTicketBleedPerMin = Math.max(0, playerPoints - enemyPoints) * bleedPerSec * 60;
       if (playerPoints > enemyPoints) {
@@ -5325,11 +5526,68 @@ export class RTSGameEngine {
       }
     }
 
+    // Dry defensive post far from a supply hub: send idle infantry to feed
+    // it from their own stock, exactly what the player must do. (The AA the
+    // AI builds by its city normally sits inside hub range and refills
+    // itself; this covers a post whose hub line was cut.)
+    const dryTurret = this.buildings.find(
+      (b) =>
+        b.team === 'enemy' &&
+        (b.kind === 'posto_mg' || b.kind === 'bunker_aa') &&
+        b.progress >= 100 &&
+        (b.turretMaxAmmo ?? 0) > 0 &&
+        (b.turretAmmo ?? 0) < (b.turretMaxAmmo ?? 1) * 0.25 &&
+        !this.buildings.some(
+          (hb) =>
+            hb.team === 'enemy' &&
+            hb.progress >= 100 &&
+            (hb.kind === 'hq' || hb.kind === 'galpao' || hb.kind === 'quartel' || hb.kind === 'fabrica_municao') &&
+            Math.hypot(hb.x - b.x, hb.y - b.y) < 240
+        )
+    );
+    if (dryTurret) {
+      const feeder =
+        enemySquads.find(
+          (s) =>
+            s.kind === 'engenharia' &&
+            s.order === 'idle' &&
+            s.embarkedVehicleId === null &&
+            s.garrisonId === null &&
+            s.ammo > 45 &&
+            aliveOf(s) > 2
+        ) ||
+        enemySquads.find(
+          (s) =>
+            s.order === 'idle' &&
+            s.embarkedVehicleId === null &&
+            s.garrisonId === null &&
+            s.ammo > 55 &&
+            aliveOf(s) > 2
+        );
+      if (feeder && Math.hypot(feeder.x - dryTurret.x, feeder.y - dryTurret.y) > 80) {
+        feeder.targetX = dryTurret.x + 45;
+        feeder.targetY = dryTurret.y + 30;
+        feeder.order = 'move';
+        feeder.targetBuildingId = null;
+        feeder.targetTrenchId = null;
+      }
+    }
+
     let garrisonsOrdered = 0;
     for (let i = 0; i < enemySquads.length; i++) {
       const sq = enemySquads[i];
       if (sq.order !== 'idle' || sq.isRetreating || fallingBack.has(sq.id)) continue;
       if (sq.embarkedVehicleId !== null || sq.garrisonId !== null) continue;
+      // Hold position while feeding a not-yet-full defensive post.
+      const feedingPost = this.buildings.some(
+        (b) =>
+          b.team === 'enemy' &&
+          (b.kind === 'posto_mg' || b.kind === 'bunker_aa') &&
+          b.progress >= 100 &&
+          (b.turretAmmo ?? 0) < (b.turretMaxAmmo ?? 0) * 0.9 &&
+          Math.hypot(sq.x - b.x, sq.y - b.y) < 95
+      );
+      if (feedingPost) continue;
       const dest =
         i % 3 === 2 && candidates.length > 1 && candidates[1].defenders <= 12 ? candidates[1] : priorityTarget;
 

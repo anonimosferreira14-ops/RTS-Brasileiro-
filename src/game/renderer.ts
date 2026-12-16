@@ -3617,6 +3617,36 @@ export class RTSRenderer {
       }
     }
 
+    // Finite turret ammunition: amber bar over the post (red at <=25%),
+    // with a plain tag when it cannot fire. Enemy posts only reach here
+    // when visible through fog, so the tag is honest intel.
+    if (
+      b.progress >= 100 &&
+      (b.kind === 'posto_mg' || b.kind === 'bunker_aa') &&
+      (b.turretMaxAmmo ?? 0) > 0
+    ) {
+      const ammoRatio = Math.max(0, Math.min(1, (b.turretAmmo ?? 0) / (b.turretMaxAmmo ?? 1)));
+      this.drawMiniBar(
+        ctx,
+        0,
+        -b.height * 0.5 - 9,
+        b.width * 0.8,
+        ammoRatio,
+        ammoRatio <= 0.25 ? '#c0392b' : '#c9a646'
+      );
+      if ((b.turretAmmo ?? 0) < 1 || ammoRatio <= 0.25) {
+        const label = (b.turretAmmo ?? 0) < 1 ? 'SEM MUNIÇÃO' : 'MUN BAIXA';
+        ctx.font = 'bold 8px "JetBrains Mono", monospace';
+        const tw = ctx.measureText(label).width + 12;
+        ctx.fillStyle = (b.turretAmmo ?? 0) < 1 ? 'rgba(116, 36, 30, 0.92)' : 'rgba(94, 70, 24, 0.92)';
+        ctx.fillRect(-tw * 0.5, -b.height * 0.5 - 23, tw, 12);
+        ctx.fillStyle = '#f5deda';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, 0, -b.height * 0.5 - 17);
+      }
+    }
+
     if (b.selected) {
       this.drawSelectionBrackets(ctx, b.width + 20, b.height + 20);
     }
