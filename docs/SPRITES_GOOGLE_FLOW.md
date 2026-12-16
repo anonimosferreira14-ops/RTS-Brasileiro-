@@ -366,3 +366,12 @@ direções geradas; as outras 3 saem do espelho).
   folha de morte.
 - Lama tratada: poças menores e discretas (blur + contraste -55%)
   e alpha/escala menores no bake, sem denunciar repetição.
+
+## Atirar + cobertura por nação (16/12/2026)
+
+- Atirar 4 quadros normalizados (mira, clarão, recuo/fumaça,
+  volta) nas 4 nações, com clarão procedural, cápsula ejetada e
+  fumaça no renderer por cima da folha.
+- Cobertura 4 quadros (agachado, levanta, atira, volta agachado):
+  fuzileiro em cobertura/agachado fica no quadro 0, levanta quando
+  o cooldown fecha, clarão no tiro e volta em seguida.

@@ -561,7 +561,7 @@ function candidatesForAir(
  *  gerado; sudoeste sai espelhado. Direção norte não usa animação
  *  (quem chama decide) para não mostrar frente andando de costas. */
 export function getAnimSprite(
-  anim: 'andar' | 'atirar' | 'agachar' | 'render' | 'cavar' | 'morrer',
+  anim: 'andar' | 'atirar' | 'agachar' | 'render' | 'cavar' | 'morrer' | 'cobertura',
   frameIndex: number,
   angle: number,
   faction: FactionId | 'rebel' = 'brasil'

@@ -6337,9 +6337,20 @@ export class RTSRenderer {
       let animSprite = null as ReturnType<typeof getAnimSprite>;
       // Caminhada por nacao (4 quadros sem mancar); demais animacoes
       // de quadro seguem brasileiras.
-      if (sq.faction !== 'rebel' && sol.role === 'fuzileiro' && isMoving && !isCarrying && aimY > -0.35 && !inTrench) {
-        const ph = ((sol.walkPhase % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
-        animSprite = getAnimSprite('andar', Math.floor(ph / (Math.PI / 2)) % 4, sol.angle, sq.faction);
+      if (sq.faction !== 'rebel' && sol.role === 'fuzileiro' && aimY > -0.35 && !inTrench) {
+        if (isMoving && !isCarrying) {
+          const ph = ((sol.walkPhase % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+          animSprite = getAnimSprite('andar', Math.floor(ph / (Math.PI / 2)) % 4, sol.angle, sq.faction);
+        } else if ((sol.inCover || sol.crouched) && !isDigging && !isBuilding && !isDragging) {
+          // Cobertura: agachado -> levanta -> atira (clarão) -> volta.
+          const frame =
+            sol.recoilTimer > 0.1 ? 2 : sol.recoilTimer > 0.03 ? 3 : sol.fireCooldown < 0.3 ? 1 : 0;
+          animSprite = getAnimSprite('cobertura', frame, sol.angle, sq.faction);
+        } else if (isFiring) {
+          // Atirar: mira -> clarão -> recuo/fumaça -> volta.
+          const frame = sol.recoilTimer > 0.12 ? 1 : sol.recoilTimer > 0.05 ? 2 : 3;
+          animSprite = getAnimSprite('atirar', frame, sol.angle, sq.faction);
+        }
       }
       if (!animSprite && sq.faction === 'brasil' && sol.role === 'fuzileiro' && aimY > -0.35 && !inTrench) {
         if (isSurrendered) {
@@ -6406,7 +6417,7 @@ export class RTSRenderer {
         ctx.strokeStyle = 'rgba(10,10,8,0.7)';
         ctx.lineWidth = 0.55;
         ctx.stroke();
-        if (!animSprite && sol.recoilTimer > 0.085) {
+        if (sol.recoilTimer > 0.085) {
           const tipX = aimX * targetH * 0.62;
           const tipY = trenchSink - targetH * 0.68 + aimY * targetH * 0.3;
           const fs = 2.5 * scale + (sol.recoilTimer / 0.18) * 2.3 * scale;
@@ -6417,6 +6428,14 @@ export class RTSRenderer {
           ctx.fillStyle = '#fef3c7';
           ctx.beginPath();
           ctx.arc(tipX, tipY, fs * 0.28, 0, Math.PI * 2);
+          ctx.fill();
+          // Cápsula ejetada + fio de fumaça da boca do cano.
+          const shellT = 1 - sol.recoilTimer / 0.18;
+          ctx.fillStyle = '#d9a441';
+          ctx.fillRect(tipX - aimX * 14 + shellT * 7, tipY - 6 - shellT * 9 + shellT * shellT * 12, 2.6, 1.4);
+          ctx.fillStyle = `rgba(190,190,185,${0.35 * (1 - shellT)})`;
+          ctx.beginPath();
+          ctx.arc(tipX + aimX * (6 + shellT * 10), tipY - 2 - shellT * 7, 2 + shellT * 4, 0, Math.PI * 2);
           ctx.fill();
         }
         ctx.restore(); // soldier (sprite)

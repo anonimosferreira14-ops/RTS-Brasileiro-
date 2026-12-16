@@ -601,6 +601,30 @@ def main():
 
     process_batch4(keys)
 
+    # Atirar + cobertura por nacao, normalizados p/ 4 quadros e
+    # altura igualada: atirar [mira, clarão, recuo/fumaça, volta];
+    # cobertura [agachado, levanta, atira, volta agachado].
+    for src, nation, n, picks in [
+        ('Soldier_shooting_sprite_animation_fd85bbfb.png', 'brasil', 5, [0, 1, 2, 4]),
+        ('Soldier_animation_shooting_sprit__52da8a3e.png', 'eua', 4, [0, 1, 2, 3]),
+        ('Russian_soldier_shooting_animati__59683092.png', 'russia', 5, [0, 2, 3, 4]),
+        ('Soldier_shooting_sprite_animation_282b6d17.png', 'china', 4, [0, 1, 2, 3]),
+    ]:
+        img = chroma_key(Image.open(os.path.join(SRC, src)))
+        cells = extract_cells(img, n)
+        keys.append(save(make_sheet([cells[i] for i in picks], 260, 220, target_h=200),
+                         f'{nation}/anim-atirar_sudeste.png'))
+    for src, nation, n, picks in [
+        ('Soldado_do_Brasil_anima__o_cober__055ef412.png', 'brasil', 4, [0, 1, 2, 3]),
+        ('Sprite_animation_for_US_soldier_8bdf2e2d.png', 'eua', 5, [0, 1, 2, 4]),
+        ('Sprite_animation_of_soldier_cove__07fc7183.png', 'russia', 4, [0, 1, 2, 3]),
+        ('Generating_sprite_animation_frames_23c0471c.png', 'china', 4, [0, 1, 2, 3]),
+    ]:
+        img = chroma_key(Image.open(os.path.join(SRC, src)))
+        cells = extract_cells(img, n)
+        keys.append(save(make_sheet([cells[i] for i in picks], 260, 220, target_h=200),
+                         f'{nation}/anim-cobertura_sudeste.png'))
+
     # Morte 5 quadros por nacao (em pe -> caindo -> corpo no chao).
     # Escala comum por folha normalizada pela altura do quadro 0
     # (China veio menor), sem esticar o corpo deitado.
