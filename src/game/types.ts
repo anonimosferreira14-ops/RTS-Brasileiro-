@@ -288,6 +288,19 @@ export interface Vehicle {
   order: 'idle' | 'move' | 'attack_move';
 }
 
+export interface VehicleWreck {
+  id: number;
+  team: TeamId;
+  faction: FactionId | 'rebel';
+  spec: VehicleSpec;
+  x: number;
+  y: number;
+  angle: number;
+  turretAngle: number;
+  age: number; // seconds since death (fire -> smoulder -> fade)
+  maxAge: number;
+}
+
 export interface FobSupplyState {
   truckX: number;
   truckY: number;
@@ -470,7 +483,8 @@ export interface Particle {
   alpha: number;
   life: number;
   maxLife: number;
-  kind: 'dust' | 'smoke' | 'spark' | 'explosion' | 'heal' | 'ring' | 'splash' | 'mud';
+  kind: 'dust' | 'smoke' | 'spark' | 'explosion' | 'heal' | 'ring' | 'splash' | 'mud' | 'debris';
+  seed?: number; // stable per-particle variation for the renderer
 }
 
 export interface SmokeCloud {

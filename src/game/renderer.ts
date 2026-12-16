@@ -5,6 +5,7 @@ import {
   BRIDGES,
   getRiverCenterX,
   isOnRoad,
+  roadSurfaceAt,
   isPointInRiver,
   MAIN_ROADS,
   RIVER_WIDTH,
@@ -1036,6 +1037,11 @@ export class RTSRenderer {
     const viewHalfH = (height * 0.5) / cam.zoom + 180;
     const inView = (x: number, y: number, pad = 120) =>
       Math.abs(x - cam.x) <= viewHalfW + pad && Math.abs(y - cam.y) <= viewHalfH + pad;
+    // Round I: dusk/night factor for headlights (0 day .. 1 full night)
+    const tod = engine.timeOfDay;
+    const nightFactor =
+      tod >= 18.2 ? Math.min(1, (tod - 18.2) / 1.6) : tod <= 6.4 ? Math.min(1, (6.4 - tod) / 1.6) : 0;
+    const vehicleEnv = { wet: engine.groundWetness, rain: engine.rainIntensity, night: nightFactor };
 
     // 1. Baked terrain, blitted only for the visible world rect (the full
     // 4800x2800 canvas was redrawn every frame even at high zoom).
@@ -1169,7 +1175,7 @@ export class RTSRenderer {
         ctx.textAlign = 'center';
         ctx.fillText(farm.name, farm.x, farm.y - farm.height * 0.5 - 13);
 
-        this.drawHarvester(ctx, farm.harvester.x, farm.harvester.y, farm.harvester.angle, engine.time);
+        this.drawHarvester(ctx, farm.harvester.x, farm.harvester.y, farm.harvester.angle, engine.time, engine.groundWetness);
       }
       if (
         farm.truck.state !== 'destroyed' &&
@@ -1184,7 +1190,14 @@ export class RTSRenderer {
           farm.truck.cargo,
           farm.truck.maxCargo,
           farm.truck.hp,
-          farm.truck.maxHp
+          farm.truck.maxHp,
+          {
+            moving: farm.truck.state === 'to_base' || farm.truck.state === 'to_farm',
+            wet: engine.groundWetness,
+            night: nightFactor,
+            time: engine.time,
+            ownerColor: farm.ownerTeam === 'player' ? '#4a729c' : farm.ownerTeam === 'enemy' ? '#9c3e3a' : '#a87028',
+          }
         );
       }
     }
@@ -1208,7 +1221,14 @@ export class RTSRenderer {
           fs.cargo,
           fs.maxCargo,
           fs.truckHp,
-          fs.truckMaxHp
+          fs.truckMaxHp,
+          {
+            moving: fs.truckState === 'to_fob' || fs.truckState === 'to_city',
+            wet: engine.groundWetness,
+            night: nightFactor,
+            time: engine.time,
+            ownerColor: b.team === 'player' ? '#4a729c' : '#9c3e3a',
+          }
         );
       }
     }
@@ -1241,6 +1261,19 @@ export class RTSRenderer {
       if (!inView(b.x, b.y, 160)) continue;
       if (b.team !== 'player' && !engine.isVisibleTo('player', b.x, b.y)) continue;
       this.drawMilitaryBuilding(ctx, b, engine.time);
+      if (b.progress >= 100 && b.hp < b.maxHp * 0.68 && b.kind !== 'trincheira') {
+        ctx.save();
+        ctx.translate(b.x, b.y - b.height * 0.22);
+        this.drawDamageSmokeFire(
+          ctx,
+          engine.time,
+          b.id * 197 + 13,
+          (0.68 - b.hp / b.maxHp) / 0.68,
+          Math.max(1, b.width / 90),
+          this.currentZoom >= 0.42
+        );
+        ctx.restore();
+      }
     }
 
     // 9. Civilians (patrolling, working, fleeing)
@@ -1280,7 +1313,12 @@ export class RTSRenderer {
       this.drawSquad(ctx, sq, engine.time);
     }
 
-    // 11. Vehicles
+    // 11. Vehicle wrecks (burnt hulls left on the field), then live vehicles
+    for (const wreck of engine.vehicleWrecks) {
+      if (!inView(wreck.x, wreck.y, 90)) continue;
+      if (wreck.team !== 'player' && !engine.isVisibleTo('player', wreck.x, wreck.y)) continue;
+      this.drawVehicleWreck(ctx, wreck, engine.time);
+    }
     for (const v of engine.vehicles) {
       if (!inView(v.x, v.y, 80)) continue;
       const visible = v.team === 'player' || engine.isVisibleTo('player', v.x, v.y);
@@ -1299,7 +1337,7 @@ export class RTSRenderer {
         ctx.restore();
       }
 
-      this.drawVehicle(ctx, v, engine.time);
+      this.drawVehicle(ctx, v, engine.time, vehicleEnv);
     }
 
     // 12. Trees & Palms
@@ -1309,106 +1347,13 @@ export class RTSRenderer {
       this.drawTree(ctx, p.x, p.y, p.kind, p.scale, p.color, p.rotation);
     }
 
-    // 13. Smokes, Projectiles & Particles
-    for (const sm of engine.smokes) {
-      if (!inView(sm.x, sm.y, sm.radius)) continue;
-      const alpha = Math.min(0.68, (sm.life / sm.maxLife) * 0.8);
-      ctx.fillStyle = `rgba(182, 184, 178, ${alpha * 0.45})`;
-      ctx.beginPath();
-      ctx.arc(sm.x, sm.y, sm.radius, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = `rgba(164, 166, 160, ${alpha * 0.55})`;
-      ctx.beginPath();
-      ctx.arc(sm.x - sm.radius * 0.12, sm.y - sm.radius * 0.08, sm.radius * 0.65, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
+    // 13. Smokes, Projectiles & Particles (Round I layered effects)
     for (const pr of engine.projectiles) {
       if (!inView(pr.x, pr.y, 50)) continue;
       this.drawProjectile(ctx, pr, engine.time, engine.rainIntensity);
     }
 
-    for (const pt of engine.particles) {
-      if (!inView(pt.x, pt.y, 60)) continue;
-      const t = 1 - pt.life / pt.maxLife;
-      const r = pt.size + (pt.endSize - pt.size) * t;
-      const a = pt.alpha * (1 - t);
-      ctx.save();
-      if (pt.kind === 'ring') {
-        ctx.strokeStyle = pt.color;
-        ctx.globalAlpha = a;
-        ctx.lineWidth = 2.0;
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
-        ctx.stroke();
-      } else if (pt.kind === 'splash') {
-        // Water crown: expanding flat ring + bright droplet core
-        ctx.strokeStyle = pt.color;
-        ctx.globalAlpha = a;
-        ctx.lineWidth = 1.3;
-        ctx.beginPath();
-        ctx.ellipse(pt.x, pt.y, Math.max(1.5, r), Math.max(1, r * 0.45), 0, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.fillStyle = '#d7e6e8';
-        ctx.globalAlpha = a * 0.8;
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y - r * 0.35, Math.max(0.8, r * 0.22), 0, Math.PI * 2);
-        ctx.fill();
-      } else if (pt.kind === 'mud') {
-        // Heavy mud clod: dark blob, no soft dust halo
-        ctx.fillStyle = pt.color;
-        ctx.globalAlpha = Math.min(1, a * 1.3);
-        ctx.beginPath();
-        ctx.ellipse(pt.x, pt.y, Math.max(1, r * 0.8), Math.max(0.8, r * 0.55), 0.4, 0, Math.PI * 2);
-        ctx.fill();
-      } else if (pt.kind === 'spark') {
-        // Crisp 4-point muzzle/impact flash
-        ctx.translate(pt.x, pt.y);
-        ctx.globalAlpha = Math.min(1, a * 1.15);
-        ctx.fillStyle = '#ea580c';
-        ctx.beginPath();
-        ctx.arc(0, 0, Math.max(1.5, r * 0.9), 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#fef08a';
-        const spike = Math.max(2.5, r * 1.65);
-        ctx.beginPath();
-        ctx.moveTo(-spike, 0);
-        ctx.lineTo(0, -spike * 0.38);
-        ctx.lineTo(spike, 0);
-        ctx.lineTo(0, spike * 0.38);
-        ctx.closePath();
-        ctx.fill();
-        ctx.beginPath();
-        ctx.moveTo(0, -spike);
-        ctx.lineTo(spike * 0.38, 0);
-        ctx.lineTo(0, spike);
-        ctx.lineTo(-spike * 0.38, 0);
-        ctx.closePath();
-        ctx.fill();
-      } else if (pt.kind === 'explosion') {
-        ctx.globalAlpha = a * 0.45;
-        ctx.fillStyle = '#241e19';
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y, Math.max(2, r * 1.18), 0, Math.PI * 2);
-        ctx.fill();
-        ctx.globalAlpha = a;
-        ctx.fillStyle = pt.color;
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y, Math.max(1.5, r * 0.72), 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#fef3c7';
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y, Math.max(1, r * 0.34), 0, Math.PI * 2);
-        ctx.fill();
-      } else {
-        ctx.fillStyle = pt.color;
-        ctx.globalAlpha = a;
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y, Math.max(1, r), 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.restore();
-    }
+    this.drawSmokesAndParticles(ctx, engine, inView);
 
     // 14. FPV Drones & Aircraft
     for (const drone of engine.fpvDrones) {
@@ -1419,6 +1364,7 @@ export class RTSRenderer {
     }
 
     for (const air of engine.aircraft) {
+      if (!inView(air.x, air.y, 220)) continue;
       this.drawAircraft(ctx, air, engine.time);
     }
 
@@ -1817,36 +1763,155 @@ export class RTSRenderer {
     ctx.restore();
   }
 
-  private drawHarvester(ctx: CanvasRenderingContext2D, x: number, y: number, angle: number, time: number) {
+  // Round I: harvester + supply truck polished to the vehicle standard —
+  // bigger, animated wheels/reel, cargo that reads, dust/chaff and mud by
+  // soil wetness, headlights at night, damage smoke when shot up.
+  private drawHarvester(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    angle: number,
+    time: number,
+    wet: number
+  ) {
     ctx.save();
     ctx.translate(x, y);
     ctx.rotate(angle);
-    this.castShadowRect(ctx, -16, -12, 37, 24, 11, angle, 0.42);
+    this.castShadowRect(ctx, -24, -16, 54, 34, 13, angle, 0.44);
+    // Chaff/dust plume behind the header, darker when the soil is soaked
+    for (let i = 0; i < 4; i++) {
+      const phase = (time * 1.7 + i * 0.25) % 1;
+      ctx.fillStyle = wet > 0.3 ? `rgba(86, 70, 46, ${(1 - phase) * 0.34})` : `rgba(178, 152, 96, ${(1 - phase) * 0.3})`;
+      ctx.beginPath();
+      ctx.arc(-26 - phase * 24, (i - 1.5) * 7 + Math.sin(time * 6 + i) * 2, 3.6 + phase * 6.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // Wheels: big driven fronts, small steered rears, tread marks scrolling
+    const wheel = (wx: number, wy: number, r: number, steer: number) => {
+      ctx.save();
+      ctx.translate(wx, wy);
+      ctx.rotate(steer);
+      ctx.fillStyle = '#171816';
+      ctx.strokeStyle = '#0b0c0b';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(-r, -3.4, r * 2, 6.8, 3);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#35372f';
+      const off = (time * 26) % 4.4;
+      for (let tx = -r - 4.4 + off; tx < r; tx += 4.4) ctx.fillRect(tx, -3.4, 2, 6.8);
+      ctx.fillStyle = '#7a6a34';
+      ctx.beginPath();
+      ctx.arc(0, 0, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    };
+    wheel(12, -16.5, 8.4, 0);
+    wheel(12, 16.5, 8.4, 0);
+    wheel(-17, -14.5, 5.6, Math.sin(time * 0.7) * 0.14);
+    wheel(-17, 14.5, 5.6, Math.sin(time * 0.7) * 0.14);
 
-    // Wheels
-    ctx.fillStyle = '#181816';
-    ctx.fillRect(-12, -12, 8, 24);
-    ctx.fillRect(2, -12, 8, 24);
-
-    // Header reel
-    ctx.fillStyle = '#9c591f';
-    ctx.fillRect(14, -14, 7, 28);
-    ctx.fillStyle = '#b98b2e';
-    const reelShift = Math.sin(time * 12) * 3;
-    ctx.fillRect(16, -12 + reelShift, 3, 24 - Math.abs(reelShift));
-
-    // Body
-    ctx.fillStyle = '#38572d';
-    ctx.strokeStyle = '#141812';
+    // Header platform + cutter teeth + spinning reel
+    ctx.fillStyle = '#8a5426';
+    ctx.strokeStyle = '#17130e';
     ctx.lineWidth = 1.2;
-    ctx.fillRect(-16, -10, 30, 20);
-    ctx.strokeRect(-16, -10, 30, 20);
-    ctx.fillStyle = '#242d35';
-    ctx.fillRect(2, -7, 9, 14);
-    ctx.fillStyle = 'rgba(230, 214, 176, 0.4)';
-    ctx.fillRect(-16, -10, 30, 2);
-    ctx.fillStyle = 'rgba(14, 13, 10, 0.32)';
-    ctx.fillRect(-16, 7.4, 30, 2.6);
+    ctx.fillRect(22, -21, 9, 42);
+    ctx.strokeRect(22, -21, 9, 42);
+    ctx.fillStyle = '#c8c2ae';
+    for (let ty = -20; ty <= 20; ty += 3.4) {
+      ctx.beginPath();
+      ctx.moveTo(31, ty);
+      ctx.lineTo(35, ty + 1.7);
+      ctx.lineTo(31, ty + 3.4);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.strokeStyle = '#d8b25e';
+    ctx.lineWidth = 1.6;
+    for (let i = 0; i < 3; i++) {
+      const off = ((time * 30 + i * 14) % 42) - 21;
+      ctx.beginPath();
+      ctx.moveTo(24.5, off);
+      ctx.lineTo(29.5, off + 4);
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#6e451f';
+    ctx.fillRect(17, -15, 6, 30);
+
+    // Body: grain tank, side panels, ladder, unloading auger folded along top
+    ctx.fillStyle = '#3d5c2e';
+    ctx.strokeStyle = '#12160f';
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.moveTo(-24, -13);
+    ctx.lineTo(14, -13);
+    ctx.lineTo(19, -9);
+    ctx.lineTo(19, 9);
+    ctx.lineTo(14, 13);
+    ctx.lineTo(-24, 13);
+    ctx.lineTo(-26, 9);
+    ctx.lineTo(-26, -9);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(238, 222, 182, 0.18)';
+    ctx.fillRect(-24, -13, 40, 3);
+    ctx.fillStyle = 'rgba(12, 13, 10, 0.3)';
+    ctx.fillRect(-24, 9.6, 40, 3.4);
+    ctx.fillStyle = '#2e4823';
+    ctx.fillRect(-22, -9.5, 24, 19);
+    ctx.strokeStyle = 'rgba(14, 16, 12, 0.55)';
+    ctx.lineWidth = 0.9;
+    ctx.strokeRect(-22, -9.5, 24, 19);
+    ctx.beginPath();
+    ctx.moveTo(-10, -9.5);
+    ctx.lineTo(-10, 9.5);
+    ctx.stroke();
+    // Golden grain heaped in the tank
+    ctx.fillStyle = '#c49a3e';
+    this.blobPath(ctx, -11, 0, 9.5, 6.4, 417, 0.4);
+    ctx.fill();
+    ctx.fillStyle = '#dcb45e';
+    this.blobPath(ctx, -13, -1.6, 5.6, 3.4, 419, 0.4);
+    ctx.fill();
+    // Cab with glass all round + mirrors + beacon
+    ctx.fillStyle = '#466636';
+    ctx.fillRect(4, -10, 13, 20);
+    ctx.strokeStyle = '#12160f';
+    ctx.strokeRect(4, -10, 13, 20);
+    ctx.fillStyle = '#24313a';
+    ctx.fillRect(11, -8.4, 5.4, 16.8);
+    ctx.fillRect(5.4, -8.4, 4.6, 4.4);
+    ctx.fillRect(5.4, 4, 4.6, 4.4);
+    ctx.fillStyle = 'rgba(190, 220, 232, 0.4)';
+    ctx.fillRect(12, -8.4, 1.7, 16.8);
+    ctx.fillStyle = '#1d1f1b';
+    ctx.fillRect(15, -13.4, 3.4, 2.2);
+    ctx.fillRect(15, 11.2, 3.4, 2.2);
+    if (Math.sin(time * 8) > 0.2) {
+      ctx.fillStyle = 'rgba(245, 158, 11, 0.95)';
+      ctx.beginPath();
+      ctx.arc(6.5, 0, 2.1, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // Auger tube along the flank + exhaust stack with diesel puffs
+    ctx.strokeStyle = '#7a5c28';
+    ctx.lineWidth = 3.4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-20, 11.4);
+    ctx.lineTo(8, 11.4);
+    ctx.stroke();
+    ctx.fillStyle = '#26281f';
+    ctx.fillRect(-24, -11, 3.6, 3.6);
+    for (let i = 0; i < 2; i++) {
+      const phase = (time * 2.1 + i * 0.5) % 1;
+      ctx.fillStyle = `rgba(72, 70, 66, ${(1 - phase) * 0.32})`;
+      ctx.beginPath();
+      ctx.arc(-24 - phase * 9, -9.4 - phase * 5, 1.8 + phase * 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
     ctx.restore();
   }
 
@@ -1858,48 +1923,170 @@ export class RTSRenderer {
     cargo: number,
     maxCargo: number,
     hp: number,
-    maxHp: number
+    maxHp: number,
+    env: { moving: boolean; wet: number; night: number; time: number; ownerColor: string }
   ) {
+    const detail = this.currentZoom >= 0.42;
     ctx.save();
     ctx.translate(x, y);
     ctx.rotate(angle);
-    this.castShadowRect(ctx, -15, -9, 30, 18, 10, angle, 0.44);
-
-    // Wheels
-    ctx.fillStyle = '#181917';
-    ctx.fillRect(-12, -10, 7, 20);
-    ctx.fillRect(6, -10, 7, 20);
-
-    // Cargo bed
-    ctx.fillStyle = '#4e4a41';
-    ctx.strokeStyle = '#161813';
-    ctx.lineWidth = 1.1;
-    ctx.fillRect(-15, -8, 20, 16);
-    ctx.strokeRect(-15, -8, 20, 16);
-    if (cargo > 2) {
-      const fillRatio = Math.min(1, cargo / maxCargo);
-      ctx.fillStyle = '#b68e34';
-      ctx.fillRect(-13, -6, 16 * fillRatio, 12);
+    this.castShadowRect(ctx, -23, -12, 47, 24, 12, angle, 0.45);
+    // Dust / mud behind the wheels by soil wetness
+    if (env.moving) {
+      const wet = env.wet > 0.3;
+      for (let i = 0; i < 4; i++) {
+        const phase = (env.time * 2.2 + i * 0.25 + x * 0.01) % 1;
+        const side = i % 2 === 0 ? -1 : 1;
+        if (wet) {
+          ctx.fillStyle = `rgba(58, 42, 26, ${(1 - phase) * 0.7})`;
+          ctx.beginPath();
+          ctx.ellipse(-22 - phase * 17, side * (10 + phase * 6), 2.4 - phase * 0.8, 1.6, 0.5, 0, Math.PI * 2);
+          ctx.fill();
+        } else {
+          ctx.fillStyle = `rgba(140, 118, 86, ${(1 - phase) * 0.27})`;
+          ctx.beginPath();
+          ctx.arc(-22 - phase * 24, side * 8.5, 3 + phase * 5.6, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
     }
+    // Headlight beams at night
+    if (env.night > 0.05) {
+      for (const side of [-1, 1]) {
+        const ly = side * 8;
+        const grad = ctx.createLinearGradient(23, ly, 23 + 58, ly);
+        grad.addColorStop(0, `rgba(255, 232, 160, ${0.28 * env.night})`);
+        grad.addColorStop(1, 'rgba(255, 232, 160, 0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.moveTo(22, ly - 1.8);
+        ctx.lineTo(81, ly - 12);
+        ctx.lineTo(81, ly + 12);
+        ctx.lineTo(22, ly + 1.8);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+    // Wheels with scrolling treads (front pair steers a touch in turns)
+    const wheel = (wx: number, wy: number) => {
+      ctx.fillStyle = '#161716';
+      ctx.strokeStyle = '#0a0b0a';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(wx - 6.4, wy - 3.1, 12.8, 6.2, 2.6);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#33352f';
+      const off = env.moving ? (env.time * 34) % 4.2 : 0;
+      for (let tx = wx - 6.4 - 4.2 + off; tx < wx + 6.4; tx += 4.2) ctx.fillRect(tx, wy - 3.1, 1.9, 6.2);
+      ctx.fillStyle = '#55584c';
+      ctx.beginPath();
+      ctx.arc(wx, wy, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    };
+    wheel(-15, -11.6);
+    wheel(-15, 11.6);
+    wheel(-6, -11.6);
+    wheel(-6, 11.6);
+    wheel(15, -11.6);
+    wheel(15, 11.6);
 
-    // Cab
+    // Cargo bed: plank walls, crates and sacks stacked by load level
+    ctx.fillStyle = '#4e4a41';
+    ctx.strokeStyle = '#141613';
+    ctx.lineWidth = 1.2;
+    ctx.fillRect(-23, -11, 29, 22);
+    ctx.strokeRect(-23, -11, 29, 22);
+    ctx.fillStyle = '#3a372f';
+    ctx.fillRect(-21.4, -9.4, 25.8, 18.8);
+    const fillRatio = Math.max(0, Math.min(1, cargo / Math.max(1, maxCargo)));
+    if (fillRatio > 0.04) {
+      const cols = Math.max(1, Math.round(fillRatio * 4));
+      for (let c = 0; c < cols; c++) {
+        for (let rI = 0; rI < 2; rI++) {
+          const cx = -20 + c * 6.6;
+          const cy = -8.6 + rI * 9.2;
+          ctx.fillStyle = (c + rI) % 2 === 0 ? '#8a6f3c' : '#75643e';
+          ctx.fillRect(cx, cy, 6, 8.4);
+          ctx.strokeStyle = 'rgba(20, 17, 12, 0.6)';
+          ctx.lineWidth = 0.8;
+          ctx.strokeRect(cx, cy, 6, 8.4);
+          ctx.beginPath();
+          ctx.moveTo(cx, cy);
+          ctx.lineTo(cx + 6, cy + 8.4);
+          ctx.moveTo(cx + 6, cy);
+          ctx.lineTo(cx, cy + 8.4);
+          ctx.stroke();
+        }
+      }
+      // Tarp strap over the load
+      ctx.fillStyle = 'rgba(62, 68, 50, 0.85)';
+      ctx.fillRect(-21.4, -2.2, 25.8 * fillRatio, 4.4);
+    }
+    // Owner stripe along the bed + tailgate lights
+    ctx.fillStyle = env.ownerColor;
+    ctx.fillRect(-23, -11, 29, 2.6);
+    ctx.fillStyle = '#8c2f28';
+    ctx.fillRect(-23.6, -9, 1.8, 3.4);
+    ctx.fillRect(-23.6, 5.6, 1.8, 3.4);
+
+    // Cab: hood, windshield, roof, mirrors, grille, bumper
     ctx.fillStyle = '#4c573f';
-    ctx.fillRect(5, -7, 10, 14);
-    ctx.strokeRect(5, -7, 10, 14);
-    ctx.fillStyle = '#2a333c';
-    ctx.fillRect(10, -5, 4, 10);
-    // Cab shadow spilling SE across the cargo bed + lit NW edges
-    ctx.fillStyle = 'rgba(14, 13, 10, 0.3)';
-    ctx.fillRect(1, -4, 5, 12);
-    ctx.fillStyle = 'rgba(230, 214, 176, 0.38)';
-    ctx.fillRect(-15, -8, 20, 1.8);
-    ctx.fillRect(5, -7, 10, 1.8);
+    ctx.strokeStyle = '#141613';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(6, -10);
+    ctx.lineTo(19, -10);
+    ctx.lineTo(23.5, -6.4);
+    ctx.lineTo(23.5, 6.4);
+    ctx.lineTo(19, 10);
+    ctx.lineTo(6, 10);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(238, 222, 182, 0.18)';
+    ctx.fillRect(6, -10, 15, 2.6);
+    ctx.fillStyle = 'rgba(12, 13, 10, 0.28)';
+    ctx.fillRect(6, 7.4, 15, 2.6);
+    ctx.fillStyle = '#27323b';
+    ctx.fillRect(13.4, -8.2, 4.8, 16.4);
+    ctx.fillStyle = 'rgba(190, 220, 232, 0.38)';
+    ctx.fillRect(14.4, -8.2, 1.5, 16.4);
+    ctx.fillStyle = '#222a30';
+    ctx.fillRect(7.4, -8.2, 4.4, 3.6);
+    ctx.fillRect(7.4, 4.6, 4.4, 3.6);
+    ctx.fillStyle = '#39412f';
+    ctx.fillRect(18.6, -6.8, 4.2, 13.6);
+    ctx.strokeStyle = 'rgba(14, 15, 12, 0.5)';
+    ctx.lineWidth = 0.8;
+    for (let ly = -5; ly <= 5; ly += 2.6) {
+      ctx.beginPath();
+      ctx.moveTo(19, ly);
+      ctx.lineTo(22.4, ly);
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#e8dfae';
+    ctx.fillRect(22.4, -8.8, 1.8, 3.2);
+    ctx.fillRect(22.4, 5.6, 1.8, 3.2);
+    ctx.fillStyle = '#24261f';
+    ctx.fillRect(23.2, -7, 2, 14);
+    ctx.fillRect(12, -12.6, 3.2, 2);
+    ctx.fillRect(12, 10.6, 3.2, 2);
+    // Exhaust stack behind the cab
+    ctx.fillStyle = '#26281f';
+    ctx.fillRect(4.6, 9.2, 2.6, 2.6);
     ctx.restore();
 
-    if (hp < maxHp) {
-      this.drawMiniBar(ctx, x, y - 16, 26, hp / maxHp, '#d4af45');
+    const hpRatio = hp / Math.max(1, maxHp);
+    if (hpRatio < 0.62) {
+      ctx.save();
+      ctx.translate(x, y - 4);
+      this.drawDamageSmokeFire(ctx, env.time, Math.floor(x * 0.7 + y * 1.3), (0.62 - hpRatio) / 0.62, 0.9, detail);
+      ctx.restore();
     }
+    if (hp < maxHp) this.drawMiniBar(ctx, x, y - 20, 32, hpRatio, '#d4af45');
   }
+
 
   // --- Round D: consistent high-camera perspective for urban buildings ---
   // Sun from the NW: the roof sits on the NW of the footprint, the south and
@@ -2117,17 +2304,23 @@ export class RTSRenderer {
       });
     }
 
-    // Damaged: lightweight rising smoke (no shadowBlur, no allocation)
-    if (ub.damageState === 'danificado') {
-      for (let i = 0; i < 3; i++) {
-        const phase = (engine.time * 0.45 + ub.id * 0.31 + i * 0.33) % 1;
-        const sx = -6 + Math.sin(engine.time * 1.4 + i * 2) * 5 + phase * 12;
-        const sy = -8 - phase * 28;
-        ctx.fillStyle = `rgba(54, 52, 48, ${(1 - phase) * 0.42})`;
-        ctx.beginPath();
-        ctx.arc(sx, sy, 5 + phase * 10, 0, Math.PI * 2);
-        ctx.fill();
-      }
+    // Round I: damaged buildings smoke (and burn when nearly ruined);
+    // ruins keep smouldering. Shared helper, deterministic phases.
+    if (ub.damageState !== 'inteiro' && ub.kind !== 'praca') {
+      const hpRatio = ub.hp / Math.max(1, ub.maxHp);
+      const intensity =
+        ub.damageState === 'ruina' ? 0.24 : Math.min(1, 0.45 + (0.55 - hpRatio) * 1.1);
+      ctx.save();
+      ctx.translate(-6, -10);
+      this.drawDamageSmokeFire(
+        ctx,
+        engine.time,
+        ub.id * 211 + 17,
+        intensity,
+        Math.max(1.1, ub.width / 74),
+        this.currentZoom >= 0.42
+      );
+      ctx.restore();
     }
 
     // Occupation badge at the NW corner: house glyph + alive count, team
@@ -5145,226 +5338,1056 @@ export class RTSRenderer {
     ctx.restore();
   }
 
-  private drawVehicle(ctx: CanvasRenderingContext2D, v: Vehicle, time: number) {
-    const id = v.spec.id;
-    const isPickup = id === 'rebel_technical';
-    const isTracked = v.spec.wheels === 0;
-    const stripeColor =
-      v.team === 'player' ? '#4a729c' : v.team === 'enemy' ? '#9c3e3a' : '#a87028';
+  // ---------------------------------------------------------------------------
+  // Round I: vehicles. Hulls and turrets are painted once per spec/team/
+  // damage bucket into 2x-supersampled sprites (sloped armour, camo, deck
+  // detail, faction markings) and blitted rotated; wheels/tracks, turret
+  // slew + recoil, antenna flag, headlights, dust/mud/wake and damage
+  // smoke/fire stay dynamic. Sizes grew ~35% over Round H so a Guarani,
+  // a Centauro and a Leopard read as different machines at battle zoom.
+  // ---------------------------------------------------------------------------
+  private vehicleSpriteCache = new Map<string, { canvas: HTMLCanvasElement; ox: number; oy: number }>();
+  private aircraftSpriteCache = new Map<string, { canvas: HTMLCanvasElement; ox: number; oy: number }>();
+  private vehicleAnim = new Map<
+    number,
+    { x: number; y: number; angle: number; phase: number; turret: number; steer: number; seen: number }
+  >();
+  private aircraftAnim = new Map<number, { angle: number; bank: number; seen: number }>();
 
-    ctx.save();
-    ctx.translate(v.x, v.y);
+  private vehicleClass(spec: Vehicle['spec']): string {
+    const id = spec.id;
+    if (id === 'rebel_technical') return 'pickup';
+    if (id === 'centauro2') return 'centauro';
+    if (spec.turretStyle === 'artillery') return 'artillery';
+    if (spec.wheels === 0 && spec.turretStyle === 'tank') return 'mbt';
+    if (spec.wheels === 0) return 'ifv';
+    if (spec.wheels === 4) return 'recon';
+    if (spec.wheels === 6) return 'apc6';
+    return 'apc8';
+  }
 
-    if (v.selected) {
-      this.drawSelectionBrackets(ctx, 50, 42);
+  private vehicleDims(spec: Vehicle['spec']): { len: number; wid: number; turretX: number; cls: string } {
+    const cls = this.vehicleClass(spec);
+    switch (cls) {
+      case 'pickup':
+        return { len: 54, wid: 27, turretX: -9, cls };
+      case 'recon':
+        return { len: 56, wid: 29, turretX: 3, cls };
+      case 'apc6':
+        return { len: 64, wid: 32, turretX: 7, cls };
+      case 'apc8':
+        return { len: 68, wid: 33, turretX: 9, cls };
+      case 'centauro':
+        return { len: 72, wid: 34, turretX: 4, cls };
+      case 'ifv':
+        return { len: 66, wid: 34, turretX: 5, cls };
+      case 'artillery':
+        return { len: 70, wid: 35, turretX: -3, cls };
+      default:
+        return { len: 68, wid: 36, turretX: 2, cls };
     }
+  }
 
-    if (v.inWater) {
-      ctx.strokeStyle = 'rgba(166, 194, 198, 0.5)';
-      ctx.lineWidth = 2;
+  private factionMarkColors(faction: Vehicle['faction']): [string, string] {
+    switch (faction) {
+      case 'brasil':
+        return ['#2e7d3b', '#e0b83a'];
+      case 'eua':
+        return ['#33506e', '#d8d5c8'];
+      case 'russia':
+        return ['#7a2e2a', '#d8d5c8'];
+      case 'china':
+        return ['#9c2b24', '#e0b83a'];
+      default:
+        return ['#a87028', '#2b2620'];
+    }
+  }
+
+  private hullPath(g: CanvasRenderingContext2D, len: number, wid: number, cls: string) {
+    const hl = len * 0.5;
+    const hw = wid * 0.5;
+    g.beginPath();
+    if (cls === 'pickup' || cls === 'recon') {
+      g.moveTo(-hl + 2, -hw);
+      g.lineTo(hl - 7, -hw);
+      g.lineTo(hl, -hw + 5);
+      g.lineTo(hl, hw - 5);
+      g.lineTo(hl - 7, hw);
+      g.lineTo(-hl + 2, hw);
+      g.lineTo(-hl, hw - 4);
+      g.lineTo(-hl, -hw + 4);
+    } else if (cls === 'apc6' || cls === 'apc8' || cls === 'centauro') {
+      // Boat-like sloped nose (amphibious APCs / Centauro glacis)
+      g.moveTo(-hl + 3, -hw);
+      g.lineTo(hl - 16, -hw);
+      g.lineTo(hl, -hw * 0.42);
+      g.lineTo(hl, hw * 0.42);
+      g.lineTo(hl - 16, hw);
+      g.lineTo(-hl + 3, hw);
+      g.lineTo(-hl, hw - 5);
+      g.lineTo(-hl, -hw + 5);
+    } else {
+      // Tracked hull: steep glacis, squared rear
+      g.moveTo(-hl + 2, -hw);
+      g.lineTo(hl - 13, -hw);
+      g.lineTo(hl, -hw * 0.55);
+      g.lineTo(hl, hw * 0.55);
+      g.lineTo(hl - 13, hw);
+      g.lineTo(-hl + 2, hw);
+      g.lineTo(-hl, hw - 4);
+      g.lineTo(-hl, -hw + 4);
+    }
+    g.closePath();
+  }
+
+  private getVehicleHullSprite(
+    spec: Vehicle['spec'],
+    team: Vehicle['team'],
+    faction: Vehicle['faction'],
+    damageBucket: number
+  ): { canvas: HTMLCanvasElement; ox: number; oy: number } {
+    const key = `hull:${spec.id}:${team}:${damageBucket}`;
+    const cached = this.vehicleSpriteCache.get(key);
+    if (cached) return cached;
+    const { len, wid, cls } = this.vehicleDims(spec);
+    const SS = 2;
+    const pad = 8;
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.ceil((len + pad * 2) * SS);
+    canvas.height = Math.ceil((wid + pad * 2) * SS);
+    const g = canvas.getContext('2d');
+    const sprite = { canvas, ox: len * 0.5 + pad, oy: wid * 0.5 + pad };
+    this.vehicleSpriteCache.set(key, sprite);
+    if (!g) return sprite;
+    g.scale(SS, SS);
+    g.translate(sprite.ox, sprite.oy);
+    const hl = len * 0.5;
+    const hw = wid * 0.5;
+    const hull = spec.hullColor;
+    const stripe = team === 'player' ? '#4a729c' : team === 'enemy' ? '#9c3e3a' : '#a87028';
+    const [markA, markB] = this.factionMarkColors(faction);
+    const seedBase = spec.id.split('').reduce((a, c) => a + c.charCodeAt(0) * 7, 13);
+
+    // Base hull with sloped sides: dark SE flank, lit NW flank
+    this.hullPath(g, len, wid, cls);
+    g.fillStyle = hull;
+    g.fill();
+    g.save();
+    this.hullPath(g, len, wid, cls);
+    g.clip();
+    g.fillStyle = this.shade(hull, 0.72);
+    g.fillRect(-hl, hw - 6.5, len, 6.5);
+    g.fillStyle = 'rgba(238, 222, 182, 0.20)';
+    g.fillRect(-hl, -hw, len, 3.2);
+    // Camo blotches (deterministic per spec, clipped to the hull)
+    for (let i = 0; i < 9; i++) {
+      const bx = -hl + 6 + this.hash01(seedBase + i * 31) * (len - 12);
+      const by = -hw + 4 + this.hash01(seedBase + i * 47) * (wid - 8);
+      g.fillStyle = i % 3 === 0 ? spec.accentColor : this.shade(hull, i % 2 ? 0.82 : 1.16);
+      g.globalAlpha = 0.5;
+      this.blobPath(g, bx, by, 7 + this.hash01(seedBase + i * 13) * 8, 4.5 + this.hash01(seedBase + i * 19) * 4, seedBase + i * 101, 0.45);
+      g.fill();
+    }
+    g.globalAlpha = 1;
+    // Deck plate seams
+    g.strokeStyle = 'rgba(16, 18, 14, 0.35)';
+    g.lineWidth = 0.8;
+    for (let i = 1; i <= 3; i++) {
+      const px = -hl + (len / 4) * i;
+      g.beginPath();
+      g.moveTo(px, -hw + 3);
+      g.lineTo(px, hw - 3);
+      g.stroke();
+    }
+    // Mud/dust caked on the lower flanks
+    for (let i = 0; i < 14; i++) {
+      const mx = -hl + this.hash01(seedBase + 500 + i * 23) * len;
+      const side = i % 2 === 0 ? -1 : 1;
+      g.fillStyle = 'rgba(74, 58, 38, 0.5)';
+      this.blobPath(g, mx, side * (hw - 2.4), 3.4, 1.8, seedBase + i * 61, 0.5);
+      g.fill();
+    }
+    g.restore();
+    this.hullPath(g, len, wid, cls);
+    g.strokeStyle = '#12140f';
+    g.lineWidth = 1.4;
+    g.stroke();
+
+    if (cls === 'pickup') {
+      // Open bed with crates, spare tyre and sandbag ring around the MG mount
+      g.fillStyle = '#3c352c';
+      g.fillRect(-hl + 3, -hw + 3, 26, wid - 6);
+      g.strokeStyle = 'rgba(14, 13, 10, 0.6)';
+      g.lineWidth = 1;
+      g.strokeRect(-hl + 3, -hw + 3, 26, wid - 6);
+      g.fillStyle = '#6b5a3a';
+      g.fillRect(-hl + 5, -hw + 5, 8, 7);
+      g.fillRect(-hl + 5, hw - 12, 8, 7);
+      g.fillStyle = '#1b1c1a';
+      g.beginPath();
+      g.arc(-hl + 8, 0, 4.6, 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = '#4a4c46';
+      g.beginPath();
+      g.arc(-hl + 8, 0, 2, 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = '#8a7a56';
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2;
+        g.beginPath();
+        g.ellipse(-9 + Math.cos(a) * 6.4, Math.sin(a) * 6.4, 3.4, 2.2, a, 0, Math.PI * 2);
+        g.fill();
+      }
+      // Cab + hood
+      g.fillStyle = this.shade(hull, 1.08);
+      g.fillRect(-2, -hw + 2.5, 17, wid - 5);
+      g.strokeRect(-2, -hw + 2.5, 17, wid - 5);
+      g.fillStyle = '#232d34';
+      g.fillRect(9, -hw + 4.5, 5.5, wid - 9);
+      g.fillStyle = 'rgba(190, 214, 224, 0.35)';
+      g.fillRect(10, -hw + 5.5, 1.6, wid - 11);
+      g.fillStyle = '#2c3136';
+      g.fillRect(0, -hw + 4, 6, 3.4);
+      g.fillRect(0, hw - 7.4, 6, 3.4);
+      g.fillStyle = stripe;
+      g.fillRect(17, -hw + 3, 4, wid - 6);
+      // Bull bar + rust patches
+      g.strokeStyle = '#242522';
+      g.lineWidth = 2;
+      g.beginPath();
+      g.moveTo(hl - 1, -hw + 4);
+      g.lineTo(hl + 2.5, -hw + 4);
+      g.lineTo(hl + 2.5, hw - 4);
+      g.lineTo(hl - 1, hw - 4);
+      g.stroke();
+      g.fillStyle = 'rgba(122, 74, 44, 0.55)';
+      this.blobPath(g, 20, hw - 5, 4, 2.4, seedBase + 7, 0.5);
+      g.fill();
+      this.blobPath(g, -hl + 12, -hw + 4, 3.4, 2, seedBase + 11, 0.5);
+      g.fill();
+    } else {
+      // Fenders / side skirts with stowage boxes
+      const skirt = cls === 'mbt' || cls === 'ifv' || cls === 'artillery';
+      for (const side of [-1, 1]) {
+        const fy = side < 0 ? -hw - 0.5 : hw - (skirt ? 5.5 : 4);
+        g.fillStyle = this.shade(hull, skirt ? 0.88 : 0.8);
+        g.fillRect(-hl + 4, fy, len - 14, skirt ? 5.5 : 4.5);
+        g.strokeStyle = 'rgba(14, 15, 12, 0.55)';
+        g.lineWidth = 0.8;
+        g.strokeRect(-hl + 4, fy, len - 14, skirt ? 5.5 : 4.5);
+        if (skirt) {
+          for (let i = 1; i < 6; i++) {
+            const px = -hl + 4 + ((len - 14) / 6) * i;
+            g.beginPath();
+            g.moveTo(px, fy);
+            g.lineTo(px, fy + 5.5);
+            g.stroke();
+          }
+        } else {
+          g.fillStyle = this.shade(hull, 0.68);
+          g.fillRect(-hl + 8, fy + 0.6, 10, 3.4);
+          g.fillRect(2, fy + 0.6, 12, 3.4);
+        }
+      }
+      // Engine deck louvers (rear) + exhaust
+      g.fillStyle = 'rgba(14, 15, 12, 0.45)';
+      g.fillRect(-hl + 4, -hw + 6, 13, wid - 12);
+      g.strokeStyle = 'rgba(210, 200, 170, 0.22)';
+      g.lineWidth = 0.9;
+      for (let ly = -hw + 8.5; ly <= hw - 8; ly += 3.4) {
+        g.beginPath();
+        g.moveTo(-hl + 5.5, ly);
+        g.lineTo(-hl + 15.5, ly);
+        g.stroke();
+      }
+      g.fillStyle = '#26281f';
+      g.fillRect(-hl + 1, hw - 9, 5, 3.6);
+      // Driver hatch + periscopes at the glacis
+      g.fillStyle = this.shade(hull, 1.12);
+      g.beginPath();
+      g.ellipse(hl - 19, -hw * 0.45, 5, 4.2, 0, 0, Math.PI * 2);
+      g.fill();
+      g.strokeStyle = 'rgba(14, 15, 12, 0.6)';
+      g.stroke();
+      g.fillStyle = '#1d262c';
+      for (let i = 0; i < 3; i++) g.fillRect(hl - 14.5, -hw * 0.45 - 4 + i * 3.2, 2.4, 2.2);
+      // Roof hatches / troop compartment (APCs) or turret ring (tanks)
+      if (cls === 'apc6' || cls === 'apc8' || cls === 'recon') {
+        g.fillStyle = this.shade(hull, 1.06);
+        g.fillRect(-hl + 20, -hw + 6, 15, wid - 12);
+        g.strokeStyle = 'rgba(14, 15, 12, 0.5)';
+        g.strokeRect(-hl + 20, -hw + 6, 15, wid - 12);
+        g.beginPath();
+        g.moveTo(-hl + 27.5, -hw + 6);
+        g.lineTo(-hl + 27.5, hw - 6);
+        g.stroke();
+      }
+      if (cls === 'apc6' && spec.amphibious) {
+        // Guarani: folded trim vane on the bow + water-jet outlets astern
+        g.fillStyle = this.shade(hull, 0.78);
+        g.fillRect(hl - 9, -hw * 0.5, 4.5, wid * 0.5 * 2 * 0.5 + 4);
+        g.strokeStyle = 'rgba(14, 15, 12, 0.55)';
+        g.strokeRect(hl - 9, -hw * 0.5, 4.5, hw + 4);
+        g.fillStyle = '#191b17';
+        g.beginPath();
+        g.arc(-hl + 2.5, -hw * 0.45, 2.8, 0, Math.PI * 2);
+        g.arc(-hl + 2.5, hw * 0.45, 2.8, 0, Math.PI * 2);
+        g.fill();
+      }
+      if (spec.id === 't90' || spec.id === 'type99') {
+        // Rear external fuel drums
+        g.fillStyle = this.shade(hull, 0.7);
+        g.fillRect(-hl - 1, -hw + 4, 5, 8);
+        g.fillRect(-hl - 1, hw - 12, 5, 8);
+        g.strokeStyle = 'rgba(14, 15, 12, 0.6)';
+        g.strokeRect(-hl - 1, -hw + 4, 5, 8);
+        g.strokeRect(-hl - 1, hw - 12, 5, 8);
+      }
+      if (cls === 'artillery') {
+        // Rear recoil spade + ammo boxes
+        g.fillStyle = this.shade(hull, 0.66);
+        g.fillRect(-hl - 2, -7, 5, 14);
+        g.fillStyle = '#5c5138';
+        g.fillRect(-hl + 19, -hw + 3.5, 9, 5);
+        g.fillRect(-hl + 19, hw - 8.5, 9, 5);
+      }
+      // Camo-net roll + jerry cans + tow cable along the deck
+      g.fillStyle = this.shade(hull, 0.6);
+      g.beginPath();
+      g.ellipse(-hl + 22, hw - 4.6, 6, 2.2, 0, 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = '#4c4433';
+      g.fillRect(hl - 24, hw - 8, 4.4, 3.4);
+      g.strokeStyle = 'rgba(30, 30, 28, 0.75)';
+      g.lineWidth = 1.1;
+      g.beginPath();
+      g.moveTo(-hl + 18, -hw + 3.4);
+      g.quadraticCurveTo(0, -hw + 5.4, hl - 16, -hw + 3.4);
+      g.stroke();
+      // Team recognition stripe across the rear deck + nose chevron
+      g.fillStyle = stripe;
+      g.fillRect(-hl + 17.5, -hw + 2, 3.6, wid - 4);
+      g.beginPath();
+      g.moveTo(hl - 12, -6);
+      g.lineTo(hl - 5, 0);
+      g.lineTo(hl - 12, 6);
+      g.lineTo(hl - 9.5, 0);
+      g.closePath();
+      g.fill();
+      // Faction marking panel on the deck
+      g.fillStyle = markA;
+      g.fillRect(-6, hw - 9.5, 9, 5.6);
+      g.fillStyle = markB;
+      if (faction === 'brasil') {
+        g.beginPath();
+        g.moveTo(-1.5, hw - 9);
+        g.lineTo(2.4, hw - 6.7);
+        g.lineTo(-1.5, hw - 4.4);
+        g.lineTo(-5.4, hw - 6.7);
+        g.closePath();
+        g.fill();
+      } else if (faction === 'russia') {
+        g.fillRect(-6, hw - 9.5, 9, 1.8);
+        g.fillStyle = '#33506e';
+        g.fillRect(-6, hw - 7.7, 9, 1.8);
+      } else {
+        g.beginPath();
+        g.arc(-1.5, hw - 6.7, 1.7, 0, Math.PI * 2);
+        g.fill();
+      }
+    }
+    // Headlights / taillights (lenses; beams are dynamic at night)
+    g.fillStyle = '#e8dfae';
+    g.fillRect(hl - 3.4, -hw + 3, 2.6, 3.4);
+    g.fillRect(hl - 3.4, hw - 6.4, 2.6, 3.4);
+    g.fillStyle = '#8c2f28';
+    g.fillRect(-hl + 0.8, -hw + 3, 2.2, 3);
+    g.fillRect(-hl + 0.8, hw - 6, 2.2, 3);
+    // Damage buckets: scorch, holes, torn plate
+    if (damageBucket >= 1) {
+      g.fillStyle = 'rgba(24, 20, 16, 0.55)';
+      this.blobPath(g, 4, -4, 11, 7, seedBase + 900, 0.5);
+      g.fill();
+      g.fillStyle = 'rgba(12, 10, 8, 0.8)';
+      g.beginPath();
+      g.arc(9, 3, 2.2, 0, Math.PI * 2);
+      g.fill();
+    }
+    if (damageBucket >= 2) {
+      g.fillStyle = 'rgba(18, 15, 12, 0.72)';
+      this.blobPath(g, -8, 5, 14, 9, seedBase + 950, 0.55);
+      g.fill();
+      this.blobPath(g, hl - 14, -hw + 7, 8, 5, seedBase + 970, 0.5);
+      g.fill();
+      g.strokeStyle = 'rgba(10, 9, 7, 0.85)';
+      g.lineWidth = 1.6;
+      g.beginPath();
+      g.moveTo(-16, -8);
+      g.lineTo(-4, 2);
+      g.lineTo(6, -3);
+      g.stroke();
+    }
+    return sprite;
+  }
+
+  private getVehicleTurretSprite(
+    spec: Vehicle['spec'],
+    team: Vehicle['team']
+  ): { canvas: HTMLCanvasElement; ox: number; oy: number; barrelTip: number } {
+    const key = `turret:${spec.id}:${team}`;
+    const cached = this.vehicleSpriteCache.get(key) as
+      | { canvas: HTMLCanvasElement; ox: number; oy: number; barrelTip: number }
+      | undefined;
+    if (cached) return cached;
+    const cls = this.vehicleClass(spec);
+    const barrel =
+      cls === 'centauro' || cls === 'mbt' ? 54 : cls === 'artillery' ? 58 : spec.turretStyle === 'autocannon' ? 34 : 25;
+    const rear = cls === 'artillery' ? 24 : cls === 'mbt' || cls === 'centauro' ? 21 : 13;
+    const halfH = cls === 'artillery' ? 17 : cls === 'mbt' || cls === 'centauro' ? 15.5 : spec.turretStyle === 'autocannon' ? 11 : 8;
+    const SS = 2;
+    const pad = 5;
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.ceil((rear + barrel + pad * 2) * SS);
+    canvas.height = Math.ceil((halfH * 2 + pad * 2) * SS);
+    const sprite = { canvas, ox: rear + pad, oy: halfH + pad, barrelTip: barrel };
+    this.vehicleSpriteCache.set(key, sprite);
+    const g = canvas.getContext('2d');
+    if (!g) return sprite;
+    g.scale(SS, SS);
+    g.translate(sprite.ox, sprite.oy);
+    const hull = spec.hullColor;
+    const stripe = team === 'player' ? '#4a729c' : team === 'enemy' ? '#9c3e3a' : '#a87028';
+
+    if (spec.turretStyle === 'tank' || spec.turretStyle === 'artillery') {
+      const tw = rear + 13; // turret body length
+      // Angular turret: wedge cheeks, bustle at the rear
+      g.beginPath();
+      g.moveTo(-rear, -halfH + 3);
+      g.lineTo(-rear + 8, -halfH);
+      g.lineTo(6, -halfH + 1);
+      g.lineTo(14, -6);
+      g.lineTo(14, 6);
+      g.lineTo(6, halfH - 1);
+      g.lineTo(-rear + 8, halfH);
+      g.lineTo(-rear, halfH - 3);
+      g.closePath();
+      g.fillStyle = hull;
+      g.fill();
+      g.save();
+      g.clip();
+      g.fillStyle = this.shade(hull, 0.74);
+      g.fillRect(-rear, halfH - 6, tw, 6);
+      g.fillStyle = 'rgba(238, 222, 182, 0.18)';
+      g.fillRect(-rear, -halfH, tw, 3);
+      for (let i = 0; i < 5; i++) {
+        g.fillStyle = i % 2 ? spec.accentColor : this.shade(hull, 1.14);
+        g.globalAlpha = 0.45;
+        this.blobPath(g, -rear + 6 + i * (tw / 5), (i % 2 ? -1 : 1) * halfH * 0.45, 6.5, 4, i * 77 + 3, 0.45);
+        g.fill();
+      }
+      g.globalAlpha = 1;
+      g.restore();
+      g.strokeStyle = '#12140f';
+      g.lineWidth = 1.4;
+      g.stroke();
+      // ERA / appliqué blocks on the cheeks (modern MBTs + Centauro)
+      if (spec.id !== 'leopard1a5') {
+        g.fillStyle = this.shade(hull, 0.86);
+        g.strokeStyle = 'rgba(14, 15, 12, 0.5)';
+        g.lineWidth = 0.7;
+        for (const side of [-1, 1]) {
+          for (let i = 0; i < 3; i++) {
+            const bx = 2 + i * 4.2;
+            const by = side < 0 ? -halfH + 2 + i * 2.6 : halfH - 6.4 - i * 2.6;
+            g.fillRect(bx, by, 4, 4.4);
+            g.strokeRect(bx, by, 4, 4.4);
+          }
+        }
+      }
+      // Bustle stowage rack + team stripe on the turret rear
+      g.strokeStyle = 'rgba(20, 22, 18, 0.7)';
+      g.lineWidth = 1;
+      g.strokeRect(-rear - 1, -halfH + 4, 5, (halfH - 4) * 2);
+      g.fillStyle = stripe;
+      g.fillRect(-rear + 4.5, -halfH + 3, 3, (halfH - 3) * 2);
+      // Commander cupola + hatch + gunner sight + smoke launchers
+      g.fillStyle = this.shade(hull, 1.1);
+      g.beginPath();
+      g.arc(-4, -halfH * 0.42, 4.6, 0, Math.PI * 2);
+      g.fill();
+      g.strokeStyle = 'rgba(14, 15, 12, 0.65)';
+      g.stroke();
+      g.fillStyle = '#1d262c';
+      g.beginPath();
+      g.arc(-4, -halfH * 0.42, 2.2, 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = '#232a30';
+      g.fillRect(6, -halfH + 3, 6, 4.4);
+      g.fillStyle = 'rgba(140, 190, 210, 0.5)';
+      g.fillRect(10.4, -halfH + 3.8, 1.4, 2.8);
+      g.fillStyle = '#2a2c26';
+      for (const side of [-1, 1]) {
+        for (let i = 0; i < 3; i++) {
+          g.save();
+          g.translate(9, side * (halfH - 3.4));
+          g.rotate(side * 0.5);
+          g.fillRect(i * 2.6 - 1, -1.1, 4.6, 2.2);
+          g.restore();
+        }
+      }
+      // Main gun: mantlet, thermal sleeve segments, fume extractor, muzzle brake
+      g.fillStyle = this.shade(hull, 0.9);
+      g.fillRect(11, -4.6, 6, 9.2);
+      g.strokeRect(11, -4.6, 6, 9.2);
+      g.fillStyle = '#22241f';
+      g.fillRect(15, -2.1, barrel - 15, 4.2);
+      g.fillStyle = '#31332c';
+      for (let bx = 20; bx < barrel - 12; bx += 8) g.fillRect(bx, -2.7, 5.4, 5.4);
+      g.fillStyle = '#26281f';
+      g.fillRect(barrel - 20, -3.4, 7, 6.8); // fume extractor
+      g.fillStyle = '#1b1d19';
+      g.fillRect(barrel - 7, -3.1, 7, 6.2); // muzzle brake
+      g.fillStyle = 'rgba(200, 196, 180, 0.35)';
+      g.fillRect(barrel - 5.6, -3.1, 1.3, 6.2);
+      g.fillRect(barrel - 2.8, -3.1, 1.3, 6.2);
+      // Coax MG
+      g.fillStyle = '#171816';
+      g.fillRect(13, 5.2, 13, 1.7);
+    } else if (spec.turretStyle === 'autocannon') {
+      g.beginPath();
+      g.moveTo(-11, -halfH + 2);
+      g.lineTo(4, -halfH);
+      g.lineTo(11, -5);
+      g.lineTo(11, 5);
+      g.lineTo(4, halfH);
+      g.lineTo(-11, halfH - 2);
+      g.closePath();
+      g.fillStyle = hull;
+      g.fill();
+      g.strokeStyle = '#12140f';
+      g.lineWidth = 1.3;
+      g.stroke();
+      g.fillStyle = this.shade(hull, 0.74);
+      g.fillRect(-11, halfH - 4.6, 22, 4.6);
+      g.fillStyle = stripe;
+      g.fillRect(-10, -halfH + 2.5, 2.8, (halfH - 2.5) * 2);
+      g.fillStyle = '#232a30';
+      g.fillRect(2, -halfH + 2, 5.4, 4);
+      g.fillStyle = 'rgba(140, 190, 210, 0.5)';
+      g.fillRect(6, -halfH + 2.8, 1.3, 2.4);
+      g.fillStyle = this.shade(hull, 1.1);
+      g.beginPath();
+      g.arc(-4, halfH * 0.4, 3.6, 0, Math.PI * 2);
+      g.fill();
+      g.strokeStyle = 'rgba(14, 15, 12, 0.6)';
+      g.stroke();
+      // ATGM launcher box on the flank (Bradley TOW / Guarani-style)
+      g.fillStyle = this.shade(hull, 0.84);
+      g.fillRect(-6, halfH - 1.5, 13, 4.6);
+      g.strokeRect(-6, halfH - 1.5, 13, 4.6);
+      g.fillStyle = '#191b17';
+      g.beginPath();
+      g.arc(6.4, halfH + 0.8, 1.5, 0, Math.PI * 2);
+      g.fill();
+      // Autocannon with muzzle brake
+      g.fillStyle = '#22241f';
+      g.fillRect(9, -1.6, barrel - 9, 3.2);
+      g.fillStyle = '#31332c';
+      g.fillRect(16, -2.2, 5, 4.4);
+      g.fillStyle = '#1b1d19';
+      g.fillRect(barrel - 5, -2.4, 5, 4.8);
+    } else {
+      // Remote weapon station: armoured box, sensor ball, MG + ammo can
+      g.fillStyle = this.shade(hull, 0.92);
+      g.strokeStyle = '#12140f';
+      g.lineWidth = 1.2;
+      g.fillRect(-8, -halfH + 1, 15, (halfH - 1) * 2);
+      g.strokeRect(-8, -halfH + 1, 15, (halfH - 1) * 2);
+      g.fillStyle = stripe;
+      g.fillRect(-8, -halfH + 1, 2.8, (halfH - 1) * 2);
+      g.fillStyle = '#232a30';
+      g.beginPath();
+      g.arc(3, -halfH + 3.4, 2.9, 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = 'rgba(140, 190, 210, 0.65)';
+      g.beginPath();
+      g.arc(4.2, -halfH + 3.4, 1.2, 0, Math.PI * 2);
+      g.fill();
+      g.fillStyle = '#5c5138';
+      g.fillRect(-5, halfH - 5.4, 7, 4.6);
+      g.fillStyle = '#1d1f1b';
+      g.fillRect(5, -1.5, barrel - 5, 3);
+      g.fillRect(barrel - 4, -2.1, 4, 4.2);
+      g.fillStyle = '#31332c';
+      g.fillRect(11, -2, 4.4, 4);
+    }
+    return sprite;
+  }
+
+  /** Rising damage smoke (+ flames when critical), drawn in local coords
+   *  with origin at the fire source. Deterministic phases, no allocation. */
+  private drawDamageSmokeFire(
+    ctx: CanvasRenderingContext2D,
+    time: number,
+    seed: number,
+    intensity: number,
+    scale: number,
+    detail: boolean
+  ) {
+    if (intensity <= 0.02) return;
+    const puffs = detail ? 5 : 3;
+    for (let i = 0; i < puffs; i++) {
+      const phase = (time * (0.34 + intensity * 0.3) + this.hash01(seed + i * 37)) % 1;
+      const sx = (this.hash01(seed + i * 53) - 0.5) * 10 * scale + phase * 17 * scale;
+      const sy = -phase * (30 + intensity * 26) * scale;
+      const r = (4 + phase * 11) * scale * (0.7 + intensity * 0.6);
+      ctx.fillStyle = `rgba(46, 44, 42, ${(1 - phase) * (0.16 + intensity * 0.3)})`;
+      this.blobPath(ctx, sx, sy, r, r * 0.82, seed + i * 91, 0.4);
+      ctx.fill();
+    }
+    if (intensity > 0.52) {
+      const fl = (intensity - 0.52) / 0.48;
+      ctx.fillStyle = `rgba(234, 108, 24, ${0.22 * fl})`;
       ctx.beginPath();
-      ctx.arc(0, 0, 24, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-
-    ctx.rotate(v.angle);
-
-    // Cast shadow extruded SE in world space (it used to rotate with the
-    // hull, so a northbound tank threw its shadow west).
-    this.castShadowRect(ctx, -23, -14, 46, 28, 12, v.angle, 0.46);
-
-    // Lightweight moving dust trail behind wheels/treads (zero GC)
-    if (v.isMoving && !v.inWater) {
+      ctx.ellipse(0, -3 * scale, 13 * scale, 7 * scale, 0, 0, Math.PI * 2);
+      ctx.fill();
       for (let i = 0; i < 3; i++) {
-        const phase = (time * 2.2 + v.id * 0.37 + i * 0.33) % 1;
-        const dx = -20 - phase * 18;
-        const dy = (i - 1) * 7 + Math.sin(time * 8 + i) * 1.5;
-        ctx.fillStyle = `rgba(128, 108, 80, ${(1 - phase) * 0.32})`;
+        const flick = 0.75 + Math.sin(time * 17 + seed + i * 2.4) * 0.25;
+        const fx = (i - 1) * 5.2 * scale;
+        const fh = (11 + fl * 12) * flick * scale;
+        ctx.fillStyle = 'rgba(217, 92, 20, 0.88)';
         ctx.beginPath();
-        ctx.arc(dx, dy, 3.2 + phase * 4.5, 0, Math.PI * 2);
+        ctx.moveTo(fx - 3.6 * scale, 0);
+        ctx.quadraticCurveTo(fx - 1.4 * scale, -fh * 0.6, fx + Math.sin(time * 11 + i) * 2.4 * scale, -fh);
+        ctx.quadraticCurveTo(fx + 2.2 * scale, -fh * 0.55, fx + 3.6 * scale, 0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = 'rgba(254, 211, 106, 0.92)';
+        ctx.beginPath();
+        ctx.moveTo(fx - 1.7 * scale, 0);
+        ctx.quadraticCurveTo(fx, -fh * 0.42, fx + Math.sin(time * 13 + i) * 1.4 * scale, -fh * 0.62);
+        ctx.quadraticCurveTo(fx + 1.4 * scale, -fh * 0.3, fx + 1.7 * scale, 0);
+        ctx.closePath();
         ctx.fill();
       }
     }
+  }
 
-    // Tracks or Marked Wheels (4x4, 6x6, 8x8)
-    if (isTracked) {
-      ctx.fillStyle = '#191a17';
-      ctx.strokeStyle = '#0e0f0d';
-      ctx.lineWidth = 1;
-      ctx.fillRect(-23, -14.5, 46, 5.5);
-      ctx.strokeRect(-23, -14.5, 46, 5.5);
-      ctx.fillRect(-23, 9, 46, 5.5);
-      ctx.strokeRect(-23, 9, 46, 5.5);
-      // Track tread notches
-      ctx.fillStyle = '#31332e';
-      for (let tx = -20; tx <= 20; tx += 5) {
-        ctx.fillRect(tx, -14.5, 2, 5.5);
-        ctx.fillRect(tx, 9, 2, 5.5);
-      }
-    } else {
-      const pairs = v.spec.wheels / 2;
-      for (let i = 0; i < pairs; i++) {
-        const wx = -15 + (i / Math.max(1, pairs - 1)) * 30;
-        ctx.fillStyle = '#171816';
-        ctx.strokeStyle = '#0c0d0b';
-        ctx.lineWidth = 0.9;
-        ctx.fillRect(wx - 4.2, -14, 8.6, 3.8);
-        ctx.strokeRect(wx - 4.2, -14, 8.6, 3.8);
-        ctx.fillRect(wx - 4.2, 10.2, 8.6, 3.8);
-        ctx.strokeRect(wx - 4.2, 10.2, 8.6, 3.8);
-      }
+  private drawVehicle(
+    ctx: CanvasRenderingContext2D,
+    v: Vehicle,
+    time: number,
+    env: { wet: number; rain: number; night: number }
+  ) {
+    const spec = v.spec;
+    const { len, wid, turretX, cls } = this.vehicleDims(spec);
+    const detail = this.currentZoom >= 0.42;
+    const hpRatio = Math.max(0, v.hp / spec.maxHp);
+    const damageBucket = hpRatio < 0.35 ? 2 : hpRatio < 0.65 ? 1 : 0;
+
+    // Animation state: distance phase drives wheels/tracks; turret slews
+    // toward the engine's target angle instead of snapping; front wheels
+    // steer with the hull's turn rate.
+    let anim = this.vehicleAnim.get(v.id);
+    if (!anim) {
+      anim = { x: v.x, y: v.y, angle: v.angle, phase: 0, turret: v.turretAngle, steer: 0, seen: time };
+      this.vehicleAnim.set(v.id, anim);
+    }
+    const dt = Math.min(0.1, Math.max(0, time - anim.seen));
+    const moved = Math.hypot(v.x - anim.x, v.y - anim.y);
+    if (moved < 60) anim.phase += moved;
+    let dAng = v.angle - anim.angle;
+    while (dAng > Math.PI) dAng -= Math.PI * 2;
+    while (dAng < -Math.PI) dAng += Math.PI * 2;
+    const steerTarget = dt > 0.001 && v.isMoving ? Math.max(-0.42, Math.min(0.42, (dAng / dt) * 0.16)) : 0;
+    anim.steer += (steerTarget - anim.steer) * Math.min(1, dt * 7);
+    let dTur = v.turretAngle - anim.turret;
+    while (dTur > Math.PI) dTur -= Math.PI * 2;
+    while (dTur < -Math.PI) dTur += Math.PI * 2;
+    const slew = (spec.turretStyle === 'tank' || spec.turretStyle === 'artillery' ? 1.7 : 3.4) * Math.max(dt, 1 / 60);
+    anim.turret += Math.max(-slew, Math.min(slew, dTur));
+    anim.x = v.x;
+    anim.y = v.y;
+    anim.angle = v.angle;
+    anim.seen = time;
+    if (this.vehicleAnim.size > 420) {
+      for (const [id, a] of this.vehicleAnim) if (time - a.seen > 6) this.vehicleAnim.delete(id);
     }
 
-    if (isPickup) {
-      // Rebel Pickup Technical with cab + open cargo bed + mounted heavy MG
-      ctx.fillStyle = '#5a5042';
-      ctx.strokeStyle = '#161512';
-      ctx.lineWidth = 1.2;
-      // Bed
-      ctx.fillRect(-20, -10, 22, 20);
-      ctx.strokeRect(-20, -10, 22, 20);
-      ctx.fillStyle = '#3c352c';
-      ctx.fillRect(-18, -8, 18, 16);
-      // Hood & Cab
-      ctx.fillStyle = '#685b4a';
-      ctx.fillRect(2, -9.5, 17, 19);
-      ctx.strokeRect(2, -9.5, 17, 19);
-      ctx.fillStyle = '#283138';
-      ctx.fillRect(6, -7.5, 5, 15); // windshield
-      // Faction stripe on hood
-      ctx.fillStyle = stripeColor;
-      ctx.fillRect(13, -8, 3, 16);
-    } else {
-      // Sloped Armored Hull (tapered glacis nose + beveled upper deck)
-      ctx.fillStyle = v.spec.hullColor;
-      ctx.strokeStyle = '#141612';
-      ctx.lineWidth = 1.3;
+    // Recoil: fireCooldown was just reset to the full period when it fired.
+    const period = 1 / Math.max(0.05, spec.fireRate);
+    const recoil =
+      spec.turretStyle === 'tank' || spec.turretStyle === 'artillery' || spec.turretStyle === 'autocannon'
+        ? Math.max(0, Math.min(1, (v.fireCooldown - (period - 0.14)) / 0.14))
+        : 0;
+
+    ctx.save();
+    ctx.translate(v.x, v.y);
+    if (v.selected) this.drawSelectionBrackets(ctx, len + 16, wid + 18);
+
+    // Water: foam collar, bow wave and a widening wake astern
+    if (v.inWater) {
+      ctx.strokeStyle = 'rgba(190, 216, 220, 0.55)';
+      ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.moveTo(-21, -11);
-      ctx.lineTo(15, -11);
-      ctx.lineTo(22, -7.5);
-      ctx.lineTo(22, 7.5);
-      ctx.lineTo(15, 11);
-      ctx.lineTo(-21, 11);
-      ctx.closePath();
-      ctx.fill();
+      ctx.ellipse(0, 0, len * 0.58, wid * 0.72, v.angle, 0, Math.PI * 2);
       ctx.stroke();
-
-      // Sloped armor highlight plate
-      ctx.fillStyle = v.spec.accentColor;
-      ctx.beginPath();
-      ctx.moveTo(-17, -8);
-      ctx.lineTo(12, -8);
-      ctx.lineTo(18, -5);
-      ctx.lineTo(18, 5);
-      ctx.lineTo(12, 8);
-      ctx.lineTo(-17, 8);
-      ctx.closePath();
-      ctx.fill();
-
-      // Engine deck louvers at rear
-      ctx.fillStyle = 'rgba(14, 15, 12, 0.42)';
-      ctx.fillRect(-19, -7, 8, 14);
-      ctx.strokeStyle = 'rgba(20, 22, 18, 0.55)';
-      ctx.lineWidth = 0.9;
-      for (let ly = -5; ly <= 5; ly += 3.3) {
+      if (v.isMoving) {
+        ctx.save();
+        ctx.rotate(v.angle);
+        for (let i = 0; i < 4; i++) {
+          const ph = (time * 1.6 + i * 0.25) % 1;
+          ctx.strokeStyle = `rgba(200, 226, 230, ${(1 - ph) * 0.5})`;
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.moveTo(-len * 0.4 - ph * 34, -wid * 0.3 - ph * 15);
+          ctx.lineTo(-len * 0.52 - ph * 40, 0);
+          ctx.lineTo(-len * 0.4 - ph * 34, wid * 0.3 + ph * 15);
+          ctx.stroke();
+        }
+        ctx.strokeStyle = 'rgba(220, 238, 240, 0.75)';
+        ctx.lineWidth = 2.4;
         ctx.beginPath();
-        ctx.moveTo(-18, ly);
-        ctx.lineTo(-12, ly);
+        ctx.moveTo(len * 0.42, -wid * 0.34);
+        ctx.quadraticCurveTo(len * 0.62, 0, len * 0.42, wid * 0.34);
         ctx.stroke();
+        ctx.restore();
       }
-
-      // Faction recognition stripe across hull nose/rear
-      ctx.fillStyle = stripeColor;
-      ctx.fillRect(-11, -10.5, 3.2, 21);
     }
 
-    // Whip Radio Antenna
-    ctx.strokeStyle = 'rgba(180, 184, 178, 0.55)';
-    ctx.lineWidth = 0.9;
-    ctx.beginPath();
-    ctx.moveTo(-16, -8);
-    ctx.lineTo(-25, -15);
-    ctx.stroke();
+    ctx.rotate(v.angle);
+    this.castShadowRect(ctx, -len * 0.5, -wid * 0.5, len, wid, cls === 'mbt' || cls === 'artillery' ? 15 : 12, v.angle, 0.46);
 
-    // Turret rotated independently; its shadow rakes SE across the hull deck
-    ctx.rotate(v.turretAngle - v.angle);
-    this.castShadowBlob(ctx, 0, 0, 10, 7.5, 7, v.id * 13 + 5, 0.4, v.turretAngle);
+    // Dust / mud spray from the running gear, by surface and soil wetness
+    if (v.isMoving && !v.inWater) {
+      const paved = roadSurfaceAt(v.x, v.y) === 'paved';
+      const wet = env.wet > 0.3;
+      const count = detail ? 6 : 3;
+      for (let i = 0; i < count; i++) {
+        const phase = (time * (wet ? 2.6 : 1.9) + v.id * 0.37 + i / count) % 1;
+        const side = i % 2 === 0 ? -1 : 1;
+        const dx = -len * 0.42 - phase * (wet ? 22 : 30);
+        const dy = side * (wid * 0.42 + phase * (wet ? 9 : 5)) + Math.sin(time * 7 + i * 2.1) * 1.6;
+        if (wet) {
+          ctx.fillStyle = `rgba(58, 42, 26, ${(1 - phase) * 0.75})`;
+          ctx.beginPath();
+          ctx.ellipse(dx, dy - phase * 7, 2.6 - phase, 1.8 - phase * 0.6, 0.5, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (!paved || phase < 0.5) {
+          ctx.fillStyle = `rgba(140, 118, 86, ${(1 - phase) * (paved ? 0.14 : 0.3)})`;
+          ctx.beginPath();
+          ctx.arc(dx, dy, 3.4 + phase * 6, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      // Diesel exhaust puffs at the rear flank
+      if (detail) {
+        for (let i = 0; i < 2; i++) {
+          const phase = (time * 2.4 + v.id * 0.21 + i * 0.5) % 1;
+          ctx.fillStyle = `rgba(70, 68, 64, ${(1 - phase) * 0.3})`;
+          ctx.beginPath();
+          ctx.arc(-len * 0.5 - phase * 12, wid * 0.36 + phase * 3, 2 + phase * 3.4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
 
-    if (isPickup) {
-      // Mounted DShK/M2 heavy machine gun in pickup bed
-      ctx.fillStyle = '#242522';
+    // Headlight beams at dusk/night (and a whisper in heavy rain)
+    const beam = Math.max(env.night, env.rain > 0.55 ? 0.35 : 0);
+    if (beam > 0.04 && hpRatio > 0.05) {
+      for (const side of [-1, 1]) {
+        const ly = side * (wid * 0.5 - 4.6);
+        const grad = ctx.createLinearGradient(len * 0.5, ly, len * 0.5 + 74, ly);
+        grad.addColorStop(0, `rgba(255, 232, 160, ${0.3 * beam})`);
+        grad.addColorStop(1, 'rgba(255, 232, 160, 0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.moveTo(len * 0.5 - 2, ly - 2);
+        ctx.lineTo(len * 0.5 + 74, ly - 15);
+        ctx.lineTo(len * 0.5 + 74, ly + 15);
+        ctx.lineTo(len * 0.5 - 2, ly + 2);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = `rgba(255, 244, 190, ${0.55 + 0.45 * beam})`;
+        ctx.beginPath();
+        ctx.arc(len * 0.5 - 1.6, ly, 2.1, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = 'rgba(220, 70, 55, 0.85)';
+      ctx.fillRect(-len * 0.5 - 0.6, -wid * 0.5 + 3.2, 2, 3);
+      ctx.fillRect(-len * 0.5 - 0.6, wid * 0.5 - 6.2, 2, 3);
+    }
+
+    // Hull bob over rough ground
+    if (v.isMoving && !v.inWater) ctx.translate(0, Math.sin(anim.phase * 0.55 + v.id) * 0.55);
+
+    // Running gear: animated tracks or steered, tread-marked wheels
+    if (spec.wheels === 0) {
+      for (const side of [-1, 1]) {
+        const ty = side < 0 ? -wid * 0.5 - 2.5 : wid * 0.5 - 4.5;
+        ctx.fillStyle = '#191a17';
+        ctx.strokeStyle = '#0c0d0b';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(-len * 0.52, ty, len * 1.04, 7, 3.4);
+        ctx.fill();
+        ctx.stroke();
+        // Track pads scrolling with distance travelled
+        ctx.fillStyle = '#34362f';
+        const off = anim.phase % 5.4;
+        for (let tx = -len * 0.52 - 5.4 + off; tx < len * 0.52; tx += 5.4) {
+          ctx.fillRect(tx, ty + 0.8, 2.5, 5.4);
+        }
+        // Road wheels peeking inside the track band
+        if (detail) {
+          ctx.fillStyle = '#26281f';
+          for (let i = 0; i < 6; i++) {
+            const wx = -len * 0.4 + (i / 5) * len * 0.8;
+            ctx.beginPath();
+            ctx.arc(wx, ty + 3.5, 2.7, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#3d4036';
+            ctx.beginPath();
+            ctx.arc(wx, ty + 3.5, 1.1, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#26281f';
+          }
+        }
+        if (damageBucket >= 2 && side > 0) {
+          ctx.fillStyle = 'rgba(20, 16, 12, 0.65)';
+          ctx.fillRect(-6, ty - 1, 17, 9);
+        }
+      }
+    } else {
+      const pairs = spec.wheels / 2;
+      const wheelR = cls === 'pickup' ? 5.6 : 6.4;
+      for (let i = 0; i < pairs; i++) {
+        const wx = pairs === 1 ? 0 : -len * 0.36 + (i / (pairs - 1)) * len * 0.72;
+        const isFront = i === pairs - 1;
+        for (const side of [-1, 1]) {
+          const wy = side * (wid * 0.5 - 1.2);
+          ctx.save();
+          ctx.translate(wx, wy);
+          if (isFront) ctx.rotate(anim.steer);
+          ctx.fillStyle = '#161716';
+          ctx.strokeStyle = '#0a0b0a';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.roundRect(-wheelR, -3.1, wheelR * 2, 6.2, 2.6);
+          ctx.fill();
+          ctx.stroke();
+          // Tread marks scrolling over the tyre + hub
+          ctx.fillStyle = '#33352f';
+          const off = anim.phase % 4.2;
+          for (let tx = -wheelR - 4.2 + off; tx < wheelR; tx += 4.2) ctx.fillRect(tx, -3.1, 1.9, 6.2);
+          ctx.fillStyle = this.shade(spec.hullColor, 0.75);
+          ctx.beginPath();
+          ctx.arc(0, 0, 2.3, 0, Math.PI * 2);
+          ctx.fill();
+          if (env.wet > 0.3) {
+            ctx.fillStyle = 'rgba(74, 56, 36, 0.65)';
+            ctx.beginPath();
+            ctx.ellipse(0, side * 2.4, wheelR * 0.8, 1.7, 0, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.restore();
+        }
+      }
+    }
+
+    // Hull sprite
+    const hullSprite = this.getVehicleHullSprite(spec, v.team, v.faction, damageBucket);
+    ctx.drawImage(
+      hullSprite.canvas,
+      -hullSprite.ox,
+      -hullSprite.oy,
+      hullSprite.canvas.width / 2,
+      hullSprite.canvas.height / 2
+    );
+    if (v.inWater) {
+      ctx.fillStyle = 'rgba(52, 84, 92, 0.34)';
       ctx.beginPath();
-      ctx.arc(-8, 0, 3.8, 0, Math.PI * 2);
+      ctx.ellipse(0, 0, len * 0.52, wid * 0.56, 0, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = '#151614';
-      ctx.fillRect(-7, -1.3, 17, 2.6);
-      ctx.fillStyle = '#6f5c30';
-      ctx.fillRect(-9, 2.5, 4, 3);
-    } else if (v.spec.turretStyle === 'tank' || v.spec.turretStyle === 'artillery') {
-      // Angled MBT / Artillery turret
-      ctx.fillStyle = v.spec.hullColor;
-      ctx.strokeStyle = '#141612';
-      ctx.lineWidth = 1.3;
+    }
+
+    // Whip antenna + waving faction flag (detail zoom only)
+    if (detail) {
+      const sway = Math.sin(time * 3.1 + v.id * 1.7) * 2.2 + (v.isMoving ? -3 : 0);
+      ctx.strokeStyle = 'rgba(190, 194, 186, 0.7)';
+      ctx.lineWidth = 0.9;
       ctx.beginPath();
-      ctx.moveTo(-9.5, -7);
-      ctx.lineTo(4, -8);
-      ctx.lineTo(10, -4.5);
-      ctx.lineTo(10, 4.5);
-      ctx.lineTo(4, 8);
-      ctx.lineTo(-9.5, 7);
+      ctx.moveTo(-len * 0.4, -wid * 0.36);
+      ctx.quadraticCurveTo(-len * 0.52, -wid * 0.52, -len * 0.56 + sway, -wid * 0.72);
+      ctx.stroke();
+      const [flagA, flagB] = this.factionMarkColors(v.faction);
+      const fx = -len * 0.56 + sway;
+      const fy = -wid * 0.72;
+      const wave = Math.sin(time * 9 + v.id * 2.3) * 1.7;
+      ctx.fillStyle = flagA;
+      ctx.beginPath();
+      ctx.moveTo(fx, fy);
+      ctx.quadraticCurveTo(fx - 5, fy + wave, fx - 10.5, fy + 1.6 + wave * 0.6);
+      ctx.lineTo(fx - 10.5, fy + 6.4 + wave * 0.6);
+      ctx.quadraticCurveTo(fx - 5, fy + 5.4 + wave, fx, fy + 5);
       ctx.closePath();
       ctx.fill();
-      ctx.stroke();
-
-      // Commander cupola hatch
-      ctx.fillStyle = 'rgba(20, 22, 18, 0.45)';
-      ctx.beginPath();
-      ctx.arc(-3, -3, 2.8, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Main gun + bore evacuator
-      const barrelLen = id === 'centauro2' || v.spec.turretStyle === 'tank' ? 24 : 25;
-      ctx.fillStyle = '#1c1d1a';
-      ctx.fillRect(7, -1.7, barrelLen, 3.4);
-      ctx.fillStyle = '#2b2d28';
-      ctx.fillRect(16, -2.5, 5.5, 5.0);
-    } else {
-      // IFV / APC / 8x8 / 6x6 / 4x4 turret
-      const r = v.spec.turretStyle === 'autocannon' ? 6.6 : 5.2;
-      ctx.fillStyle = v.spec.hullColor;
-      ctx.strokeStyle = '#141612';
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      ctx.arc(0, 0, r, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.fillStyle = '#1c1d1a';
-      const barrelLen = v.spec.turretStyle === 'autocannon' ? 16 : 12;
-      ctx.fillRect(3, -1.4, barrelLen, 2.8);
+      ctx.fillStyle = flagB;
+      ctx.fillRect(fx - 10.5, fy + 3.4 + wave * 0.6, 10.5, 1.5);
     }
 
+    // Turret: shadow rakes SE across the deck, then the sprite slewed and
+    // kicked back by recoil; muzzle flash on the big guns.
+    ctx.save();
+    ctx.translate(turretX, 0);
+    ctx.rotate(anim.turret - v.angle);
+    this.castShadowBlob(ctx, 0, 0, 13, 10, 8, v.id * 13 + 5, 0.42, anim.turret);
+    ctx.translate(-recoil * (cls === 'artillery' ? 4.4 : 3.2), 0);
+    if (cls === 'pickup') {
+      // Pedestal heavy MG + gunner behind the sandbags
+      ctx.fillStyle = '#3a3d34';
+      ctx.beginPath();
+      ctx.arc(-2, 0, 4.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#4c5741';
+      ctx.beginPath();
+      ctx.arc(-5.5, 0, 3.9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#c9a17c';
+      ctx.beginPath();
+      ctx.arc(-5.5, 0, 2.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#5c2c28';
+      ctx.beginPath();
+      ctx.arc(-6.2, 0, 2.5, Math.PI * 0.6, Math.PI * 1.5);
+      ctx.fill();
+      ctx.fillStyle = '#1d1f1b';
+      ctx.fillRect(-1, -1.7, 21, 3.4);
+      ctx.fillRect(17, -2.4, 4.4, 4.8);
+      ctx.fillStyle = '#6f5c30';
+      ctx.fillRect(-3, 3.2, 5.4, 3.6);
+      ctx.strokeStyle = '#2c2e28';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(-1, 0);
+      ctx.lineTo(-4.4, -3);
+      ctx.moveTo(-1, 0);
+      ctx.lineTo(-4.4, 3);
+      ctx.stroke();
+    } else {
+      const turret = this.getVehicleTurretSprite(spec, v.team);
+      ctx.drawImage(turret.canvas, -turret.ox, -turret.oy, turret.canvas.width / 2, turret.canvas.height / 2);
+      if (recoil > 0.45 && (spec.turretStyle === 'tank' || spec.turretStyle === 'artillery')) {
+        const tip = turret.barrelTip + 2;
+        const fr = 7 + recoil * 9;
+        ctx.fillStyle = 'rgba(245, 158, 11, 0.5)';
+        ctx.beginPath();
+        ctx.arc(tip, 0, fr, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#fef3c7';
+        ctx.beginPath();
+        ctx.moveTo(tip - 3, -fr * 0.34);
+        ctx.lineTo(tip + fr * 1.5, 0);
+        ctx.lineTo(tip - 3, fr * 0.34);
+        ctx.lineTo(tip + fr * 0.3, 0);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
     ctx.restore();
+    ctx.restore();
+
+    // Damage smoke/fire rises in world space, not hull space
+    if (hpRatio < 0.62) {
+      ctx.save();
+      ctx.translate(v.x, v.y - 4);
+      this.drawDamageSmokeFire(ctx, time, v.id * 131 + 7, (0.62 - hpRatio) / 0.62, 1, detail);
+      ctx.restore();
+    }
 
     if (v.passengerSquadIds.length > 0) {
       ctx.fillStyle = '#365e8c';
-      ctx.fillRect(v.x + 10, v.y - 20, 15, 13);
+      ctx.fillRect(v.x + len * 0.28, v.y - wid * 0.5 - 15, 15, 13);
       ctx.strokeStyle = '#e5e0d0';
       ctx.lineWidth = 1;
-      ctx.strokeRect(v.x + 10, v.y - 20, 15, 13);
+      ctx.strokeRect(v.x + len * 0.28, v.y - wid * 0.5 - 15, 15, 13);
       ctx.fillStyle = '#f5f2e8';
       ctx.font = 'bold 9px "JetBrains Mono", monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText('10', v.x + 17.5, v.y - 13.5);
+      ctx.fillText('10', v.x + len * 0.28 + 7.5, v.y - wid * 0.5 - 8.5);
     }
-
-    if (v.hp < v.spec.maxHp || v.selected) {
+    if (v.hp < spec.maxHp || v.selected) {
       const color = v.team === 'player' ? '#5e88b8' : v.team === 'enemy' ? '#a84743' : '#b88b32';
-      this.drawMiniBar(ctx, v.x, v.y - 24, 34, v.hp / v.spec.maxHp, color);
+      this.drawMiniBar(ctx, v.x, v.y - wid * 0.5 - 13, 40, hpRatio, color);
     }
   }
+
+  /** Burnt-out wreck left where a vehicle died: scorched hull, turret
+   *  slewed askew, fire early then smouldering smoke, fading at the end. */
+  private drawVehicleWreck(
+    ctx: CanvasRenderingContext2D,
+    wreck: { spec: Vehicle['spec']; team: Vehicle['team']; faction: Vehicle['faction']; x: number; y: number; angle: number; turretAngle: number; age: number; maxAge: number; id: number },
+    time: number
+  ) {
+    const { len, wid, turretX, cls } = this.vehicleDims(wreck.spec);
+    const fade = Math.min(1, Math.max(0, (wreck.maxAge - wreck.age) / 12));
+    ctx.save();
+    ctx.globalAlpha = fade;
+    ctx.translate(wreck.x, wreck.y);
+    // Scorched earth under the hull
+    ctx.fillStyle = 'rgba(22, 18, 14, 0.55)';
+    this.blobPath(ctx, 3, 4, len * 0.62, wid * 0.78, wreck.id * 17 + 3, 0.4);
+    ctx.fill();
+    ctx.rotate(wreck.angle + Math.sin(wreck.id * 3.7) * 0.06);
+    this.castShadowRect(ctx, -len * 0.5, -wid * 0.5, len, wid, 9, wreck.angle, 0.4);
+    // Dead running gear
+    ctx.fillStyle = '#141513';
+    if (wreck.spec.wheels === 0) {
+      ctx.fillRect(-len * 0.52, -wid * 0.5 - 2.5, len * 1.04, 7);
+      ctx.fillRect(-len * 0.52, wid * 0.5 - 4.5, len * 1.04, 7);
+    } else {
+      const pairs = wreck.spec.wheels / 2;
+      for (let i = 0; i < pairs; i++) {
+        const wx = pairs === 1 ? 0 : -len * 0.36 + (i / (pairs - 1)) * len * 0.72;
+        ctx.beginPath();
+        ctx.roundRect(wx - 6, -wid * 0.5 - 4.2, 12, 6.2, 2.6);
+        ctx.roundRect(wx - 6, wid * 0.5 - 2, 12, 6.2, 2.6);
+        ctx.fill();
+      }
+    }
+    const hullSprite = this.getVehicleHullSprite(wreck.spec, wreck.team, wreck.faction, 2);
+    ctx.drawImage(hullSprite.canvas, -hullSprite.ox, -hullSprite.oy, hullSprite.canvas.width / 2, hullSprite.canvas.height / 2);
+    // Burnt-black overlay, heavier toward the engine deck
+    const burn = ctx.createLinearGradient(-len * 0.5, 0, len * 0.5, 0);
+    burn.addColorStop(0, 'rgba(16, 13, 10, 0.78)');
+    burn.addColorStop(0.55, 'rgba(16, 13, 10, 0.55)');
+    burn.addColorStop(1, 'rgba(16, 13, 10, 0.34)');
+    ctx.fillStyle = burn;
+    this.hullPath(ctx, len, wid, cls);
+    ctx.fill();
+    if (cls !== 'pickup') {
+      ctx.save();
+      ctx.translate(turretX, 1.5);
+      ctx.rotate(wreck.turretAngle - wreck.angle + 0.55 + Math.sin(wreck.id * 5.1) * 0.3);
+      const turret = this.getVehicleTurretSprite(wreck.spec, wreck.team);
+      ctx.drawImage(turret.canvas, -turret.ox, -turret.oy, turret.canvas.width / 2, turret.canvas.height / 2);
+      ctx.fillStyle = 'rgba(16, 13, 10, 0.6)';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 15, 11, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.restore();
+    // Fire for the first seconds, then a long smoulder
+    const intensity = wreck.age < 9 ? 0.95 : Math.max(0.16, 0.6 - wreck.age / 90);
+    ctx.save();
+    ctx.globalAlpha = fade;
+    ctx.translate(wreck.x, wreck.y - 4);
+    this.drawDamageSmokeFire(ctx, time, wreck.id * 149 + 11, intensity, 1.15, this.currentZoom >= 0.42);
+    ctx.restore();
+  }
+
 
   /** Volumetric tree/palm painted once per variant (2x supersampled):
    *  long SE canopy shadow, trunk with branches/root flare, canopy in
@@ -5584,269 +6607,1028 @@ export class RTSRenderer {
     ctx.drawImage(sprite, x - 52 * scale, y - 58 * scale, size, size);
   }
 
+  // ---------------------------------------------------------------------------
+  // Round I: projectiles, FPV drones, aircraft and war effects.
+  // Tracers glow in layers (no shadowBlur), rockets trail smoke, shells read
+  // as shells; aircraft bodies are cached 2x sprites per type with a matching
+  // silhouette sprite for the displaced ground shadow; prop/rotor discs,
+  // contrails, nav lights, banking and damage smoke stay dynamic.
+  // ---------------------------------------------------------------------------
   private drawProjectile(ctx: CanvasRenderingContext2D, pr: Projectile, time: number, rainIntensity = 0) {
     ctx.save();
+    const angle = Math.atan2(pr.vy, pr.vx);
     if (pr.kind === 'fpv') {
-      // Modern FPV Strike Quadcopter Drone + subtle ground shadow + targeting reticle near impact
-      const angle = Math.atan2(pr.vy, pr.vx);
-      const distToTarget = Math.hypot(pr.targetX - pr.x, pr.targetY - pr.y);
-
-      // Ground shadow offset below flight path
-      ctx.fillStyle = 'rgba(10, 10, 8, 0.34)';
-      ctx.beginPath();
-      ctx.ellipse(pr.x + 8, pr.y + 10, 4.5, 2.8, angle, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Subtle optical terminal dive crosshair near target
-      if (distToTarget < 110) {
-        ctx.strokeStyle = pr.team === 'player' ? 'rgba(218, 192, 108, 0.55)' : 'rgba(196, 86, 80, 0.55)';
-        ctx.lineWidth = 1.0;
-        ctx.beginPath();
-        ctx.arc(pr.targetX, pr.targetY, 12, 0, Math.PI * 2);
-        ctx.moveTo(pr.targetX - 16, pr.targetY);
-        ctx.lineTo(pr.targetX - 7, pr.targetY);
-        ctx.moveTo(pr.targetX + 7, pr.targetY);
-        ctx.lineTo(pr.targetX + 16, pr.targetY);
-        ctx.moveTo(pr.targetX, pr.targetY - 16);
-        ctx.lineTo(pr.targetX, pr.targetY - 7);
-        ctx.moveTo(pr.targetX, pr.targetY + 7);
-        ctx.lineTo(pr.targetX, pr.targetY + 16);
-        ctx.stroke();
-      }
-
-      ctx.translate(pr.x, pr.y);
-      ctx.rotate(angle);
-
-      // X-frame arms
-      ctx.strokeStyle = '#181a16';
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.moveTo(-5, -5);
-      ctx.lineTo(5, 5);
-      ctx.moveTo(-5, 5);
-      ctx.lineTo(5, -5);
-      ctx.stroke();
-
-      // Central warhead / camera body
-      ctx.fillStyle = '#3b4232';
-      ctx.fillRect(-3.5, -2, 7.5, 4);
-      ctx.fillStyle = pr.team === 'player' ? '#4b729c' : pr.team === 'enemy' ? '#9c413d' : '#a87028';
-      ctx.fillRect(1.5, -1.8, 2.8, 3.6);
-
-      // 4 spinning rotor blurs
-      const rotorPulse = 2.6 + Math.sin(time * 48) * 0.6;
-      ctx.strokeStyle = 'rgba(212, 214, 208, 0.65)';
-      ctx.lineWidth = 1.0;
-      for (const [rx, ry] of [
-        [-5, -5],
-        [5, -5],
-        [-5, 5],
-        [5, 5],
-      ]) {
-        ctx.beginPath();
-        ctx.arc(rx, ry, rotorPulse, 0, Math.PI * 2);
-        ctx.stroke();
-      }
+      this.drawFpvBody(ctx, pr.x, pr.y, angle, time, pr.id, pr.team === 'player' ? '#4b729c' : pr.team === 'enemy' ? '#9c413d' : '#a87028', '#3b4232');
       ctx.restore();
       return;
     }
 
     if (pr.kind === 'tracer_mg' || pr.kind === 'bullet' || pr.kind === 'sniper') {
-      const tailX = pr.x - pr.vx * (pr.kind === 'sniper' ? 0.036 : 0.026);
-      const tailY = pr.y - pr.vy * (pr.kind === 'sniper' ? 0.036 : 0.026);
-      // Tracer glow blooms in rain/mist — brighter against the grey.
-      if (rainIntensity > 0.08) {
-        ctx.strokeStyle = `rgba(255, 186, 92, ${0.14 + 0.24 * rainIntensity})`;
-        ctx.lineWidth = 4.6;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(pr.x, pr.y);
-        ctx.lineTo(tailX, tailY);
-        ctx.stroke();
-      }
-      ctx.strokeStyle = pr.team === 'player' ? '#d97706' : '#c2410c';
-      ctx.lineWidth = pr.kind === 'sniper' ? 2.4 : 1.7;
+      const tailLen = pr.kind === 'sniper' ? 30 : pr.kind === 'tracer_mg' ? 21 : 15;
+      const tailX = pr.x - Math.cos(angle) * tailLen;
+      const tailY = pr.y - Math.sin(angle) * tailLen;
+      ctx.lineCap = 'round';
+      // Outer glow bloom (brighter in rain/mist), hot mid, white core
+      ctx.strokeStyle = `rgba(255, 150, 50, ${0.13 + 0.22 * rainIntensity})`;
+      ctx.lineWidth = pr.kind === 'sniper' ? 6 : 5;
       ctx.beginPath();
       ctx.moveTo(pr.x, pr.y);
       ctx.lineTo(tailX, tailY);
       ctx.stroke();
-
-      ctx.strokeStyle = '#fef3c7';
-      ctx.lineWidth = pr.kind === 'sniper' ? 1.3 : 1.0;
+      ctx.strokeStyle = pr.team === 'player' ? 'rgba(245, 158, 11, 0.85)' : 'rgba(234, 88, 12, 0.85)';
+      ctx.lineWidth = pr.kind === 'sniper' ? 2.6 : 2;
       ctx.beginPath();
       ctx.moveTo(pr.x, pr.y);
-      ctx.lineTo((pr.x + tailX) * 0.5, (pr.y + tailY) * 0.5);
+      ctx.lineTo(tailX, tailY);
       ctx.stroke();
+      ctx.strokeStyle = '#fff7d6';
+      ctx.lineWidth = pr.kind === 'sniper' ? 1.3 : 1;
+      ctx.beginPath();
+      ctx.moveTo(pr.x, pr.y);
+      ctx.lineTo(pr.x - Math.cos(angle) * tailLen * 0.55, pr.y - Math.sin(angle) * tailLen * 0.55);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(255, 240, 190, 0.95)';
+      ctx.beginPath();
+      ctx.arc(pr.x, pr.y, pr.kind === 'sniper' ? 1.9 : 1.5, 0, Math.PI * 2);
+      ctx.fill();
     } else if (pr.kind === 'rocket' || pr.kind === 'aa_missile') {
-      const tailX = pr.x - pr.vx * 0.045;
-      const tailY = pr.y - pr.vy * 0.045;
-      ctx.strokeStyle = 'rgba(176, 174, 168, 0.45)';
-      ctx.lineWidth = 3.2;
+      // Smoke trail: puffs laid along the recent path, widening astern
+      for (let i = 1; i <= 5; i++) {
+        const back = i * 11;
+        const px = pr.x - Math.cos(angle) * back;
+        const py = pr.y - Math.sin(angle) * back + Math.sin(time * 22 + i * 1.8 + pr.id) * i * 0.55;
+        ctx.fillStyle = `rgba(178, 176, 170, ${0.34 - i * 0.05})`;
+        ctx.beginPath();
+        ctx.arc(px, py, 2.2 + i * 1.25, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.translate(pr.x, pr.y);
+      ctx.rotate(angle);
+      // Exhaust flame cone, flickering
+      const fl = 11 + Math.sin(time * 46 + pr.id * 3) * 3;
+      ctx.fillStyle = 'rgba(245, 158, 11, 0.55)';
       ctx.beginPath();
-      ctx.moveTo(tailX, tailY);
-      ctx.lineTo(pr.x - pr.vx * 0.07, pr.y - pr.vy * 0.07);
-      ctx.stroke();
-
-      ctx.strokeStyle = pr.kind === 'aa_missile' ? '#e5c158' : '#ea580c';
-      ctx.lineWidth = 2.6;
-      ctx.beginPath();
-      ctx.moveTo(pr.x, pr.y);
-      ctx.lineTo(tailX, tailY);
-      ctx.stroke();
-    } else {
-      ctx.fillStyle = '#d97706';
-      ctx.beginPath();
-      ctx.arc(pr.x, pr.y, pr.kind === 'mortar' ? 4.4 : 3.2, 0, Math.PI * 2);
+      ctx.moveTo(-6, -2.6);
+      ctx.lineTo(-6 - fl, 0);
+      ctx.lineTo(-6, 2.6);
+      ctx.closePath();
       ctx.fill();
       ctx.fillStyle = '#fef3c7';
       ctx.beginPath();
-      ctx.arc(pr.x, pr.y, 1.8, 0, Math.PI * 2);
+      ctx.moveTo(-6, -1.4);
+      ctx.lineTo(-6 - fl * 0.55, 0);
+      ctx.lineTo(-6, 1.4);
+      ctx.closePath();
+      ctx.fill();
+      // Body, warhead band, fins
+      ctx.fillStyle = pr.kind === 'aa_missile' ? '#c9c4b2' : '#5c6148';
+      ctx.strokeStyle = '#161814';
+      ctx.lineWidth = 0.9;
+      ctx.beginPath();
+      ctx.moveTo(10, 0);
+      ctx.lineTo(4, -2.5);
+      ctx.lineTo(-7, -2.5);
+      ctx.lineTo(-7, 2.5);
+      ctx.lineTo(4, 2.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = pr.kind === 'aa_missile' ? '#b8862e' : '#9c413d';
+      ctx.fillRect(1.5, -2.5, 2.6, 5);
+      ctx.fillStyle = '#3c3f36';
+      ctx.beginPath();
+      ctx.moveTo(-7, -2.2);
+      ctx.lineTo(-10.5, -5.4);
+      ctx.lineTo(-8.6, -1);
+      ctx.closePath();
+      ctx.moveTo(-7, 2.2);
+      ctx.lineTo(-10.5, 5.4);
+      ctx.lineTo(-8.6, 1);
+      ctx.closePath();
+      ctx.fill();
+    } else {
+      // Shell / mortar bomb: oriented body, tracer base glow, mortar fins
+      ctx.translate(pr.x, pr.y);
+      ctx.rotate(angle);
+      const big = pr.kind === 'mortar';
+      ctx.fillStyle = 'rgba(255, 170, 60, 0.4)';
+      ctx.beginPath();
+      ctx.arc(-(big ? 7 : 6), 0, big ? 4.6 : 3.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = big ? '#4a5240' : '#3e4238';
+      ctx.strokeStyle = '#141612';
+      ctx.lineWidth = 0.9;
+      ctx.beginPath();
+      ctx.moveTo(big ? 8 : 9, 0);
+      ctx.quadraticCurveTo(big ? 3 : 4, big ? -3.6 : -2.9, big ? -5 : -6, big ? -2.6 : -2.4);
+      ctx.lineTo(big ? -5 : -6, big ? 2.6 : 2.4);
+      ctx.quadraticCurveTo(big ? 3 : 4, big ? 3.6 : 2.9, big ? 8 : 9, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#b8862e';
+      ctx.fillRect(big ? 2.6 : 3.4, big ? -3.2 : -2.6, 2, big ? 6.4 : 5.2);
+      if (big) {
+        ctx.fillStyle = '#2e332a';
+        for (const side of [-1, 1]) {
+          ctx.beginPath();
+          ctx.moveTo(-5, side * 1.6);
+          ctx.lineTo(-9.5, side * 5);
+          ctx.lineTo(-7.4, side * 0.8);
+          ctx.closePath();
+          ctx.fill();
+        }
+      }
+    }
+    ctx.restore();
+  }
+
+  /** Shared FPV quadcopter body: X frame, 4 counter-rotating prop discs with
+   *  visible blades, camera lens up front, warhead/battery, V antennas,
+   *  blinking team LED and a displaced ground shadow. */
+  private drawFpvBody(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    angle: number,
+    time: number,
+    seed: number,
+    accent: string,
+    bodyColor: string
+  ) {
+    // Ground shadow, offset SE like everything else under the same sun
+    ctx.save();
+    ctx.translate(x + 13, y + 16);
+    ctx.rotate(angle);
+    ctx.fillStyle = 'rgba(10, 10, 8, 0.32)';
+    ctx.strokeStyle = 'rgba(10, 10, 8, 0.32)';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(-8, -8);
+    ctx.lineTo(8, 8);
+    ctx.moveTo(-8, 8);
+    ctx.lineTo(8, -8);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 6, 4, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+    // Arms
+    ctx.strokeStyle = '#141612';
+    ctx.lineWidth = 2.4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-8, -8);
+    ctx.lineTo(8, 8);
+    ctx.moveTo(-8, 8);
+    ctx.lineTo(8, -8);
+    ctx.stroke();
+    // Prop discs + blades (diagonal pairs counter-rotate)
+    const motors: Array<[number, number, number]> = [
+      [-8, -8, 1],
+      [8, -8, -1],
+      [-8, 8, -1],
+      [8, 8, 1],
+    ];
+    for (const [mx, my, dir] of motors) {
+      ctx.fillStyle = 'rgba(214, 218, 210, 0.16)';
+      ctx.beginPath();
+      ctx.arc(mx, my, 5.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(224, 228, 220, 0.55)';
+      ctx.lineWidth = 0.9;
+      ctx.beginPath();
+      ctx.arc(mx, my, 5.4, 0, Math.PI * 2);
+      ctx.stroke();
+      const ba = time * 42 * dir + seed;
+      ctx.strokeStyle = 'rgba(30, 32, 28, 0.85)';
+      ctx.lineWidth = 1.7;
+      ctx.beginPath();
+      ctx.moveTo(mx + Math.cos(ba) * 5.2, my + Math.sin(ba) * 5.2);
+      ctx.lineTo(mx - Math.cos(ba) * 5.2, my - Math.sin(ba) * 5.2);
+      ctx.stroke();
+      ctx.fillStyle = '#22241f';
+      ctx.beginPath();
+      ctx.arc(mx, my, 1.7, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // Frame plate, battery, warhead band
+    ctx.fillStyle = bodyColor;
+    ctx.strokeStyle = '#101210';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(-6.5, -3.6, 13, 7.2, 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#26281f';
+    ctx.fillRect(-6, -2.2, 6.4, 4.4);
+    ctx.fillStyle = accent;
+    ctx.fillRect(1.8, -3.1, 3.4, 6.2);
+    // Camera pod + lens glint at the nose
+    ctx.fillStyle = '#1b1e22';
+    ctx.beginPath();
+    ctx.arc(7.6, 0, 3.1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#3d6a8a';
+    ctx.beginPath();
+    ctx.arc(8.6, 0, 1.7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(230, 246, 255, 0.9)';
+    ctx.beginPath();
+    ctx.arc(9.2, -0.7, 0.65, 0, Math.PI * 2);
+    ctx.fill();
+    // V antennas astern + blinking LED
+    ctx.strokeStyle = 'rgba(24, 26, 22, 0.9)';
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(-6.5, -1.6);
+    ctx.lineTo(-11, -5);
+    ctx.moveTo(-6.5, 1.6);
+    ctx.lineTo(-11, 5);
+    ctx.stroke();
+    if (Math.sin(time * 7 + seed * 2.1) > 0.25) {
+      ctx.fillStyle = accent;
+      ctx.beginPath();
+      ctx.arc(-4.6, 0, 1.5, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.restore();
   }
 
   private drawFpvDrone(ctx: CanvasRenderingContext2D, drone: FpvDrone, time: number) {
-    ctx.save();
     const angle = Math.atan2(drone.vy, drone.vx);
-
-    // Low-altitude projected ground shadow
-    ctx.fillStyle = 'rgba(10, 10, 8, 0.36)';
-    ctx.beginPath();
-    ctx.ellipse(drone.x + 8, drone.y + 10, 4.8, 3.0, angle, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Short terminal camera phase reticle (when diving into target)
+    // Terminal camera reticle / lost-signal tag
     if (drone.terminal) {
-      ctx.strokeStyle = 'rgba(222, 196, 114, 0.72)';
-      ctx.lineWidth = 1.0;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(222, 196, 114, 0.75)';
+      ctx.lineWidth = 1.1;
       ctx.beginPath();
-      ctx.arc(drone.targetX, drone.targetY, 13, 0, Math.PI * 2);
-      ctx.moveTo(drone.targetX - 17, drone.targetY);
-      ctx.lineTo(drone.targetX - 8, drone.targetY);
-      ctx.moveTo(drone.targetX + 8, drone.targetY);
-      ctx.lineTo(drone.targetX + 17, drone.targetY);
-      ctx.moveTo(drone.targetX, drone.targetY - 17);
-      ctx.lineTo(drone.targetX, drone.targetY - 8);
-      ctx.moveTo(drone.targetX, drone.targetY + 8);
-      ctx.lineTo(drone.targetX, drone.targetY + 17);
+      ctx.arc(drone.targetX, drone.targetY, 14, 0, Math.PI * 2);
+      ctx.moveTo(drone.targetX - 19, drone.targetY);
+      ctx.lineTo(drone.targetX - 9, drone.targetY);
+      ctx.moveTo(drone.targetX + 9, drone.targetY);
+      ctx.lineTo(drone.targetX + 19, drone.targetY);
+      ctx.moveTo(drone.targetX, drone.targetY - 19);
+      ctx.lineTo(drone.targetX, drone.targetY - 9);
+      ctx.moveTo(drone.targetX, drone.targetY + 9);
+      ctx.lineTo(drone.targetX, drone.targetY + 19);
       ctx.stroke();
-
-      ctx.fillStyle = 'rgba(20, 22, 18, 0.8)';
-      ctx.fillRect(drone.x - 19, drone.y - 20, 38, 10);
+      ctx.fillStyle = 'rgba(20, 22, 18, 0.82)';
+      ctx.fillRect(drone.x - 21, drone.y - 26, 42, 11);
       ctx.fillStyle = '#e7dec0';
-      ctx.font = 'bold 7.5px "JetBrains Mono", monospace';
+      ctx.font = 'bold 8px "JetBrains Mono", monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText('CAM FPV', drone.x, drone.y - 15);
+      ctx.fillText('CAM FPV', drone.x, drone.y - 20);
+      ctx.restore();
     } else if (drone.lostLock) {
-      ctx.fillStyle = 'rgba(92, 34, 30, 0.85)';
-      ctx.fillRect(drone.x - 24, drone.y - 20, 48, 10);
+      ctx.save();
+      ctx.fillStyle = 'rgba(92, 34, 30, 0.88)';
+      ctx.fillRect(drone.x - 26, drone.y - 26, 52, 11);
       ctx.fillStyle = '#f3d7d4';
-      ctx.font = 'bold 7.5px "JetBrains Mono", monospace';
+      ctx.font = 'bold 8px "JetBrains Mono", monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText('SEM SINAL', drone.x, drone.y - 15);
+      ctx.fillText('SEM SINAL', drone.x, drone.y - 20);
+      ctx.restore();
     }
-
-    ctx.translate(drone.x, drone.y);
-    ctx.rotate(angle);
-
-    // X-frame arms
-    ctx.strokeStyle = '#141612';
-    ctx.lineWidth = 1.8;
-    ctx.beginPath();
-    ctx.moveTo(-5.5, -5.5);
-    ctx.lineTo(5.5, 5.5);
-    ctx.moveTo(-5.5, 5.5);
-    ctx.lineTo(5.5, -5.5);
-    ctx.stroke();
-
-    // Faction-colored body & warhead band
-    ctx.fillStyle = drone.color;
-    ctx.strokeStyle = '#121410';
-    ctx.lineWidth = 0.9;
-    ctx.fillRect(-4, -2.3, 8, 4.6);
-    ctx.strokeRect(-4, -2.3, 8, 4.6);
-    ctx.fillStyle = drone.accentColor;
-    ctx.fillRect(1.2, -2.0, 2.8, 4.0);
-
-    // 4 spinning rotor blurs
-    const rotorPulse = 2.8 + Math.sin(time * 54 + drone.id) * 0.65;
-    ctx.strokeStyle = 'rgba(220, 222, 214, 0.72)';
-    ctx.lineWidth = 1.0;
-    for (const [rx, ry] of [
-      [-5.5, -5.5],
-      [5.5, -5.5],
-      [-5.5, 5.5],
-      [5.5, 5.5],
-    ]) {
-      ctx.beginPath();
-      ctx.arc(rx, ry, rotorPulse, 0, Math.PI * 2);
-      ctx.stroke();
+    // Unstable airframe wobbles; a diving drone pitches into the target
+    const wobble = drone.unstable ? Math.sin(time * 19 + drone.id * 3) * 0.16 : Math.sin(time * 6 + drone.id) * 0.03;
+    this.drawFpvBody(ctx, drone.x, drone.y, angle + wobble, time, drone.id, drone.accentColor, drone.color);
+    if (drone.hp < drone.maxHp) {
+      this.drawMiniBar(ctx, drone.x, drone.y - 17, 24, drone.hp / drone.maxHp, '#b8a056');
     }
+  }
 
-    ctx.restore();
+  private aircraftClass(spec: RTSGameEngine['aircraft'][number]['spec']): string {
+    if (spec.kind === 'heli_attack' || spec.kind === 'heli_transport') return 'heli';
+    if (spec.id === 'super_tucano') return 'prop';
+    if (spec.id === 'gripen') return 'delta';
+    if (spec.kind === 'supply') return 'transport';
+    if (spec.kind === 'radar') return 'radar';
+    return 'strike';
+  }
+
+  private aircraftDims(spec: RTSGameEngine['aircraft'][number]['spec']): { len: number; span: number; cls: string } {
+    const cls = this.aircraftClass(spec);
+    switch (cls) {
+      case 'heli':
+        return { len: 76, span: 34, cls };
+      case 'prop':
+        return { len: 66, span: 76, cls };
+      case 'delta':
+        return { len: 76, span: 54, cls };
+      case 'transport':
+        return { len: 112, span: 120, cls };
+      case 'radar':
+        return { len: 98, span: 106, cls };
+      default:
+        return { len: 82, span: 80, cls };
+    }
+  }
+
+  /** Cached aircraft body (or its all-dark silhouette for the ground shadow). */
+  private getAircraftSprite(
+    spec: RTSGameEngine['aircraft'][number]['spec'],
+    team: string,
+    silhouette: boolean
+  ): { canvas: HTMLCanvasElement; ox: number; oy: number } {
+    const key = `${spec.id}:${team}:${silhouette ? 'shadow' : 'body'}`;
+    const cached = this.aircraftSpriteCache.get(key);
+    if (cached) return cached;
+    const { len, span, cls } = this.aircraftDims(spec);
+    const SS = 2;
+    const pad = 8;
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.ceil((len + pad * 2) * SS);
+    canvas.height = Math.ceil((span + pad * 2) * SS);
+    const sprite = { canvas, ox: len * 0.5 + pad, oy: span * 0.5 + pad };
+    this.aircraftSpriteCache.set(key, sprite);
+    const g = canvas.getContext('2d');
+    if (!g) return sprite;
+    g.scale(SS, SS);
+    g.translate(sprite.ox, sprite.oy);
+    const hl = len * 0.5;
+    const hs = span * 0.5;
+    const base = silhouette ? '#0d0e0b' : spec.color;
+    const dark = silhouette ? '#0d0e0b' : this.shade(spec.color, 0.72);
+    const light = silhouette ? '#0d0e0b' : this.shade(spec.color, 1.18);
+    const stripe = silhouette ? '#0d0e0b' : team === 'player' ? '#4a729c' : '#9c3e3a';
+    const glass = silhouette ? '#0d0e0b' : '#22303c';
+    const outline = silhouette ? 'rgba(0,0,0,0)' : '#141612';
+    g.lineWidth = 1.3;
+    g.strokeStyle = outline;
+
+    const wing = (x0: number, sweep: number, chord: number, tipChord: number) => {
+      for (const side of [-1, 1]) {
+        g.beginPath();
+        g.moveTo(x0, side * 4);
+        g.lineTo(x0 - sweep, side * hs);
+        g.lineTo(x0 - sweep - tipChord, side * hs);
+        g.lineTo(x0 - chord, side * 4);
+        g.closePath();
+        g.fillStyle = side < 0 ? light : dark;
+        g.fill();
+        g.stroke();
+      }
+    };
+    const tailplane = (x0: number, reach: number, chord: number) => {
+      for (const side of [-1, 1]) {
+        g.beginPath();
+        g.moveTo(x0, side * 3);
+        g.lineTo(x0 - chord * 0.55, side * reach);
+        g.lineTo(x0 - chord, side * reach);
+        g.lineTo(x0 - chord, side * 3);
+        g.closePath();
+        g.fillStyle = side < 0 ? light : dark;
+        g.fill();
+        g.stroke();
+      }
+    };
+    const fuselage = (noseX: number, tailX: number, w: number) => {
+      g.beginPath();
+      g.moveTo(noseX, 0);
+      g.quadraticCurveTo(noseX - len * 0.18, -w, -len * 0.08, -w);
+      g.lineTo(tailX + 6, -w * 0.62);
+      g.lineTo(tailX, -w * 0.4);
+      g.lineTo(tailX, w * 0.4);
+      g.lineTo(tailX + 6, w * 0.62);
+      g.lineTo(-len * 0.08, w);
+      g.quadraticCurveTo(noseX - len * 0.18, w, noseX, 0);
+      g.closePath();
+      g.fillStyle = base;
+      g.fill();
+      g.stroke();
+      if (!silhouette) {
+        g.fillStyle = 'rgba(238, 222, 182, 0.16)';
+        g.beginPath();
+        g.ellipse(len * 0.08, -w * 0.42, len * 0.3, w * 0.34, 0, 0, Math.PI * 2);
+        g.fill();
+        g.fillStyle = 'rgba(12, 13, 10, 0.22)';
+        g.beginPath();
+        g.ellipse(0, w * 0.55, len * 0.34, w * 0.4, 0, 0, Math.PI * 2);
+        g.fill();
+      }
+    };
+    const canopy = (cx: number, rx: number, ry: number) => {
+      g.fillStyle = glass;
+      g.beginPath();
+      g.ellipse(cx, 0, rx, ry, 0, 0, Math.PI * 2);
+      g.fill();
+      if (!silhouette) {
+        g.fillStyle = 'rgba(190, 222, 238, 0.5)';
+        g.beginPath();
+        g.ellipse(cx + rx * 0.3, -ry * 0.35, rx * 0.42, ry * 0.34, -0.3, 0, Math.PI * 2);
+        g.fill();
+        g.strokeStyle = 'rgba(14, 16, 14, 0.7)';
+        g.lineWidth = 0.9;
+        g.beginPath();
+        g.moveTo(cx - rx * 0.2, -ry);
+        g.lineTo(cx - rx * 0.2, ry);
+        g.stroke();
+        g.lineWidth = 1.3;
+        g.strokeStyle = outline;
+      }
+    };
+    const roundels = (x: number, yOff: number, r: number) => {
+      if (silhouette) return;
+      for (const side of [-1, 1]) {
+        g.fillStyle = stripe;
+        g.beginPath();
+        g.arc(x, side * yOff, r, 0, Math.PI * 2);
+        g.fill();
+        g.fillStyle = '#e8e2d0';
+        g.beginPath();
+        g.arc(x, side * yOff, r * 0.45, 0, Math.PI * 2);
+        g.fill();
+      }
+    };
+
+    if (cls === 'prop') {
+      // A-29 Super Tucano: straight wing, tandem canopy, underwing stores
+      wing(4, 3, 15, 9);
+      tailplane(-hl + 13, hs * 0.42, 10);
+      fuselage(hl - 4, -hl, 7.5);
+      canopy(hl * 0.34, 13, 4.6);
+      g.fillStyle = dark;
+      g.fillRect(hl - 9, -3.4, 6, 6.8); // engine cowling
+      if (!silhouette) {
+        g.fillStyle = '#3c4038';
+        for (const side of [-1, 1]) {
+          g.beginPath();
+          g.roundRect(-3, side * hs * 0.52 - 2.6, 15, 5.2, 2.4);
+          g.roundRect(-3, side * hs * 0.78 - 2.6, 13, 5.2, 2.4);
+          g.fill();
+        }
+        g.fillStyle = stripe;
+        g.fillRect(-hl + 6, -5.4, 4, 10.8);
+      }
+      roundels(-2, hs * 0.66, 4.4);
+    } else if (cls === 'delta') {
+      // F-39 Gripen: delta wing + canards, single fin, grey scheme
+      wing(2, 20, 34, 7);
+      for (const side of [-1, 1]) {
+        g.beginPath();
+        g.moveTo(hl * 0.52, side * 4);
+        g.lineTo(hl * 0.34, side * hs * 0.52);
+        g.lineTo(hl * 0.24, side * hs * 0.52);
+        g.lineTo(hl * 0.34, side * 4);
+        g.closePath();
+        g.fillStyle = side < 0 ? light : dark;
+        g.fill();
+        g.stroke();
+      }
+      fuselage(hl, -hl, 7);
+      canopy(hl * 0.48, 11, 4.2);
+      g.fillStyle = dark;
+      g.beginPath();
+      g.moveTo(-hl + 16, -2.4);
+      g.lineTo(-hl + 4, -2.4);
+      g.lineTo(-hl + 8, 2.4);
+      g.lineTo(-hl + 16, 2.4);
+      g.closePath();
+      g.fill();
+      if (!silhouette) {
+        g.fillStyle = stripe;
+        g.fillRect(-hl + 18, -5.6, 3.6, 11.2);
+        g.fillStyle = '#454c52';
+        for (const side of [-1, 1]) {
+          g.beginPath();
+          g.roundRect(-8, side * hs * 0.6 - 2.4, 16, 4.8, 2.2);
+          g.fill();
+        }
+      }
+      roundels(-6, hs * 0.62, 4);
+    } else if (cls === 'strike') {
+      // A-10 / Su-25 / J-16 family: swept or straight wing by id, twin tails
+      const straight = spec.id === 'a10';
+      wing(6, straight ? 2 : 14, straight ? 15 : 24, 9);
+      tailplane(-hl + 14, hs * 0.46, 11);
+      fuselage(hl, -hl, 8);
+      canopy(hl * 0.44, 11.5, 4.6);
+      g.fillStyle = dark;
+      for (const side of [-1, 1]) {
+        // Engine nacelles / tail fins
+        g.beginPath();
+        g.roundRect(straight ? -hl + 8 : -hl + 2, side * 7.5 - 3.4, straight ? 17 : 15, 6.8, 3);
+        g.fill();
+        g.stroke();
+        if (!silhouette) {
+          g.fillStyle = '#191b19';
+          g.beginPath();
+          g.arc(straight ? -hl + 9.5 : -hl + 3.5, side * 7.5, 2.5, 0, Math.PI * 2);
+          g.fill();
+          g.fillStyle = dark;
+        }
+      }
+      if (!silhouette) {
+        g.fillStyle = '#3c4038';
+        for (const side of [-1, 1]) {
+          for (const f of [0.42, 0.64, 0.84]) {
+            g.beginPath();
+            g.roundRect(-2, side * hs * f - 2.4, 14, 4.8, 2.2);
+            g.fill();
+          }
+        }
+        g.fillStyle = stripe;
+        g.fillRect(-hl + 20, -6, 3.8, 12);
+        if (spec.id === 'a10') {
+          g.fillStyle = '#2c2e2a';
+          g.fillRect(hl - 4, -1.6, 7, 3.2); // GAU-8 snout
+        }
+      }
+      roundels(0, hs * 0.55, 4.2);
+    } else if (cls === 'transport' || cls === 'radar') {
+      // KC-390 / C-17 / Il-76 / Y-20 and radar birds: high wing, T-tail,
+      // four nacelles; radar gets the rotodome / dorsal dish.
+      wing(10, 9, 19, 11);
+      tailplane(-hl + 12, hs * 0.4, 10);
+      fuselage(hl, -hl, 11);
+      canopy(hl * 0.72, 8, 5.4);
+      g.fillStyle = dark;
+      for (const side of [-1, 1]) {
+        for (const f of [0.34, 0.62]) {
+          g.beginPath();
+          g.roundRect(2, side * hs * f - 3.6, 17, 7.2, 3.4);
+          g.fill();
+          g.stroke();
+          if (!silhouette) {
+            g.fillStyle = '#191b19';
+            g.beginPath();
+            g.arc(17.6, side * hs * f, 2.7, 0, Math.PI * 2);
+            g.fill();
+            g.fillStyle = dark;
+          }
+        }
+      }
+      if (cls === 'radar') {
+        g.fillStyle = silhouette ? base : this.shade(spec.color, 1.28);
+        g.beginPath();
+        g.ellipse(-6, 0, 17, 13.5, 0, 0, Math.PI * 2);
+        g.fill();
+        g.stroke();
+        if (!silhouette) {
+          g.fillStyle = stripe;
+          g.beginPath();
+          g.ellipse(-6, 0, 17, 3.4, 0, 0, Math.PI * 2);
+          g.fill();
+          g.fillStyle = 'rgba(238, 222, 182, 0.35)';
+          g.beginPath();
+          g.ellipse(-11, -5, 8, 4.4, -0.4, 0, Math.PI * 2);
+          g.fill();
+        }
+      } else if (!silhouette) {
+        g.strokeStyle = 'rgba(14, 16, 14, 0.45)';
+        g.lineWidth = 1;
+        g.beginPath();
+        g.moveTo(-hl + 16, -8);
+        g.lineTo(-hl + 16, 8);
+        g.stroke();
+        g.fillStyle = stripe;
+        g.fillRect(hl * 0.3, -10.4, 4.4, 20.8);
+      }
+      roundels(4, hs * 0.5, 4.6);
+    } else {
+      // Attack helicopter: armoured fuselage, stub wings with rocket pods,
+      // tail boom + fin (rotor disc itself is dynamic).
+      for (const side of [-1, 1]) {
+        g.beginPath();
+        g.moveTo(8, side * 6);
+        g.lineTo(2, side * hs);
+        g.lineTo(-4, side * hs);
+        g.lineTo(-4, side * 6);
+        g.closePath();
+        g.fillStyle = side < 0 ? light : dark;
+        g.fill();
+        g.stroke();
+        if (!silhouette) {
+          g.fillStyle = '#3c4038';
+          g.beginPath();
+          g.roundRect(-3, side * hs * 0.72 - 3, 13, 6, 2.8);
+          g.fill();
+          g.fillStyle = '#191b19';
+          for (let i = 0; i < 3; i++) {
+            g.beginPath();
+            g.arc(9.2, side * hs * 0.72 + (i - 1) * 2, 0.85, 0, Math.PI * 2);
+            g.fill();
+          }
+        }
+      }
+      // Tail boom + fin + tailplane
+      g.beginPath();
+      g.moveTo(-8, -3.6);
+      g.lineTo(-hl, -1.8);
+      g.lineTo(-hl, 1.8);
+      g.lineTo(-8, 3.6);
+      g.closePath();
+      g.fillStyle = base;
+      g.fill();
+      g.stroke();
+      tailplane(-hl + 12, hs * 0.52, 8);
+      g.fillStyle = dark;
+      g.beginPath();
+      g.moveTo(-hl + 2, -7);
+      g.lineTo(-hl - 1, 0);
+      g.lineTo(-hl + 2, 7);
+      g.lineTo(-hl + 7, 0);
+      g.closePath();
+      g.fill();
+      g.stroke();
+      // Main fuselage: stepped tandem cockpit, engine deck, chin gun
+      g.beginPath();
+      g.moveTo(hl, 0);
+      g.quadraticCurveTo(hl - 10, -8.6, hl * 0.3, -9.4);
+      g.lineTo(-12, -8);
+      g.lineTo(-14, 8);
+      g.lineTo(hl * 0.3, 9.4);
+      g.quadraticCurveTo(hl - 10, 8.6, hl, 0);
+      g.closePath();
+      g.fillStyle = base;
+      g.fill();
+      g.stroke();
+      if (!silhouette) {
+        g.fillStyle = 'rgba(238, 222, 182, 0.16)';
+        g.beginPath();
+        g.ellipse(hl * 0.25, -4, hl * 0.42, 3.6, 0, 0, Math.PI * 2);
+        g.fill();
+      }
+      canopy(hl * 0.62, 8.5, 4.8);
+      canopy(hl * 0.3, 7.5, 4.4);
+      g.fillStyle = dark;
+      g.beginPath();
+      g.roundRect(-10, -7.6, 15, 4.6, 2);
+      g.roundRect(-10, 3, 15, 4.6, 2);
+      g.fill();
+      if (!silhouette) {
+        g.fillStyle = '#232a30';
+        g.beginPath();
+        g.arc(hl - 3, 0, 3.4, 0, Math.PI * 2);
+        g.fill();
+        g.fillStyle = '#1d1f1b';
+        g.fillRect(hl - 1, -1.1, 9, 2.2);
+        g.fillStyle = stripe;
+        g.fillRect(-16, -3.4, 3.4, 6.8);
+      }
+      roundels(-2, hs * 0.5, 3.6);
+    }
+    return sprite;
   }
 
   private drawAircraft(ctx: CanvasRenderingContext2D, air: RTSGameEngine['aircraft'][number], time: number) {
+    const spec = air.spec;
+    const { len, span, cls } = this.aircraftDims(spec);
+    const heli = cls === 'heli';
+    const detail = this.currentZoom >= 0.42;
+
+    // Banking from turn rate (renderer-side, smoothed)
+    let anim = this.aircraftAnim.get(air.id);
+    if (!anim) {
+      anim = { angle: air.angle, bank: 0, seen: time };
+      this.aircraftAnim.set(air.id, anim);
+    }
+    const dt = Math.min(0.1, Math.max(0, time - anim.seen));
+    let dAng = air.angle - anim.angle;
+    while (dAng > Math.PI) dAng -= Math.PI * 2;
+    while (dAng < -Math.PI) dAng += Math.PI * 2;
+    const bankTarget = dt > 0.001 ? Math.max(-0.5, Math.min(0.5, (dAng / dt) * 0.55)) : 0;
+    anim.bank += (bankTarget - anim.bank) * Math.min(1, dt * 5 + 0.04);
+    anim.angle = air.angle;
+    anim.seen = time;
+    if (this.aircraftAnim.size > 200) {
+      for (const [id, a] of this.aircraftAnim) if (time - a.seen > 8) this.aircraftAnim.delete(id);
+    }
+
+    // Ground shadow: fixed-wing flies high (far SE, soft, slightly larger),
+    // helicopters hug the ground (near, darker). Bank shifts it sideways.
+    const shadowSprite = this.getAircraftSprite(spec, air.team, true);
+    const shDist = heli ? 42 : 96;
+    const shX = air.x + shDist * SHADOW_DX - Math.sin(air.angle) * anim.bank * 26;
+    const shY = air.y + shDist * SHADOW_DY + Math.cos(air.angle) * anim.bank * 26;
     ctx.save();
-    ctx.translate(air.x + 55, air.y + 65);
+    ctx.translate(shX, shY);
     ctx.rotate(air.angle);
-    ctx.fillStyle = 'rgba(10, 10, 8, 0.34)';
-    ctx.beginPath();
-    ctx.moveTo(18, 0);
-    ctx.lineTo(-14, -18);
-    ctx.lineTo(-10, 0);
-    ctx.lineTo(-14, 18);
-    ctx.closePath();
-    ctx.fill();
+    const shScale = heli ? 1.0 : 1.07;
+    ctx.scale(shScale, shScale * (1 - Math.abs(anim.bank) * 0.35));
+    for (let i = 0; i < 3; i++) {
+      ctx.globalAlpha = heli ? 0.15 : 0.09;
+      ctx.drawImage(
+        shadowSprite.canvas,
+        -shadowSprite.ox + i * 3.2,
+        -shadowSprite.oy + i * 4.2,
+        shadowSprite.canvas.width / 2,
+        shadowSprite.canvas.height / 2
+      );
+    }
     ctx.restore();
 
+    // Contrails / rotor wash behind the aircraft
     ctx.save();
     ctx.translate(air.x, air.y);
     ctx.rotate(air.angle);
-
-    ctx.fillStyle = air.spec.color;
-    ctx.strokeStyle = '#161814';
-    ctx.lineWidth = 1.2;
-    if (air.spec.kind === 'heli_attack' || air.spec.kind === 'heli_transport') {
-      ctx.fillRect(-16, -6, 32, 12);
-      ctx.strokeRect(-16, -6, 32, 12);
-      ctx.fillRect(-26, -2, 12, 4);
-      ctx.save();
-      ctx.rotate(time * 22);
-      ctx.strokeStyle = 'rgba(218, 222, 214, 0.65)';
-      ctx.lineWidth = 2.4;
+    if (!heli && cls !== 'prop' && detail) {
+      for (const side of [-1, 1]) {
+        const grad = ctx.createLinearGradient(-len * 0.4, side * span * 0.3, -len * 0.4 - 92, side * span * 0.3);
+        grad.addColorStop(0, 'rgba(232, 238, 240, 0.34)');
+        grad.addColorStop(1, 'rgba(232, 238, 240, 0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.moveTo(-len * 0.4, side * span * 0.3 - 1.6);
+        ctx.lineTo(-len * 0.4 - 92, side * span * 0.3 - 5);
+        ctx.lineTo(-len * 0.4 - 92, side * span * 0.3 + 5);
+        ctx.lineTo(-len * 0.4, side * span * 0.3 + 1.6);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+    if (heli) {
+      // Downwash dust ring breathing under the rotor
+      const pulse = 0.5 + Math.sin(time * 9 + air.id) * 0.5;
+      ctx.strokeStyle = `rgba(150, 130, 96, ${0.1 + pulse * 0.1})`;
+      ctx.lineWidth = 5;
       ctx.beginPath();
-      ctx.moveTo(-24, 0);
-      ctx.lineTo(24, 0);
-      ctx.moveTo(0, -24);
-      ctx.lineTo(0, 24);
+      ctx.ellipse(10, 14, 44 + pulse * 9, 30 + pulse * 6, 0, 0, Math.PI * 2);
       ctx.stroke();
-      ctx.restore();
-    } else {
+    }
+    // Banking compresses the wingspan; heli bobs on its cushion
+    ctx.scale(1, 1 - Math.abs(anim.bank) * 0.42);
+    if (heli) ctx.translate(0, Math.sin(time * 5.2 + air.id * 2) * 1.3);
+    const body = this.getAircraftSprite(spec, air.team, false);
+    ctx.drawImage(body.canvas, -body.ox, -body.oy, body.canvas.width / 2, body.canvas.height / 2);
+
+    if (cls === 'prop') {
+      // Propeller disc + blades at the nose
+      const px = len * 0.5 - 1;
+      ctx.fillStyle = 'rgba(220, 224, 216, 0.14)';
       ctx.beginPath();
-      ctx.moveTo(22, 0);
-      ctx.lineTo(-10, -22);
-      ctx.lineTo(-14, -6);
-      ctx.lineTo(-22, -9);
-      ctx.lineTo(-22, 9);
-      ctx.lineTo(-14, 6);
-      ctx.lineTo(-10, 22);
+      ctx.ellipse(px, 0, 3.4, 21, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(230, 234, 226, 0.5)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.ellipse(px, 0, 3.4, 21, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      const ba = time * 38 + air.id;
+      ctx.strokeStyle = 'rgba(28, 30, 26, 0.8)';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(px, Math.sin(ba) * 20);
+      ctx.lineTo(px, -Math.sin(ba) * 20);
+      ctx.stroke();
+      ctx.fillStyle = '#22241f';
+      ctx.beginPath();
+      ctx.arc(px, 0, 2.6, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (heli) {
+      // Main rotor: translucent disc, blurred blade cross, hub.
+      // Ka-52 gets the coaxial counter-rotating pair and no tail rotor.
+      const rotorR = 46;
+      ctx.fillStyle = 'rgba(218, 222, 214, 0.10)';
+      ctx.beginPath();
+      ctx.arc(2, 0, rotorR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(228, 232, 224, 0.4)';
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.arc(2, 0, rotorR, 0, Math.PI * 2);
+      ctx.stroke();
+      const blades = spec.id === 'ka52' ? 2 : 1;
+      for (let b = 0; b < blades; b++) {
+        const dir = b === 0 ? 1 : -1;
+        const ba = time * 21 * dir + air.id * 1.3 + b * 0.7;
+        ctx.strokeStyle = `rgba(26, 28, 24, ${b === 0 ? 0.75 : 0.5})`;
+        ctx.lineWidth = 3;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        for (let k = 0; k < 4; k++) {
+          const a = ba + (k * Math.PI) / 2;
+          ctx.moveTo(2, 0);
+          ctx.lineTo(2 + Math.cos(a) * rotorR, Math.sin(a) * rotorR);
+        }
+        ctx.stroke();
+      }
+      ctx.fillStyle = '#22241f';
+      ctx.beginPath();
+      ctx.arc(2, 0, 3.6, 0, Math.PI * 2);
+      ctx.fill();
+      if (spec.id !== 'ka52') {
+        const ta = time * 34 + air.id;
+        ctx.strokeStyle = 'rgba(30, 32, 28, 0.8)';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(-len * 0.5 + 1, Math.sin(ta) * 8.5);
+        ctx.lineTo(-len * 0.5 + 1, -Math.sin(ta) * 8.5);
+        ctx.stroke();
+        ctx.fillStyle = 'rgba(218, 222, 214, 0.16)';
+        ctx.beginPath();
+        ctx.ellipse(-len * 0.5 + 1, 0, 2.2, 8.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (detail) {
+      // Jet exhaust shimmer
+      const fl = 8 + Math.sin(time * 40 + air.id * 3) * 2.4;
+      ctx.fillStyle = 'rgba(255, 176, 92, 0.4)';
+      ctx.beginPath();
+      ctx.moveTo(-len * 0.5 + 2, -3);
+      ctx.lineTo(-len * 0.5 - fl, 0);
+      ctx.lineTo(-len * 0.5 + 2, 3);
       ctx.closePath();
       ctx.fill();
-      ctx.strokeStyle = air.team === 'player' ? '#5e88b8' : '#a84743';
-      ctx.lineWidth = 1.4;
-      ctx.stroke();
     }
-
+    // Nav lights: red port, green starboard, white strobe
+    if (detail) {
+      const blink = Math.sin(time * 6 + air.id * 2.7) > 0.55;
+      ctx.fillStyle = 'rgba(230, 70, 55, 0.95)';
+      ctx.beginPath();
+      ctx.arc(-2, -span * 0.5 + 1, 1.9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(70, 220, 120, 0.95)';
+      ctx.beginPath();
+      ctx.arc(-2, span * 0.5 - 1, 1.9, 0, Math.PI * 2);
+      ctx.fill();
+      if (blink) {
+        ctx.fillStyle = 'rgba(255, 255, 250, 0.95)';
+        ctx.beginPath();
+        ctx.arc(-len * 0.5 + 2, 0, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
     ctx.restore();
 
+    // Damage smoke trail
+    const hpRatio = air.hp / air.maxHp;
+    if (hpRatio < 0.65) {
+      ctx.save();
+      ctx.translate(air.x - Math.cos(air.angle) * len * 0.3, air.y - Math.sin(air.angle) * len * 0.3);
+      this.drawDamageSmokeFire(ctx, time, air.id * 173 + 5, (0.65 - hpRatio) / 0.65, 1.25, detail);
+      ctx.restore();
+    }
     if (air.hp < air.maxHp) {
-      this.drawMiniBar(ctx, air.x, air.y - 24, 34, air.hp / air.maxHp, '#b8a056');
+      this.drawMiniBar(ctx, air.x, air.y - span * 0.5 - 12, 42, hpRatio, '#b8a056');
     }
   }
+
+  /** Tactical smoke screens + all particles, layered by kind. LOD: far zoom
+   *  drops the extra blob layers so a full battle stays cheap. */
+  private drawSmokesAndParticles(
+    ctx: CanvasRenderingContext2D,
+    engine: RTSGameEngine,
+    inView: (x: number, y: number, pad?: number) => boolean
+  ) {
+    const detail = this.currentZoom >= 0.42;
+    for (const sm of engine.smokes) {
+      if (!inView(sm.x, sm.y, sm.radius)) continue;
+      const lifeT = sm.life / sm.maxLife;
+      const alpha = Math.min(0.66, lifeT * 0.85);
+      const seed = Math.floor(sm.x * 0.31 + sm.y * 0.17);
+      const layers = detail ? 5 : 3;
+      for (let i = 0; i < layers; i++) {
+        const a = this.hash01(seed + i * 41) * Math.PI * 2;
+        const d = this.hash01(seed + i * 67) * sm.radius * 0.45;
+        const r = sm.radius * (0.52 + this.hash01(seed + i * 83) * 0.34);
+        ctx.fillStyle = `rgba(${168 + i * 6}, ${170 + i * 6}, ${164 + i * 6}, ${alpha * 0.34})`;
+        this.blobPath(ctx, sm.x + Math.cos(a) * d, sm.y + Math.sin(a) * d * 0.8, r, r * 0.78, seed + i * 101, 0.42);
+        ctx.fill();
+      }
+    }
+
+    for (const pt of engine.particles) {
+      if (!inView(pt.x, pt.y, 70)) continue;
+      const t = 1 - pt.life / pt.maxLife;
+      const r = pt.size + (pt.endSize - pt.size) * t;
+      const a = pt.alpha * (1 - t);
+      const seed = Math.floor((pt.seed ?? 0.5) * 997);
+      ctx.save();
+      if (pt.kind === 'ring') {
+        // Shockwave: double squashed ring racing outward
+        ctx.strokeStyle = pt.color;
+        ctx.globalAlpha = a;
+        ctx.lineWidth = 2.4 * (1 - t) + 0.7;
+        ctx.beginPath();
+        ctx.ellipse(pt.x, pt.y, Math.max(1.5, r), Math.max(1, r * 0.62), 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.globalAlpha = a * 0.45;
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.ellipse(pt.x, pt.y, Math.max(1.5, r * 0.72), Math.max(1, r * 0.45), 0, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (pt.kind === 'splash') {
+        // Water crown: expanding ring + droplet arcs thrown up and out
+        ctx.strokeStyle = pt.color;
+        ctx.globalAlpha = a;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.ellipse(pt.x, pt.y, Math.max(1.5, r), Math.max(1, r * 0.45), 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = '#dcebee';
+        const drops = detail ? 5 : 3;
+        for (let i = 0; i < drops; i++) {
+          const da = (i / drops) * Math.PI * 2 + seed;
+          const dd = r * (0.35 + 0.4 * t);
+          ctx.globalAlpha = a * (0.9 - i * 0.1);
+          ctx.beginPath();
+          ctx.arc(pt.x + Math.cos(da) * dd, pt.y + Math.sin(da) * dd * 0.5 - r * 0.55 * (1 - t), Math.max(0.7, r * 0.16), 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else if (pt.kind === 'mud' || pt.kind === 'debris') {
+        // Heavy clod / concrete chip tumbling with its own ground shadow
+        ctx.fillStyle = 'rgba(12, 11, 8, 0.3)';
+        ctx.globalAlpha = a * 0.7;
+        ctx.beginPath();
+        ctx.ellipse(pt.x + 2.4, pt.y + 3.2, Math.max(0.8, r * 0.7), Math.max(0.6, r * 0.42), 0.4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.translate(pt.x, pt.y);
+        ctx.rotate(seed + t * (pt.kind === 'debris' ? 9 : 4));
+        ctx.fillStyle = pt.color;
+        ctx.globalAlpha = Math.min(1, a * 1.35);
+        ctx.beginPath();
+        ctx.moveTo(-r * 0.8, -r * 0.4);
+        ctx.lineTo(r * 0.5, -r * 0.75);
+        ctx.lineTo(r * 0.85, r * 0.3);
+        ctx.lineTo(-r * 0.3, r * 0.7);
+        ctx.closePath();
+        ctx.fill();
+      } else if (pt.kind === 'spark') {
+        // Muzzle / impact flash oriented along its velocity, with glow
+        const ang = Math.atan2(pt.vy, pt.vx);
+        ctx.translate(pt.x, pt.y);
+        ctx.rotate(ang);
+        ctx.globalAlpha = Math.min(1, a * 1.2);
+        ctx.fillStyle = 'rgba(245, 140, 30, 0.5)';
+        ctx.beginPath();
+        ctx.arc(0, 0, Math.max(2, r * 1.5), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#f59e0b';
+        const spike = Math.max(3, r * 2.1);
+        ctx.beginPath();
+        ctx.moveTo(-spike * 0.4, -spike * 0.3);
+        ctx.lineTo(spike, 0);
+        ctx.lineTo(-spike * 0.4, spike * 0.3);
+        ctx.lineTo(-spike * 0.12, 0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#fff3c4';
+        ctx.beginPath();
+        ctx.arc(spike * 0.22, 0, Math.max(1.2, r * 0.55), 0, Math.PI * 2);
+        ctx.fill();
+      } else if (pt.kind === 'explosion') {
+        // Flash core + fireball lobes + dark smoke shoulder, fastest first
+        const grow = Math.min(1, t * 2.6);
+        ctx.globalAlpha = a * 0.5;
+        ctx.fillStyle = '#2a211a';
+        this.blobPath(ctx, pt.x, pt.y - r * 0.16, r * 1.16 * grow + 2, r * 0.94 * grow + 2, seed, 0.38);
+        ctx.fill();
+        ctx.globalAlpha = a;
+        ctx.fillStyle = pt.color;
+        this.blobPath(ctx, pt.x, pt.y, r * 0.78 * grow + 1.5, r * 0.64 * grow + 1.5, seed + 31, 0.42);
+        ctx.fill();
+        if (t < 0.55) {
+          ctx.globalAlpha = a * (1 - t * 1.4);
+          ctx.fillStyle = '#fff3c4';
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, Math.max(1.2, r * 0.4 * grow), 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(255, 214, 130, 0.8)';
+          ctx.lineWidth = 1.6;
+          for (let i = 0; i < (detail ? 6 : 4); i++) {
+            const sa = (i / 6) * Math.PI * 2 + seed * 0.37;
+            ctx.beginPath();
+            ctx.moveTo(pt.x + Math.cos(sa) * r * 0.5, pt.y + Math.sin(sa) * r * 0.42);
+            ctx.lineTo(pt.x + Math.cos(sa) * r * 1.05, pt.y + Math.sin(sa) * r * 0.86);
+            ctx.stroke();
+          }
+        }
+      } else if (pt.kind === 'smoke') {
+        // Layered smoke puff, lit on the NW shoulder
+        ctx.fillStyle = pt.color;
+        ctx.globalAlpha = a * 0.62;
+        this.blobPath(ctx, pt.x, pt.y, Math.max(1.2, r), Math.max(1, r * 0.84), seed, 0.42);
+        ctx.fill();
+        if (detail) {
+          ctx.globalAlpha = a * 0.4;
+          ctx.fillStyle = '#8d8a84';
+          this.blobPath(ctx, pt.x - r * 0.3, pt.y - r * 0.34, r * 0.55, r * 0.44, seed + 47, 0.42);
+          ctx.fill();
+        }
+      } else if (pt.kind === 'dust') {
+        ctx.fillStyle = pt.color;
+        ctx.globalAlpha = a * 0.72;
+        this.blobPath(ctx, pt.x, pt.y, Math.max(1.2, r), Math.max(1, r * 0.76), seed, 0.46);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = pt.color;
+        ctx.globalAlpha = a;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, Math.max(1, r), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
 
   private drawFogOfWar(ctx: CanvasRenderingContext2D, engine: RTSGameEngine) {
     const fog = engine.fogPlayer;

@@ -52,6 +52,7 @@ import {
   UrbanBuilding,
   Vehicle,
   VehicleSpec,
+  VehicleWreck,
   VeterancyRank,
 } from './types';
 
@@ -91,6 +92,7 @@ export class RTSGameEngine {
   public civilians: Civilian[] = [];
   public squads: Squad[] = [];
   public vehicles: Vehicle[] = [];
+  public vehicleWrecks: VehicleWreck[] = []; // Round I: burnt hulls left on the field
   public aircraft: AircraftSortie[] = [];
   public fpvDrones: FpvDrone[] = [];
   public projectiles: Projectile[] = [];
@@ -3634,6 +3636,20 @@ export class RTSGameEngine {
       const v = this.vehicles[vi];
       if (v.hp <= 0) {
         this.spawnExplosion(v.x, v.y, 48);
+        // Leave a burnt wreck where it died (visual only, no collision)
+        this.vehicleWrecks.push({
+          id: v.id,
+          team: v.team,
+          faction: v.faction,
+          spec: v.spec,
+          x: v.x,
+          y: v.y,
+          angle: v.angle,
+          turretAngle: v.turretAngle,
+          age: 0,
+          maxAge: 150,
+        });
+        if (this.vehicleWrecks.length > 26) this.vehicleWrecks.shift();
         tacticalAudio.playExplosion();
         if (v.team === 'player') this.stats.playerVehiclesLost++;
         else if (v.team === 'enemy') this.stats.enemyVehiclesLost++;
@@ -3748,8 +3764,8 @@ export class RTSGameEngine {
           // Dust plume on dry ground; mud spray / bow splash when soaked.
           const wet = v.inWater || this.groundWetness > 0.3;
           this.particles.push({
-            x: v.x - Math.cos(v.angle) * 20,
-            y: v.y - Math.sin(v.angle) * 20,
+            x: v.x - Math.cos(v.angle) * 32,
+            y: v.y - Math.sin(v.angle) * 32,
             vx: (Math.random() - 0.5) * (wet ? 26 : 10),
             vy: (Math.random() - 0.5) * 10 - (wet ? 12 : 0),
             size: v.inWater ? 5 : 4,
@@ -3782,8 +3798,8 @@ export class RTSGameEngine {
           const splash = v.spec.turretStyle === 'tank' ? 28 : v.spec.turretStyle === 'artillery' ? 54 : 0;
           this.fireProjectile(
             v.team,
-            v.x + Math.cos(v.turretAngle) * 20,
-            v.y + Math.sin(v.turretAngle) * 20,
+            v.x + Math.cos(v.turretAngle) * (v.spec.turretStyle === 'tank' || v.spec.turretStyle === 'artillery' ? 52 : v.spec.turretStyle === 'autocannon' ? 40 : 30),
+            v.y + Math.sin(v.turretAngle) * (v.spec.turretStyle === 'tank' || v.spec.turretStyle === 'artillery' ? 52 : v.spec.turretStyle === 'autocannon' ? 40 : 30),
             target.x,
             target.y,
             v.spec.damage,
@@ -4388,36 +4404,63 @@ export class RTSGameEngine {
           this.spawnExplosion(p.x, p.y, p.splashRadius * 0.75);
         } else {
           this.applyPointDamage(p.team, p.x, p.y, p.damage, p.antiArmor, p.startX, p.startY);
-          if (this.particles.length < 340) {
-            // Wet impact: splash crown + mud flecks instead of a dust puff.
+          if (this.particles.length < 430) {
+            // Round I: impact reads by surface — water splash, concrete
+            // chips + grey dust, dirt-road tan puff, earth/mud by wetness.
+            const surface = this.surfaceAt(p.x, p.y);
             const wet = this.groundWetness > 0.3 || this.rainIntensity > 0.2;
-            this.particles.push({
-              x: p.x,
-              y: p.y,
-              vx: (Math.random() - 0.5) * (wet ? 30 : 14),
-              vy: -6 - Math.random() * (wet ? 20 : 10),
-              size: 2.5,
-              endSize: wet ? 9 : 7,
-              color: wet ? '#8fb0b5' : '#806d55',
-              alpha: 0.5,
-              life: 0.3,
-              maxLife: 0.3,
-              kind: wet ? 'splash' : 'dust',
-            });
-            if (wet && this.particles.length < 340) {
+            const seed = Math.random();
+            if (surface === 'water') {
               this.particles.push({
-                x: p.x,
-                y: p.y,
-                vx: (Math.random() - 0.5) * 36,
-                vy: -14 - Math.random() * 16,
-                size: 1.8,
-                endSize: 3.2,
-                color: '#4a3826',
-                alpha: 0.7,
-                life: 0.34,
-                maxLife: 0.34,
-                kind: 'mud',
+                x: p.x, y: p.y,
+                vx: (Math.random() - 0.5) * 22, vy: -16 - Math.random() * 16,
+                size: 2.6, endSize: 9.5, color: '#a9c8ce', alpha: 0.65,
+                life: 0.42, maxLife: 0.42, kind: 'splash', seed,
               });
+            } else if (surface === 'concrete') {
+              this.particles.push({
+                x: p.x, y: p.y,
+                vx: (Math.random() - 0.5) * 16, vy: -8 - Math.random() * 8,
+                size: 2.6, endSize: 8.5, color: '#a8a49a', alpha: 0.55,
+                life: 0.38, maxLife: 0.38, kind: 'dust', seed,
+              });
+              for (let k = 0; k < 3; k++) {
+                const a = Math.random() * Math.PI * 2;
+                const spd = 26 + Math.random() * 48;
+                this.particles.push({
+                  x: p.x, y: p.y,
+                  vx: Math.cos(a) * spd, vy: Math.sin(a) * spd * 0.55 - 26,
+                  size: 1.9, endSize: 1.4, color: k === 0 ? '#c9c4b8' : '#7c786e',
+                  alpha: 0.9, life: 0.5, maxLife: 0.5, kind: 'debris', seed: Math.random(),
+                });
+              }
+              this.particles.push({
+                x: p.x, y: p.y,
+                vx: -p.vx * 0.08, vy: -p.vy * 0.08 - 10,
+                size: 2.4, endSize: 0.9, color: '#fbbf24', alpha: 0.9,
+                life: 0.16, maxLife: 0.16, kind: 'spark', seed,
+              });
+            } else {
+              this.particles.push({
+                x: p.x, y: p.y,
+                vx: (Math.random() - 0.5) * (wet ? 30 : 15),
+                vy: -7 - Math.random() * (wet ? 18 : 11),
+                size: 2.6, endSize: wet ? 8.5 : 8,
+                color: surface === 'dirt' ? '#a08158' : wet ? '#5c4630' : '#7d6a4e',
+                alpha: 0.55, life: 0.36, maxLife: 0.36,
+                kind: wet ? 'splash' : 'dust', seed,
+              });
+              for (let k = 0; k < 2; k++) {
+                const a = Math.random() * Math.PI * 2;
+                const spd = 20 + Math.random() * 36;
+                this.particles.push({
+                  x: p.x, y: p.y,
+                  vx: Math.cos(a) * spd, vy: Math.sin(a) * spd * 0.55 - 30,
+                  size: 2, endSize: 1.6, color: wet ? '#42301e' : '#5c4830',
+                  alpha: 0.85, life: 0.52, maxLife: 0.52,
+                  kind: wet ? 'mud' : 'debris', seed: Math.random(),
+                });
+              }
             }
           }
         }
@@ -4666,67 +4709,143 @@ export class RTSGameEngine {
     else this.stats.rebelSoldiersLost++;
   }
 
+  /** What a round lands on, for impact effects: river, concrete (paved road
+   *  or urban footprint), dirt road, or open earth. */
+  private surfaceAt(x: number, y: number): 'water' | 'concrete' | 'dirt' | 'earth' {
+    if (isPointInRiver(x, y)) return 'water';
+    if (roadSurfaceAt(x, y) === 'paved') return 'concrete';
+    for (const ub of this.urbanBuildings) {
+      if (Math.abs(x - ub.x) <= ub.width * 0.5 && Math.abs(y - ub.y) <= ub.height * 0.5) {
+        return 'concrete';
+      }
+    }
+    if (roadSurfaceAt(x, y) === 'dirt') return 'dirt';
+    return 'earth';
+  }
+
   private spawnExplosion(x: number, y: number, radius: number) {
-    if (radius >= 26 && !isPointInRiver(x, y)) {
+    const surface = this.surfaceAt(x, y);
+    // A fresh crater where it detonates (not in the river), kept longer now
+    // that the field tells the story of the battle.
+    if (radius >= 20 && surface !== 'water') {
       this.craters.push({
         x,
         y,
-        radius: Math.min(28, radius * 0.45),
+        radius: Math.min(30, radius * 0.48),
         rotation: Math.random() * Math.PI * 2,
       });
-      if (this.craters.length > 85) {
-        this.craters.shift();
+      if (this.craters.length > 110) this.craters.shift();
+    }
+    if (this.particles.length > 470) return;
+    const wet = this.groundWetness > 0.3;
+    const push = (p: Particle) => {
+      if (this.particles.length < 540) this.particles.push({ seed: Math.random(), ...p });
+    };
+
+    if (surface === 'water') {
+      // Water column: splash crown, droplets and a steam puff, no crater
+      push({
+        x, y, vx: 0, vy: 0, size: 6, endSize: radius * 1.15, color: '#b9d4d8',
+        alpha: 0.75, life: 0.55, maxLife: 0.55, kind: 'splash',
+      });
+      for (let i = 0; i < 7; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const spd = 16 + Math.random() * 44;
+        push({
+          x, y,
+          vx: Math.cos(a) * spd,
+          vy: Math.sin(a) * spd * 0.5 - 34 - Math.random() * 30,
+          size: 2.6, endSize: 5.5, color: '#cfe2e6', alpha: 0.8,
+          life: 0.6, maxLife: 0.6, kind: 'splash',
+        });
       }
+      push({
+        x, y: y - 6, vx: 4, vy: -22, size: 7, endSize: 20, color: '#c9cdc9',
+        alpha: 0.5, life: 1.5, maxLife: 1.5, kind: 'smoke',
+      });
+      return;
     }
 
-    if (this.particles.length > 360) return;
-
-    this.particles.push({
-      x,
-      y,
-      vx: 0,
-      vy: 0,
-      size: 5,
-      endSize: radius * 0.85,
-      color: '#eab308',
-      alpha: 0.92,
-      life: 0.22,
-      maxLife: 0.22,
-      kind: 'explosion',
+    // Flash + fireball
+    push({
+      x, y, vx: 0, vy: 0, size: 5, endSize: radius * 0.92, color: '#eab308',
+      alpha: 0.94, life: 0.3, maxLife: 0.3, kind: 'explosion',
     });
-    for (let i = 0; i < 4; i++) {
+    // Shockwave ring racing over the ground
+    push({
+      x, y, vx: 0, vy: 0, size: radius * 0.3, endSize: radius * 1.7,
+      color: wet ? 'rgba(120, 96, 66, 0.8)' : 'rgba(196, 168, 120, 0.8)',
+      alpha: 0.55, life: 0.42, maxLife: 0.42, kind: 'ring',
+    });
+    // Earth / concrete ejecta thrown up and out (gravity in the updater)
+    const ejecta = Math.min(12, 6 + Math.round(radius / 7));
+    for (let i = 0; i < ejecta; i++) {
       const a = Math.random() * Math.PI * 2;
-      const spd = 30 + Math.random() * 65;
-      const wet = this.groundWetness > 0.3;
-      this.particles.push({
-        x,
-        y,
+      const spd = 34 + Math.random() * (52 + radius);
+      const concrete = surface === 'concrete';
+      push({
+        x, y,
         vx: Math.cos(a) * spd,
-        vy: Math.sin(a) * spd - 14,
-        size: 3.5,
-        endSize: 2.2,
-        color: wet ? (i % 2 === 0 ? '#3d2d1d' : '#2e2115') : i % 2 === 0 ? '#473623' : '#292118',
-        alpha: 0.82,
-        life: 0.42,
-        maxLife: 0.42,
-        kind: wet ? 'mud' : 'dust',
+        vy: Math.sin(a) * spd * 0.62 - 46 - Math.random() * 42,
+        size: concrete ? 2.4 : 3.6,
+        endSize: concrete ? 1.8 : 2.4,
+        color: concrete
+          ? i % 2 === 0 ? '#9a968c' : '#6e6a62'
+          : wet
+            ? i % 2 === 0 ? '#3d2d1d' : '#2a1e12'
+            : surface === 'dirt'
+              ? i % 2 === 0 ? '#8a6f4a' : '#6b5436'
+              : i % 2 === 0 ? '#4c3a26' : '#33271a',
+        alpha: 0.9,
+        life: 0.62 + Math.random() * 0.3,
+        maxLife: 0.92,
+        kind: concrete ? 'debris' : wet ? 'mud' : 'debris',
       });
     }
-    for (let i = 0; i < 4; i++) {
+    // Sparks / tracer fragments
+    for (let i = 0; i < 5; i++) {
       const a = Math.random() * Math.PI * 2;
-      const spd = 18 + Math.random() * 42;
-      this.particles.push({
-        x,
-        y,
+      const spd = 70 + Math.random() * 110;
+      push({
+        x, y,
         vx: Math.cos(a) * spd,
-        vy: Math.sin(a) * spd - 10,
-        size: 5,
-        endSize: 14,
-        color: i === 0 ? '#d97706' : '#4b4844',
-        alpha: 0.65,
-        life: 0.48,
-        maxLife: 0.48,
+        vy: Math.sin(a) * spd * 0.6 - 18,
+        size: 2.2, endSize: 0.8, color: '#fbbf24', alpha: 0.95,
+        life: 0.34, maxLife: 0.34, kind: 'spark',
+      });
+    }
+    // Smoke that persists: a dark column rising and drifting east, plus one
+    // fire-lit puff at the base. This is what lingers over the crater.
+    const smokes = Math.min(8, 4 + Math.round(radius / 11));
+    for (let i = 0; i < smokes; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const spd = 8 + Math.random() * 26;
+      const life = 1.7 + Math.random() * 1.5;
+      push({
+        x: x + Math.cos(a) * radius * 0.22,
+        y: y + Math.sin(a) * radius * 0.16,
+        vx: Math.cos(a) * spd,
+        vy: -26 - Math.random() * 26,
+        size: 6 + radius * 0.1,
+        endSize: 17 + radius * 0.34,
+        color: i === 0 ? '#b45309' : i % 3 === 0 ? '#3f3c38' : '#55524c',
+        alpha: i === 0 ? 0.72 : 0.6,
+        life,
+        maxLife: life,
         kind: 'smoke',
+      });
+    }
+    // Dust shoulder rolling outward at ground level
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2 + Math.random() * 0.7;
+      push({
+        x: x + Math.cos(a) * radius * 0.4,
+        y: y + Math.sin(a) * radius * 0.3,
+        vx: Math.cos(a) * 30,
+        vy: Math.sin(a) * 18 - 6,
+        size: 6, endSize: 16 + radius * 0.2,
+        color: wet ? '#5c4a34' : '#967c58',
+        alpha: 0.42, life: 0.95, maxLife: 0.95, kind: 'dust',
       });
     }
   }
@@ -4739,8 +4858,31 @@ export class RTSGameEngine {
         this.particles.splice(i, 1);
         continue;
       }
+      // Round I particle physics: ejecta arcs and falls, smoke rises and
+      // slows, dust settles — explosions read as earth thrown up, not dots.
+      if (p.kind === 'mud' || p.kind === 'debris') {
+        p.vy += 190 * dt;
+        p.vx *= Math.max(0, 1 - 1.6 * dt);
+      } else if (p.kind === 'dust') {
+        p.vy += 26 * dt;
+        p.vx *= Math.max(0, 1 - 2.2 * dt);
+        p.vy *= Math.max(0, 1 - 1.4 * dt);
+      } else if (p.kind === 'smoke') {
+        p.vy -= 15 * dt;
+        p.vx = p.vx * Math.max(0, 1 - 1.1 * dt) + 7 * dt; // drift east on the wind
+        p.vy *= Math.max(0, 1 - 0.7 * dt);
+      } else if (p.kind === 'splash') {
+        p.vy += 120 * dt;
+      }
       p.x += p.vx * dt;
       p.y += p.vy * dt;
+    }
+
+    for (let i = this.vehicleWrecks.length - 1; i >= 0; i--) {
+      this.vehicleWrecks[i].age += dt;
+      if (this.vehicleWrecks[i].age >= this.vehicleWrecks[i].maxAge) {
+        this.vehicleWrecks.splice(i, 1);
+      }
     }
 
     for (let i = this.smokes.length - 1; i >= 0; i--) {
