@@ -40,13 +40,13 @@ export interface DragBox {
   endY: number;
 }
 
-// Round F (volumetric pass): one sun for the whole map. Late-afternoon light
-// comes from the NW, so every cast shadow falls to the SE, elongated by
-// SHADOW_DX/DY per unit of object height. Terrain hillshade, road/river
-// banks, building/vehicle/prop/tree shadows all share this direction.
+// One sun for the whole map. The match starts at 08:30, so morning light
+// comes low from the NW and every cast shadow falls long toward the SE,
+// elongated by SHADOW_DX/DY per unit of object height. Terrain hillshade,
+// road/river banks, building/vehicle/prop/tree shadows share this direction.
 const TERRAIN_SCALE = 0.8;
-const SHADOW_DX = 0.74;
-const SHADOW_DY = 0.96;
+const SHADOW_DX = 0.92;
+const SHADOW_DY = 1.18;
 
 export class RTSRenderer {
   private terrainCanvas: HTMLCanvasElement;
@@ -205,9 +205,9 @@ export class RTSRenderer {
 
     // Desaturated Warfare 1917/1944 olive-earth base
     const bgGrad = ctx.createLinearGradient(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
-    bgGrad.addColorStop(0, '#454a34');
-    bgGrad.addColorStop(0.5, '#3e432e');
-    bgGrad.addColorStop(1, '#363b29');
+    bgGrad.addColorStop(0, '#5d6444');
+    bgGrad.addColorStop(0.5, '#555e3e');
+    bgGrad.addColorStop(1, '#4c5438');
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
 
@@ -319,21 +319,21 @@ export class RTSRenderer {
           const nFine = valueNoise(px * 0.68, py * 0.68, 93);
 
           // Base olive grass palette
-          let r = 63 + (nGrass - 0.5) * 26 + (nFine - 0.5) * 14;
-          let g = 70 + (nGrass - 0.5) * 24 + (nFine - 0.5) * 12;
-          let b = 45 + (nGrass - 0.5) * 14 + (nFine - 0.5) * 8;
+          let r = 84 + (nGrass - 0.5) * 30 + (nFine - 0.5) * 14;
+          let g = 94 + (nGrass - 0.5) * 28 + (nFine - 0.5) * 12;
+          let b = 58 + (nGrass - 0.5) * 16 + (nFine - 0.5) * 8;
 
           // Patchy earth & mud blend using smooth thresholded noise
           if (nMud > 0.57) {
             const m = Math.min(1, (nMud - 0.57) * 3.1);
-            r = r * (1 - m) + (82 + (nFine - 0.5) * 16) * m;
-            g = g * (1 - m) + (63 + (nFine - 0.5) * 12) * m;
-            b = b * (1 - m) + (42 + (nFine - 0.5) * 10) * m;
+            r = r * (1 - m) + (106 + (nFine - 0.5) * 16) * m;
+            g = g * (1 - m) + (84 + (nFine - 0.5) * 12) * m;
+            b = b * (1 - m) + (56 + (nFine - 0.5) * 10) * m;
           } else if (nMud < 0.36) {
             const d = Math.min(1, (0.36 - nMud) * 2.5);
-            r = r * (1 - d) + 52 * d;
-            g = g * (1 - d) + 58 * d;
-            b = b * (1 - d) + 39 * d;
+            r = r * (1 - d) + 70 * d;
+            g = g * (1 - d) + 78 * d;
+            b = b * (1 - d) + 50 * d;
           }
 
           // Hillshade from the relief gradient (grid step ~16 world units),
@@ -358,22 +358,22 @@ export class RTSRenderer {
             ((sampleHeight(hix, hiy + 1) - sampleHeight(hix, hiy - 1)) * (1 - hty) +
               (sampleHeight(hix, hiy + 2) - sampleHeight(hix, hiy)) * hty) /
             32;
-          const relief = 880;
+          const relief = 1550;
           const nx = -dhdx * relief;
           const ny = -dhdy * relief;
           const invLen = 1 / Math.sqrt(nx * nx + ny * ny + 1);
           // Unit vector toward the NW sun; flat ground shades at ~0.54.
           const shade = (nx * -0.5 + ny * -0.64 + 0.54) * invLen;
           const alt = hC - 0.46;
-          let light = 0.8 + (shade - 0.54) * 0.9 + alt * 0.16;
-          light = Math.max(0.52, Math.min(1.3, light));
+          let light = 0.98 + (shade - 0.54) * 1.45 + alt * 0.3;
+          light = Math.max(0.62, Math.min(1.5, light));
           r *= light;
           g *= light;
           b *= light;
           if (shade > 0.54) {
             // Warm late-afternoon catch-light on NW slopes and high ground
-            r += (shade - 0.54) * 36 + Math.max(0, alt) * 22;
-            g += (shade - 0.54) * 17 + Math.max(0, alt) * 10;
+            r += (shade - 0.54) * 44 + Math.max(0, alt) * 26;
+            g += (shade - 0.54) * 22 + Math.max(0, alt) * 13;
             b -= Math.max(0, alt) * 8;
           } else {
             // Cool ambient fill in SE shade and the river valley
@@ -996,16 +996,16 @@ export class RTSRenderer {
       }
     }
 
-    // Baked atmosphere: warm NW sun wash cooling toward the SE, so terrain,
-    // roads and river share one late-afternoon light. Kept faint for play.
+    // Baked atmosphere: pale morning sun wash from the NW, barely cooling
+    // toward the SE, so terrain, roads and river share one clear daylight.
     const sunWash = ctx.createLinearGradient(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
-    sunWash.addColorStop(0, 'rgba(255, 178, 94, 0.1)');
-    sunWash.addColorStop(0.45, 'rgba(255, 178, 94, 0.02)');
-    sunWash.addColorStop(1, 'rgba(26, 34, 56, 0.1)');
+    sunWash.addColorStop(0, 'rgba(255, 222, 164, 0.07)');
+    sunWash.addColorStop(0.45, 'rgba(255, 222, 164, 0.015)');
+    sunWash.addColorStop(1, 'rgba(74, 88, 74, 0.035)');
     ctx.fillStyle = sunWash;
     ctx.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
     const sunGlow = ctx.createRadialGradient(0, 0, 0, 0, 0, 2700);
-    sunGlow.addColorStop(0, 'rgba(255, 196, 118, 0.09)');
+    sunGlow.addColorStop(0, 'rgba(255, 226, 170, 0.05)');
     sunGlow.addColorStop(1, 'rgba(255, 196, 118, 0)');
     ctx.fillStyle = sunGlow;
     ctx.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
@@ -1025,7 +1025,7 @@ export class RTSRenderer {
   ) {
     this.currentZoom = cam.zoom;
     ctx.clearRect(0, 0, width, height);
-    ctx.fillStyle = '#141611';
+    ctx.fillStyle = '#23281e';
     ctx.fillRect(0, 0, width, height);
 
     ctx.save();
@@ -1402,7 +1402,7 @@ export class RTSRenderer {
 
     ctx.restore();
 
-    // 19. Soft Late-Afternoon World Edge Vignette (screen space, before HUD)
+    // 19. Light world-edge vignette (screen space, before HUD)
     this.drawVignette(ctx, width, height);
 
     // 20. Screen-space Drag Selection Box
@@ -2094,8 +2094,8 @@ export class RTSRenderer {
   // Footprint and garrison rules are untouched; only the painting changed.
   private urbanFacade(ub: UrbanBuilding): { facadeH: number; eastW: number } {
     return {
-      facadeH: ub.kind === 'apartamento' ? 24 : ub.kind === 'casa' ? 14 : 16,
-      eastW: ub.kind === 'apartamento' ? 13 : 10,
+      facadeH: ub.kind === 'apartamento' ? 34 : ub.kind === 'casa' ? 22 : 26,
+      eastW: ub.kind === 'apartamento' ? 18 : 14,
     };
   }
 
@@ -2125,18 +2125,18 @@ export class RTSRenderer {
   private urbanShadowHeight(ub: UrbanBuilding): number {
     switch (ub.kind) {
       case 'apartamento':
-        return 48;
+        return 54;
       case 'igreja':
-        return 42;
+        return 46;
       case 'mercado':
       case 'escola':
-        return 34;
+        return 38;
       case 'posto_saude':
-        return 30;
+        return 34;
       case 'praca':
         return 5;
       default:
-        return 26;
+        return 30;
     }
   }
 
@@ -2172,7 +2172,7 @@ export class RTSRenderer {
     const selected = garrisonSquads.some((s) => s.selected && s.team === 'player');
     // Roof cutaway: occupied buildings show their interior, a selected
     // garrison cuts deeper. Unseen enemy occupation stays opaque.
-    const roofAlpha = selected ? 0.22 : garrisonSquad?.team === 'player' ? 0.34 : occupiedVisible ? 0.55 : 1;
+    const roofAlpha = selected ? 0.45 : garrisonSquad?.team === 'player' ? 0.62 : occupiedVisible ? 0.78 : 1;
 
     const sprite = this.getUrbanSprite(ub, roofAlpha);
     ctx.drawImage(sprite, ub.x - hw - 10, ub.y - hh - 20);
@@ -2558,7 +2558,7 @@ export class RTSRenderer {
     if (roofAlpha < 1) {
       ctx.fillStyle = ub.kind === 'casa' ? '#6e5a42' : '#5d5a52';
       ctx.fillRect(-hw + 3, -hh + 3, roofW - 6, roofH - 6);
-      ctx.strokeStyle = 'rgba(30, 26, 20, 0.55)';
+      ctx.strokeStyle = 'rgba(30, 26, 20, 0.35)';
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.moveTo(-hw + roofW * 0.45, -hh + 3);
@@ -2567,17 +2567,34 @@ export class RTSRenderer {
       ctx.moveTo(-hw + roofW * 0.45, -hh + roofH * 0.4);
       ctx.lineTo(eastX - 3, -hh + roofH * 0.4);
       ctx.stroke();
-      ctx.fillStyle = 'rgba(44, 40, 34, 0.8)';
-      ctx.fillRect(-hw + 7, -hh + 7, 15, 8); // bed / counter
-      ctx.fillRect(eastX - 17, southY - 13, 11, 8); // table
-      ctx.fillStyle = 'rgba(96, 84, 62, 0.9)';
-      ctx.fillRect(-hw + roofW * 0.55, -hh + 8, 9, 6);
+      // No furniture: the cutaway only hints at rooms, the building
+      // keeps reading as a volume with a roof, not a floor plan.
     }
+
+    // Cornice shadow line under the eave, floor band and plinth: the
+    // south/east walls read as storeys with weight, not a thin strip.
+    ctx.fillStyle = 'rgba(255, 240, 210, 0.28)';
+    ctx.fillRect(-hw, southY, roofW, 2);
+    ctx.fillRect(eastX, -hh, 2, roofH);
+    ctx.fillStyle = 'rgba(20, 17, 13, 0.3)';
+    ctx.fillRect(-hw, southY + 2, roofW, 2.4);
+    ctx.fillRect(eastX + 2, -hh, 2.4, roofH);
+    if (facadeH >= 26) {
+      ctx.fillStyle = 'rgba(255, 240, 210, 0.16)';
+      ctx.fillRect(-hw, southY + facadeH * 0.52, roofW, 1.8);
+      ctx.fillStyle = 'rgba(20, 17, 13, 0.22)';
+      ctx.fillRect(-hw, southY + facadeH * 0.52 + 1.8, roofW, 1.8);
+    }
+    ctx.fillStyle = 'rgba(38, 34, 28, 0.55)';
+    ctx.fillRect(-hw, hh - 5, ub.width, 5);
+    ctx.fillRect(hw - 4, -hh, 4, ub.height);
+    ctx.fillStyle = 'rgba(255, 240, 210, 0.2)';
+    ctx.fillRect(-hw, hh - 5, ub.width, 1.6);
 
     // --- South facade: door, windows, shutters/AC/balconies, signs ---
     const openings = this.urbanOpenings(ub);
-    const winW = ub.kind === 'apartamento' ? 8 : 7;
-    const winH = ub.kind === 'apartamento' ? 7 : 6;
+    const winW = ub.kind === 'apartamento' ? 9 : 8.5;
+    const winH = ub.kind === 'apartamento' ? 10 : 9;
     const paintWindow = (x: number, y: number, w: number, h: number, broken: boolean) => {
       ctx.fillStyle = '#cdc7b8';
       ctx.fillRect(x - w * 0.5 - 1, y - h * 0.5 - 1, w + 2, h + 2);
@@ -2638,7 +2655,7 @@ export class RTSRenderer {
           ctx.fillRect(op.x + winW * 0.5 + 1, op.y - winH * 0.5 - 1, 3, winH + 2);
         }
       } else if (op.side === 'east') {
-        paintWindow(op.x, op.y, 5, 7.5, damaged && h01(70 + op.y) < 0.55);
+        paintWindow(op.x, op.y, 6.5, 9.5, damaged && h01(70 + op.y) < 0.55);
       }
     }
     // Sign bands / awnings for services
@@ -4698,12 +4715,12 @@ export class RTSRenderer {
       }
 
       // Cast shadow to the SE, elongated by the taller figure
-      ctx.fillStyle = 'rgba(10, 11, 8, 0.4)';
+      ctx.fillStyle = 'rgba(10, 11, 8, 0.36)';
       ctx.beginPath();
       ctx.moveTo(-3.4, 0.6);
       ctx.lineTo(3.4, 0.6);
-      ctx.lineTo(17.5 * scale * 0.72, 10.5 * scale * 0.72);
-      ctx.lineTo(11.5 * scale * 0.72, 12.6 * scale * 0.72);
+      ctx.lineTo(23 * scale * 0.72, 15.5 * scale * 0.72);
+      ctx.lineTo(15.5 * scale * 0.72, 18 * scale * 0.72);
       ctx.closePath();
       ctx.fill();
 
@@ -6487,7 +6504,7 @@ export class RTSRenderer {
           g.save();
           g.rotate((i / 9) * Math.PI * 2 + h01(i * 7) * 0.24);
           const droop = 5 + h01(i * 11) * 5 - lift;
-          const len = 20 + h01(i * 13) * 5;
+          const len = 17 + h01(i * 13) * 4;
           g.fillStyle = fill;
           g.beginPath();
           g.moveTo(0, 0);
@@ -6531,7 +6548,7 @@ export class RTSRenderer {
         g.restore();
       } else {
         // Canopy shadow extruded long to the SE, trunk shadow inside it
-        this.castShadowBlob(g, -2, -7, 16.5, 12.5, 26, seed, 0.46);
+        this.castShadowBlob(g, -2, -11, 15, 11, 28, seed, 0.44);
         g.strokeStyle = 'rgba(12, 11, 8, 0.34)';
         g.lineWidth = 3.6;
         g.lineCap = 'round';
@@ -6542,20 +6559,22 @@ export class RTSRenderer {
         // Trunk: tapered, west face lit, branches reaching into the canopy
         g.fillStyle = '#4a3420';
         g.beginPath();
-        g.moveTo(-0.6, 12);
-        g.lineTo(0.4, -3);
-        g.lineTo(3.2, -3);
-        g.lineTo(4.6, 12);
+        g.moveTo(-1.1, 12);
+        g.lineTo(0.2, -7);
+        g.lineTo(3.6, -7);
+        g.lineTo(5.1, 12);
         g.closePath();
         g.fill();
         g.fillStyle = '#77552f';
-        g.fillRect(-0.6, -2, 1.7, 14);
+        g.fillRect(-1.1, -6, 1.9, 18);
+        g.fillStyle = 'rgba(30, 20, 12, 0.55)';
+        g.fillRect(3.4, -5, 1.4, 17);
         g.strokeStyle = '#3d2a18';
         g.lineWidth = 2.2;
         g.beginPath();
         for (const [bx, by] of [[-10, -12], [8, -13], [-13, -3], [11, -4], [0, -17]] as const) {
-          g.moveTo(1.8, -2);
-          g.quadraticCurveTo(bx * 0.45, by * 0.55, bx, by);
+          g.moveTo(1.8, -6);
+          g.quadraticCurveTo(bx * 0.45, by * 0.62, bx, by - 4);
         }
         g.stroke();
         // Root flare + fallen-leaf litter ring in shade
@@ -6567,11 +6586,11 @@ export class RTSRenderer {
         g.fill();
         // Canopy lobes: dark SE under-mass, mid tone, lit NW crown
         const lobes: Array<[number, number, number, number]> = [
-          [5, -1, 13, 10],
-          [-8, -4, 12, 9.5],
-          [7, -11, 11.5, 9],
-          [-6, -14, 12, 9.5],
-          [0, -8, 14.5, 11],
+          [5, -5, 12, 9],
+          [-8, -8, 11, 8.5],
+          [7, -15, 10.5, 8],
+          [-6, -18, 11, 8.5],
+          [0, -12, 13, 10],
         ];
         const jitter = (i: number) => (h01(i * 17) - 0.5) * 5;
         g.fillStyle = '#1e2e17';
@@ -6594,7 +6613,7 @@ export class RTSRenderer {
           const a = h01(300 + i * 3) * Math.PI * 2;
           const rr = Math.sqrt(h01(301 + i * 3));
           const lx = -1 + Math.cos(a) * rr * 15.5;
-          const ly = -8 + Math.sin(a) * rr * 11.5;
+          const ly = -12 + Math.sin(a) * rr * 10.5;
           const lit = lx + ly < -9;
           g.fillStyle = lit
             ? 'rgba(196, 206, 128, 0.55)'
@@ -6609,7 +6628,7 @@ export class RTSRenderer {
         g.strokeStyle = 'rgba(255, 205, 140, 0.42)';
         g.lineWidth = 2;
         g.beginPath();
-        g.arc(-2, -8, 15.6, Math.PI * 0.92, Math.PI * 1.62);
+        g.arc(-2, -12, 14.2, Math.PI * 0.92, Math.PI * 1.62);
         g.stroke();
       }
     }
@@ -6633,8 +6652,10 @@ export class RTSRenderer {
         ? Math.floor((((rot % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2)) / (Math.PI * 2) * 6) % 6
         : 0;
     const sprite = this.getTreeSprite(kind, variant, color, rotBucket);
-    const size = 128 * scale;
-    ctx.drawImage(sprite, x - 52 * scale, y - 58 * scale, size, size);
+    // Canopy stays clearly smaller than a house footprint (~66 wide).
+    const s = scale * 0.82;
+    const size = 128 * s;
+    ctx.drawImage(sprite, x - 52 * s, y - 58 * s, size, size);
   }
 
   // ---------------------------------------------------------------------------
@@ -7668,7 +7689,7 @@ export class RTSRenderer {
 
     for (let i = 0; i < total; i++) {
       const state = fog[i];
-      bufA[i] = state === 2 ? 0 : state === 1 ? 102 : 210;
+      bufA[i] = state === 2 ? 0 : state === 1 ? 62 : 146;
     }
 
     // Fast 2-pass separable box blur (radius = 1) for soft painted fog edges with zero GC
@@ -7693,9 +7714,9 @@ export class RTSRenderer {
     const data = this.fogImageData.data;
     for (let i = 0; i < total; i++) {
       const off = i * 4;
-      data[off] = 13;
-      data[off + 1] = 15;
-      data[off + 2] = 12;
+      data[off] = 26;
+      data[off + 1] = 32;
+      data[off + 2] = 25;
       data[off + 3] = bufA[i];
     }
     this.fogCtx.putImageData(this.fogImageData, 0, 0);
@@ -8458,22 +8479,34 @@ export class RTSRenderer {
       ctx.fillStyle = `rgba(30, 44, 76, ${nightAlpha})`;
       ctx.fillRect(cam.x - viewW * 0.5, cam.y - viewH * 0.5, viewW, viewH);
     } else {
-      // Directional late-afternoon light over the whole frame: warm from
-      // the NW corner cooling to blue-grey shade in the SE, strongest in
-      // the golden hours, a whisper of it the rest of the day.
-      const golden = h >= 15.5 && h < 18.5 ? 1 : h >= 6 && h < 15.5 ? 0.45 : 0.7;
+      // Directional daylight over the whole frame. Morning (the 08:30
+      // start) is clear and pale-gold from the NW with almost no SE
+      // darkening; midday is a whisper; only late afternoon turns golden
+      // and lets the SE corner cool down.
+      const golden = h >= 15.5 && h < 18.5 ? 1 : 0;
+      const morning = h >= 6 && h < 11.5 ? 1 : 0;
       const x0 = cam.x - viewW * 0.5;
       const y0 = cam.y - viewH * 0.5;
       const lightGrad = ctx.createLinearGradient(x0, y0, x0 + viewW, y0 + viewH);
-      lightGrad.addColorStop(0, `rgba(255, 176, 92, ${0.13 * golden})`);
-      lightGrad.addColorStop(0.5, `rgba(255, 176, 92, ${0.035 * golden})`);
-      lightGrad.addColorStop(1, `rgba(30, 40, 64, ${0.11 * golden})`);
+      if (golden) {
+        lightGrad.addColorStop(0, 'rgba(255, 176, 92, 0.12)');
+        lightGrad.addColorStop(0.5, 'rgba(255, 176, 92, 0.03)');
+        lightGrad.addColorStop(1, 'rgba(44, 52, 72,  0.07)');
+      } else if (morning) {
+        lightGrad.addColorStop(0, 'rgba(255, 228, 170, 0.09)');
+        lightGrad.addColorStop(0.55, 'rgba(255, 240, 205, 0.03)');
+        lightGrad.addColorStop(1, 'rgba(120, 140, 130, 0.025)');
+      } else {
+        lightGrad.addColorStop(0, 'rgba(255, 240, 205, 0.045)');
+        lightGrad.addColorStop(0.55, 'rgba(255, 240, 205, 0.012)');
+        lightGrad.addColorStop(1, 'rgba(110, 128, 122, 0.02)');
+      }
       ctx.fillStyle = lightGrad;
       ctx.fillRect(x0, y0, viewW, viewH);
       // Dust motes drifting through the light (deterministic, view-culled);
       // they vanish once the rain actually starts falling.
       if (engine.rainIntensity < 0.15) {
-        ctx.fillStyle = `rgba(255, 224, 168, ${0.16 * golden})`;
+        ctx.fillStyle = `rgba(255, 232, 190, ${golden ? 0.16 : 0.08})`;
         for (let i = 0; i < 34; i++) {
           const mx = x0 + ((this.hash01(i * 37 + 5) * viewW + engine.time * (9 + (i % 5) * 3)) % viewW);
           const my =
@@ -8491,7 +8524,7 @@ export class RTSRenderer {
       ctx.save();
       // Overcast wash + drifting mist banks: the visual side of the
       // sight-range cut (never so thick the map goes unreadable).
-      ctx.fillStyle = `rgba(96, 112, 120, ${0.04 + 0.09 * ri})`;
+      ctx.fillStyle = `rgba(148, 164, 168, ${0.015 + 0.04 * ri})`;
       ctx.fillRect(startX, startY, viewW, viewH);
       for (let i = 0; i < 5; i++) {
         const mx =
@@ -8500,7 +8533,7 @@ export class RTSRenderer {
           210;
         const my = startY + this.hash01(i * 97 + 11) * viewH;
         const mist = ctx.createRadialGradient(mx, my, 10, mx, my, 230 + i * 40);
-        mist.addColorStop(0, `rgba(178, 194, 198, ${0.1 * ri})`);
+        mist.addColorStop(0, `rgba(190, 204, 206, ${0.06 * ri})`);
         mist.addColorStop(1, 'rgba(178, 194, 198, 0)');
         ctx.fillStyle = mist;
         ctx.beginPath();
@@ -8549,10 +8582,10 @@ export class RTSRenderer {
         const cx = width * 0.5;
         const cy = height * 0.5;
         const r = Math.hypot(cx, cy);
-        const g = vCtx.createRadialGradient(cx, cy, r * 0.52, cx, cy, r);
-        g.addColorStop(0, 'rgba(14, 12, 9, 0)');
-        g.addColorStop(0.76, 'rgba(14, 12, 9, 0.12)');
-        g.addColorStop(1, 'rgba(16, 11, 7, 0.26)');
+        const g = vCtx.createRadialGradient(cx, cy, r * 0.68, cx, cy, r);
+        g.addColorStop(0, 'rgba(20, 20, 14, 0)');
+        g.addColorStop(0.84, 'rgba(20, 20, 14, 0.05)');
+        g.addColorStop(1, 'rgba(22, 20, 13, 0.12)');
         vCtx.fillStyle = g;
         vCtx.fillRect(0, 0, width, height);
       }
