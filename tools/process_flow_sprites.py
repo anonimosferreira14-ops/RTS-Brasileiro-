@@ -659,6 +659,46 @@ def main():
         keys.append(save(make_sheet(loop, 240, 220, target_h=200),
                          f'{nation}/anim-andar_sudeste.png'))
 
+    # Rastejar (4 quadros), granada (5) e pular obstaculo (5) por
+    # nacao. Centros medidos: folha russa de rastejar tem 5 figuras em
+    # 2 fileiras e a dos EUA traz 1 em pe + 6 deitados; escolhem-se 4
+    # deitados alternando mira/avanco. Duplicatas jpg de cobertura
+    # (8bdf/055e/07fc) ficam fora. Escala comum por folha com altura
+    # maxima 200 = mesma altura das outras animacoes (China menor
+    # igualada); rastejar e largo, celula 360 p/ nao achatar o corpo.
+    for src, nation, centers in [
+        ('Soldier_crawling_2D_sprite_anima__4db49791.jpg', 'brasil',
+         [(0.14, 0.52), (0.38, 0.50), (0.64, 0.51), (0.87, 0.49)]),
+        ('Soldier_crawling_sprite_animatio__16d9c58e.jpg', 'eua',
+         [(0.35, 0.38), (0.61, 0.38), (0.85, 0.38), (0.32, 0.74)]),
+        ('Creating_soldier_crawling_sprite__f1f66baf.jpg', 'russia',
+         [(0.23, 0.37), (0.71, 0.35), (0.24, 0.64), (0.54, 0.65)]),
+        ('Soldier_crawling_sprite_sheet_an__ac20cc5a.jpg', 'china',
+         [(0.15, 0.51), (0.39, 0.51), (0.63, 0.51), (0.85, 0.51)]),
+    ]:
+        cells = figure_cells(src, centers)
+        keys.append(save(make_sheet(cells, 360, 200, common_scale=True),
+                         f'{nation}/anim-rastejar_sudeste.png'))
+    for anim, rows in [
+        ('granada', [
+            ('Soldier_throwing_grenade_sprite___90a9a5db.jpg', 'brasil'),
+            ('Soldier_throwing_grenade_sprite___0b3b21d2.jpg', 'eua'),
+            ('Soldier_throwing_grenade_animation_1fcdddaf.jpg', 'russia'),
+            ('Soldier_throwing_grenade_sprite___b77c9537.jpg', 'china'),
+        ]),
+        ('pular', [
+            ('Sprite_animation_jumping_obstacle_ee354e73.jpg', 'brasil'),
+            ('Soldado_pulando_sprite_2D_9c076fad.jpg', 'eua'),
+            ('Soldier_jumping_obstacle_sprite___d52b82f9.jpg', 'russia'),
+            ('Soldier_jumping_obstacle_sprite___e7c73f15.jpg', 'china'),
+        ]),
+    ]:
+        for src, nation in rows:
+            centers = [(0.10 + 0.20 * i, 0.51) for i in range(5)]
+            cells = figure_cells(src, centers)
+            keys.append(save(make_sheet(cells, 300, 200, common_scale=True),
+                             f'{nation}/anim-{anim}_sudeste.png'))
+
     # Props do mapa: ponte/cerca/alambrado + arvore/pinheiro/arbusto/
     # capim/pedra/pedras numa folha so.
     props = extract_grid(chroma_key(Image.open(os.path.join(

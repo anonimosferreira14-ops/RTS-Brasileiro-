@@ -375,3 +375,21 @@ direções geradas; as outras 3 saem do espelho).
 - Cobertura 4 quadros (agachado, levanta, atira, volta agachado):
   fuzileiro em cobertura/agachado fica no quadro 0, levanta quando
   o cooldown fecha, clarão no tiro e volta em seguida.
+
+## Rastejar + granada + pular obstáculo por nação (16/12/2026)
+
+- Rastejar 4 quadros (de bruços alternando braços/pernas): fuzileiro
+  sob supressão forte (>0,55) em movimento rasteja; supressão extrema
+  (>0,75) fora de cobertura fica deitado mesmo parado. Folha russa
+  tinha 5 figuras em 2 fileiras e a dos EUA 1 em pé + 6 deitados —
+  escolhidos 4 deitados por nação, altura igualada.
+- Granada 5 quadros (pino, braço atrás, arremesso, braço à frente,
+  volta): granadeiro arremessa a cada disparo em arco; fuzileiro de
+  perto (<175) troca o tiro por granada de mão em arco de vez em
+  quando (cooldown 16–30 s, splash 40), sem clarão de boca.
+- Pular obstáculo 5 quadros (correndo, mão apoiada, pernas de lado,
+  aterrissando, em pé; sem obstáculo desenhado): cruzar a borda da
+  trincheira em movimento ou entrar no arame dispara o pulo, com
+  arco de ~11 unidades sobre a linha dos pés no renderer.
+- Duplicatas jpg de cobertura deste lote ficaram fora. Rebelde sem
+  essas folhas (fallback atual).

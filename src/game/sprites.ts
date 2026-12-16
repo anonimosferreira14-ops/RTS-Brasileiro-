@@ -204,6 +204,14 @@ interface SheetEntry {
 
 const sheetCache = new Map<string, SheetEntry>();
 
+/** Item 1 (visual): a folha está embutida no bundle? Permite decidir de
+ *  forma síncrona (ex.: bake do terreno da ponte) sem esperar o decode
+ *  async da imagem. Não garante célula válida — quem desenha continua
+ *  caindo no procedural se o frame vier null. */
+export function hasEmbeddedSheet(nation: NationFolder, fileBase: string): boolean {
+  return `${nation}/${fileBase}` in EMBEDDED_SHEETS;
+}
+
 function sheetUrl(nation: NationFolder, file: string): string {
   const base = import.meta.env.BASE_URL || '/';
   return `${base}${SPRITE_CONFIG.basePath}${nation}/${file}`;
@@ -561,12 +569,12 @@ function candidatesForAir(
  *  gerado; sudoeste sai espelhado. Direção norte não usa animação
  *  (quem chama decide) para não mostrar frente andando de costas. */
 export function getAnimSprite(
-  anim: 'andar' | 'atirar' | 'agachar' | 'render' | 'cavar' | 'morrer' | 'cobertura',
+  anim: 'andar' | 'atirar' | 'agachar' | 'render' | 'cavar' | 'morrer' | 'cobertura' | 'rastejar' | 'granada' | 'pular',
   frameIndex: number,
   angle: number,
   faction: FactionId | 'rebel' = 'brasil'
 ): SpriteFrame | null {
-  const frames = anim === 'render' || anim === 'morrer' ? 5 : 4;
+  const frames = anim === 'render' || anim === 'morrer' || anim === 'granada' || anim === 'pular' ? 5 : 4;
   const layout: SheetLayout = {
     sheet: `anim-${anim}`,
     cols: frames,

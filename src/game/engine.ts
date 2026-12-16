@@ -1912,6 +1912,11 @@ export class RTSGameEngine {
         healingTargetId: null,
         droneStock: role === 'fpv' ? (faction === 'china' ? 4 : 3) : 0,
         droneRecharge: 0,
+        grenadeTimer: 0,
+        grenadeCooldown: 6 + Math.random() * 14,
+        jumpTimer: 0,
+        wasInTrench: false,
+        wasInWire: false,
       };
     });
 
@@ -4397,6 +4402,8 @@ export class RTSGameEngine {
           for (let wi = 0; wi < aliveSoldiers.length; wi++) {
             const sol = aliveSoldiers[wi];
             sol.recoilTimer = Math.max(0, sol.recoilTimer - dt);
+            sol.grenadeTimer = Math.max(0, sol.grenadeTimer - dt);
+            sol.grenadeCooldown = Math.max(0, sol.grenadeCooldown - dt);
             // Rodada Q: espalhados pelos cômodos (interior NW do footprint),
             // visíveis no cutaway e perto das aberturas sul/leste.
             sol.x = ub.x + ((wi % 5) - 2) * (ub.width * 0.17);
@@ -4956,6 +4963,9 @@ export class RTSGameEngine {
               (sol.fallBackTimer > 0 ? 1.7 : 1)
         );
         sol.recoilTimer = Math.max(0, sol.recoilTimer - dt);
+        sol.grenadeTimer = Math.max(0, sol.grenadeTimer - dt);
+        sol.grenadeCooldown = Math.max(0, sol.grenadeCooldown - dt);
+        sol.jumpTimer = Math.max(0, sol.jumpTimer - dt);
         sol.dragTargetId = null;
         // Suppression changes the body first: past ~60% of his tolerance he
         // crouches/kneels (renderer pose), moves slower and aims worse
@@ -5457,6 +5467,17 @@ export class RTSGameEngine {
           sol.crouched = false; // snagged upright: cannot duck into cover
           sol.suppressed = Math.min(1, sol.suppressed + dt * 0.1);
         }
+        // Pular obstaculo: cruzar a borda da trincheira (entrar/sair)
+        // ou entrar no arame em movimento dispara a animacao de pulo.
+        if (
+          (isMoving || sol.fallBackTimer > 0) &&
+          sol.jumpTimer <= 0 &&
+          (sol.inTrench !== sol.wasInTrench || (sol.inWire && !sol.wasInWire))
+        ) {
+          sol.jumpTimer = 0.55;
+        }
+        sol.wasInTrench = sol.inTrench;
+        sol.wasInWire = sol.inWire;
         // Mud underfoot: soaked open soil, crater mud, flooded ditch water.
         const surface = roadSurfaceAt(sol.x, sol.y);
         const soilMud =
@@ -5793,16 +5814,30 @@ export class RTSGameEngine {
       (1 + 0.18 * this.rainIntensity) *
       (1 + 0.25 * sol.trenchFlood);
 
+    // Granada: o granadeiro ja lobava em arco (kind mortar) — agora
+    // com animacao de arremesso. O fuzileiro, de perto e de vez em
+    // quando, troca o tiro por uma granada de mao em arco (splash).
+    const targetDist = Math.hypot(target.x - sol.x, target.y - sol.y);
+    const handGrenade =
+      sol.role === 'fuzileiro' &&
+      sol.grenadeCooldown <= 0 &&
+      targetDist < 175 &&
+      Math.random() < 0.55;
+    if (sol.role === 'granadeiro' || handGrenade) {
+      sol.grenadeTimer = 0.9;
+      sol.recoilTimer = 0; // sem clarão: o braço arremessa
+      if (handGrenade) sol.grenadeCooldown = 16 + Math.random() * 14;
+    }
     this.fireProjectile(
       sq.team,
       sol.x + Math.cos(sol.angle) * 10,
       sol.y + Math.sin(sol.angle) * 10,
       target.x,
       target.y,
-      stats.damage * vetBonus,
-      stats.antiArmor,
-      stats.splash,
-      stats.kind,
+      handGrenade ? 30 * vetBonus : stats.damage * vetBonus,
+      handGrenade ? 8 : stats.antiArmor,
+      handGrenade ? 40 : stats.splash,
+      handGrenade ? 'mortar' : stats.kind,
       false,
       undefined,
       undefined,

@@ -33,6 +33,7 @@ import {
   getStoredBuildingSprite,
   getTrenchTileSprite,
   getVehicleSprite,
+  hasEmbeddedSheet,
 } from './sprites';
 import { isoGroundPattern, whenGroundTexturesReady } from './textures';
 import {
@@ -1129,9 +1130,11 @@ export class RTSRenderer {
       }
     }
 
-    // Concrete bridges: deck raised over the channel, long SE shadow on the
-    // water, abutments biting into both banks, parapets with post shadows.
-    for (const b of BRIDGES) {
+    // Item 1 (visual): ponte tem sprite isométrico (props) desenhado na
+    // camada de props; com a folha embutida, o deck procedural NÃO é
+    // assado no terreno por baixo dela. Sem folha, deck procedural assume.
+    const bridgeSpriteSheet = hasEmbeddedSheet('predios', 'props_sudeste');
+    if (!bridgeSpriteSheet) for (const b of BRIDGES) {
       const cx = getRiverCenterX(b.y);
       const deckX = cx - b.width * 0.5;
       const deckY = b.y - b.height * 0.45;
@@ -2603,29 +2606,32 @@ export class RTSRenderer {
     // garrison cuts deeper. Unseen enemy occupation stays opaque.
     const roofAlpha = selected ? 0.16 : garrisonSquad?.team === 'player' ? 0.34 : occupiedVisible ? 0.55 : 1; // rodada Q: telhado some ao guarnecer, interior legível
 
-    const sprite = this.getUrbanSprite(ub, roofAlpha);
-    ctx.drawImage(sprite, ub.x - hw - 10, ub.y - hh - 20);
-
-    // Prédio isométrico do Flow por cima do procedural — só inteiro e
-    // sem guarnição: guarnecido volta o procedural, que tem interior,
-    // janela e soldado na abertura. Danificado/ruína idem.
-    if (roofAlpha === 1 && ub.kind !== 'praca' && ub.kind !== 'apartamento') {
-      const hpRatioB = ub.hp / Math.max(1, ub.maxHp);
-      const buildingSprite =
-        ub.kind === 'casa' && ub.id % 2 === 0
-          ? getStoredBuildingSprite('casa-fazenda', hpRatioB)
-          : ub.kind === 'casa' && ub.damageState !== 'inteiro'
-          ? getHouseDamageSprite(
-              ub.damageState === 'ruina' ? 'ruina' : hpRatioB < 0.35 ? 'fogo' : 'danificado'
-            )
-          : ub.damageState === 'inteiro'
-          ? getBuildingSprite('predios', ub.kind)
-          : null;
-      if (buildingSprite) {
-        drawSpriteFrame(ctx, buildingSprite, ub.x, ub.y + hh + 8, {
-          height: ub.height * 1.62,
-        });
-      }
+    // Item 1 (visual): havendo sprite isométrico, ele substitui o corpo
+    // procedural — nada de versão vista de cima por baixo. Guarnecido
+    // (roofAlpha < 1) segue procedural, que tem interior e soldado na
+    // abertura; praça/apartamento sem folha também.
+    const buildingSprite =
+      roofAlpha === 1 && ub.kind !== 'praca' && ub.kind !== 'apartamento'
+        ? (() => {
+            const hpRatioB = ub.hp / Math.max(1, ub.maxHp);
+            return ub.kind === 'casa' && ub.id % 2 === 0
+              ? getStoredBuildingSprite('casa-fazenda', hpRatioB)
+              : ub.kind === 'casa' && ub.damageState !== 'inteiro'
+              ? getHouseDamageSprite(
+                  ub.damageState === 'ruina' ? 'ruina' : hpRatioB < 0.35 ? 'fogo' : 'danificado'
+                )
+              : ub.damageState === 'inteiro'
+              ? getBuildingSprite('predios', ub.kind)
+              : null;
+          })()
+        : null;
+    if (buildingSprite) {
+      drawSpriteFrame(ctx, buildingSprite, ub.x, ub.y + hh + 8, {
+        height: ub.height * 1.62,
+      });
+    } else {
+      const sprite = this.getUrbanSprite(ub, roofAlpha);
+      ctx.drawImage(sprite, ub.x - hw - 10, ub.y - hh - 20);
     }
 
     ctx.save();
@@ -2639,7 +2645,7 @@ export class RTSRenderer {
         (s.targetBuildingId === ub.id && s.garrisonTransition === 'entering') ||
         (s.garrisonId === ub.id && s.garrisonTransition === 'exiting')
     );
-    if (transitioning && ub.kind !== 'praca' && ub.damageState !== 'ruina') {
+    if (!buildingSprite && transitioning && ub.kind !== 'praca' && ub.damageState !== 'ruina') {
       const { facadeH } = this.urbanFacade(ub);
       ctx.fillStyle = '#140f0a';
       ctx.fillRect(-4.5, hh - facadeH + 2, 9, facadeH - 2);
@@ -2802,7 +2808,7 @@ export class RTSRenderer {
       }
       ctx.globalAlpha = 1;
     }
-    if ((engine.timeOfDay >= 17.6 || engine.timeOfDay <= 6.2) && ub.kind !== 'praca' && ub.damageState !== 'ruina') {
+    if (!buildingSprite && (engine.timeOfDay >= 17.6 || engine.timeOfDay <= 6.2) && ub.kind !== 'praca' && ub.damageState !== 'ruina') {
       // Janela acesa: casa civil acende algumas, guarnecida acende a do posto
       const lit = occupiedVisible ? 0.85 : 0.4;
       ctx.fillStyle = `rgba(255,196,96,${lit})`;
@@ -3908,6 +3914,10 @@ export class RTSRenderer {
    */
   private drawBarracks(ctx: CanvasRenderingContext2D, b: Building, faction: FactionId | 'rebel', time: number, engine?: RTSGameEngine) {
     const hw = b.width * 0.5, hh = b.height * 0.5;
+    // Item 1 (visual): quartel pronto com sprite isométrico não desenha
+    // o quartel procedural (pátio/bloco/identidade) por baixo; treino no
+    // pátio continua desenhado depois, por cima. Em construção, procedural.
+    const barracksSprite = b.progress >= 100 ? getBuildingSprite(faction, 'quartel') : null;
     const pal = {
       brasil: { ground: '#5c5a4c', parade: '#6b685a', wall: '#5a6448', roof: '#46523a', trim: '#2f6d34', sign: 'QUARTEL' },
       eua: { ground: '#6e6350', parade: '#7a6f58', wall: '#8a7f5f', roof: '#6e6450', trim: '#4a4232', sign: 'BARRACKS' },
@@ -3915,7 +3925,7 @@ export class RTSRenderer {
       china: { ground: '#5d5c50', parade: '#6a695c', wall: '#4c6a50', roof: '#38543c', trim: '#b02a26', sign: '营房' },
       rebel: { ground: '#5e5340', parade: '#665a44', wall: '#6b5a44', roof: '#4d5a52', trim: '#9c3327', sign: 'BASE' },
     }[faction];
-
+    if (!barracksSprite) {
     // Pátio do aquartelamento + pátio de formatura com marcações
     ctx.fillStyle = pal.ground;
     ctx.fillRect(-hw, -hh, b.width, b.height);
@@ -4103,16 +4113,10 @@ export class RTSRenderer {
     ctx.moveTo(bx + 4, by - 9); ctx.lineTo(bx + 12, by - 9);
     ctx.stroke();
 
-    // Quartel isométrico do Flow por cima do procedural (identidade
-    // por nação já vem na arte); treino no pátio desenha depois, por
-    // cima. Em construção segue o procedural com estágios.
-    if (b.progress >= 100) {
-      const barracksSprite = getBuildingSprite(faction, 'quartel');
-      if (barracksSprite) {
-        drawSpriteFrame(ctx, barracksSprite, 0, hh + 10, {
-          height: b.height * 1.58,
-        });
-      }
+    } else {
+      drawSpriteFrame(ctx, barracksSprite, 0, hh + 10, {
+        height: b.height * 1.58,
+      });
     }
 
     // --- Item 2: trainees in the yard while a squad is being generated ---
@@ -4686,7 +4690,14 @@ export class RTSRenderer {
         0.46
       );
 
-      if (b.kind === 'posto_mg') {
+      // Item 1 (visual): prédio da base com sprite isométrico não desenha
+      // a versão procedural por baixo. Sem folha (QG de outra nação,
+      // bunker_aa), procedural assume. Quartel tem caminho próprio acima.
+      const baseSprite =
+        b.kind !== 'quartel'
+          ? getBaseBuildingSprite(b.kind, faction, b.hp / Math.max(1, b.maxHp))
+          : null;
+      if (!baseSprite && b.kind === 'posto_mg') {
         // Concrete pillbox with dark firing slit (fresta), sandbag crown & MG barrel
         ctx.fillStyle = '#5e4c38';
         ctx.beginPath();
@@ -4917,14 +4928,28 @@ export class RTSRenderer {
         }
       }
 
-      // Predio da base do Flow por estado de HP (lote 4); quartel ja
-      // tem folha propria e trincheira tem tile. Sem folha: procedural.
       if (b.kind !== 'quartel') {
-        const baseSprite = getBaseBuildingSprite(b.kind, faction, b.hp / Math.max(1, b.maxHp));
         if (baseSprite) {
           drawSpriteFrame(ctx, baseSprite, 0, b.height * 0.5 + 8, {
             height: Math.max(64, b.height * 1.5),
           });
+          // FOB: medidores de munição/combustível são leitura de jogo,
+          // não corpo procedural — continuam sobre o sprite.
+          if (b.kind === 'base_avancada' && b.fobSupply) {
+            const ammoRatio = Math.max(0, Math.min(1, b.fobSupply.fobAmmo / b.fobSupply.maxFobAmmo));
+            const fuelRatio = Math.max(0, Math.min(1, b.fobSupply.fobFuel / b.fobSupply.maxFobFuel));
+            this.drawMiniBar(ctx, 0, -b.height * 0.5 - 13, b.width * 0.76, ammoRatio, b.fobSupply.supplyCut ? '#b85042' : '#c9a646');
+            this.drawMiniBar(ctx, 0, -b.height * 0.5 - 8, b.width * 0.76, fuelRatio, b.fobSupply.supplyCut ? '#8a4a42' : '#4e8a96');
+            if (b.fobSupply.supplyCut) {
+              ctx.fillStyle = 'rgba(116, 36, 30, 0.92)';
+              ctx.fillRect(-42, -b.height * 0.5 - 28, 84, 12);
+              ctx.fillStyle = '#f5deda';
+              ctx.font = 'bold 8px "JetBrains Mono", monospace';
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              ctx.fillText(`FOB ISOLADA ${Math.round(b.fobSupply.fobAmmo)}%`, 0, -b.height * 0.5 - 22);
+            }
+          }
         }
         // Retroescavadeira parada no patio da oficina (engenharia).
         if (b.kind === 'oficina') {
@@ -6335,10 +6360,38 @@ export class RTSRenderer {
       // Animação de quadros (lote Flow): só fuzileiro brasileiro e só
       // virado p/ sul/leste/oeste — de costas vale a folha de direção.
       let animSprite = null as ReturnType<typeof getAnimSprite>;
-      // Caminhada por nacao (4 quadros sem mancar); demais animacoes
-      // de quadro seguem brasileiras.
-      if (sq.faction !== 'rebel' && sol.role === 'fuzileiro' && aimY > -0.35 && !inTrench) {
-        if (isMoving && !isCarrying) {
+      let animKind: string | null = null;
+      // Animacoes por nacao: granada (fuzileiro/granadeiro), pular
+      // obstaculo, rastejar sob supressao, caminhada, cobertura, atirar.
+      if (
+        sq.faction !== 'rebel' &&
+        (sol.role === 'fuzileiro' || sol.role === 'granadeiro') &&
+        aimY > -0.35 &&
+        sol.grenadeTimer > 0
+      ) {
+        animKind = 'granada';
+        const frame = Math.min(4, Math.floor((0.9 - sol.grenadeTimer) / 0.18));
+        animSprite = getAnimSprite('granada', frame, sol.angle, sq.faction);
+      } else if (sq.faction !== 'rebel' && sol.role === 'fuzileiro' && aimY > -0.35 && !inTrench) {
+        if (sol.jumpTimer > 0) {
+          animKind = 'pular';
+          const frame = Math.min(4, Math.floor((0.55 - sol.jumpTimer) / 0.11));
+          animSprite = getAnimSprite('pular', frame, sol.angle, sq.faction);
+        } else if (
+          sol.suppressed > 0.55 &&
+          !sol.inCover &&
+          (isMoving || sol.suppressed > 0.75) &&
+          !isCarrying
+        ) {
+          // Rastejar sob fogo: de brucos avancando; supressao extrema
+          // mesmo parado ele fica deitado em vez de agachado.
+          animKind = 'rastejar';
+          const ph = ((sol.walkPhase % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+          const frame = isMoving
+            ? Math.floor(ph / (Math.PI / 2)) % 4
+            : Math.floor(time * 2.2 + sol.id) % 4;
+          animSprite = getAnimSprite('rastejar', frame, sol.angle, sq.faction);
+        } else if (isMoving && !isCarrying) {
           const ph = ((sol.walkPhase % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
           animSprite = getAnimSprite('andar', Math.floor(ph / (Math.PI / 2)) % 4, sol.angle, sq.faction);
         } else if ((sol.inCover || sol.crouched) && !isDigging && !isBuilding && !isDragging) {
@@ -6398,13 +6451,23 @@ export class RTSRenderer {
           ctx.rect(-32, -72, 64, 74);
           ctx.clip();
         }
-        // Recorte muito largo (MG deitada etc.): limita pela largura.
-        if (soldierSprite.w / soldierSprite.h > 1.25) {
+        // Rastejar: corpo deitado desenhado pelo comprimento (~1,7x a
+        // altura em pe). Pular: arco sobre a linha dos pes.
+        const jumpLift =
+          animKind === 'pular'
+            ? Math.sin(Math.PI * Math.min(1, Math.max(0, (0.55 - sol.jumpTimer) / 0.55))) * 11
+            : 0;
+        if (animKind === 'rastejar') {
           drawSpriteFrame(ctx, soldierSprite, 0, trenchSink - bob * 0.5, {
+            width: SOLDIER_VISUAL_HEIGHT * 1.7 * sol.heightScale,
+          });
+        } else if (soldierSprite.w / soldierSprite.h > 1.25) {
+          // Recorte muito largo (MG deitada etc.): limita pela largura.
+          drawSpriteFrame(ctx, soldierSprite, 0, trenchSink - bob * 0.5 - jumpLift, {
             width: targetH * 1.25,
           });
         } else {
-          drawSpriteFrame(ctx, soldierSprite, 0, trenchSink - bob * 0.5, {
+          drawSpriteFrame(ctx, soldierSprite, 0, trenchSink - bob * 0.5 - jumpLift, {
             height: targetH,
           });
         }
@@ -9524,7 +9587,7 @@ export class RTSRenderer {
         ctx.beginPath();
         ctx.arc(spike * 0.22, 0, Math.max(1.2, r * 0.55), 0, Math.PI * 2);
         ctx.fill();
-      } else if (pt.kind === 'explosion' && r > 15 && getExplosionSprite(Math.min(3, Math.floor(t * 4)))) {
+      } else if (pt.kind === 'explosion' && getExplosionSprite(Math.min(3, Math.floor(t * 4)))) {
         const exSprite = getExplosionSprite(Math.min(3, Math.floor(t * 4)))!;
         ctx.globalAlpha = Math.min(1, a * 1.6);
         drawSpriteFrame(ctx, exSprite, pt.x, pt.y + r * 0.55, { width: r * 3.1 });
@@ -10115,7 +10178,9 @@ export class RTSRenderer {
       ctx.moveTo(w.x1, w.y1);
       ctx.lineTo(w.x2, w.y2);
       ctx.stroke();
-      // Pickets (angled stakes), full trace from the start
+      const fenceSprite = frac >= 0.98 && hpFrac >= 0.85 ? getPropSprite('alambrado') : null;
+      // Pickets (angled stakes), full trace from the start — só sem sprite
+      if (!fenceSprite) {
       ctx.strokeStyle = '#4c3a26';
       ctx.lineWidth = 2.2;
       for (let d = 4; d <= w.length - 2; d += 26) {
@@ -10127,9 +10192,12 @@ export class RTSRenderer {
         ctx.lineTo(px + w.normalX * 3 + lean * ux, py + w.normalY * 3 - 7);
         ctx.stroke();
       }
-      if (frac >= 0.98) {
-        const fenceSprite = getPropSprite('alambrado');
-        if (fenceSprite) {
+      }
+      // Item 1 (visual): alambrado completo e íntegro com sprite não
+      // desenha estacas/espirais procedurais por baixo. Danificado volta
+      // ao procedural, que mostra as falhas do arame rasgado.
+      if (fenceSprite) {
+        {
           const tiles = Math.max(1, Math.floor(w.length / 130));
           for (let ti = 0; ti < tiles; ti++) {
             const tt = (ti + 0.5) / tiles;
@@ -10140,7 +10208,7 @@ export class RTSRenderer {
           }
         }
       }
-      if (frac < 0.08) {
+      if (!fenceSprite && frac < 0.08) {
         // Staked trace: string line only
         ctx.strokeStyle = 'rgba(216, 200, 160, 0.75)';
         ctx.lineWidth = 0.9;
@@ -10150,7 +10218,7 @@ export class RTSRenderer {
         ctx.lineTo(w.x2, w.y2);
         ctx.stroke();
         ctx.setLineDash([]);
-      } else {
+      } else if (!fenceSprite) {
         const laid = w.length * frac;
         // Concertina coils: overlapping rings along the laid fraction,
         // with torn gaps once the belt is damaged.

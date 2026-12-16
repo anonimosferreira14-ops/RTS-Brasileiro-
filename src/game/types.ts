@@ -241,6 +241,11 @@ export interface Soldier {
   state: 'alive' | 'downed' | 'dead';
   downedTimer: number;
   deathTime?: number; // engine time da morte (animacao de queda + corpo)
+  grenadeTimer: number; // >0: arremesso de granada em curso (anim 5 quadros)
+  grenadeCooldown: number; // ate o proximo arremesso do fuzileiro
+  jumpTimer: number; // >0: pulando obstaculo/trincheira/arame (anim 5 quadros)
+  wasInTrench: boolean; // transicao de borda dispara o pulo
+  wasInWire: boolean;
   inCover: boolean;
   directionalCover: number; // 0..1 directional protection from drawn trenches
   trenchFlood: number; // 0..1 flood level of the trench he is standing in (0 = dry / not in one)
