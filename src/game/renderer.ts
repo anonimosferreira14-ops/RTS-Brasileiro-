@@ -2214,13 +2214,13 @@ export class RTSRenderer {
     const hh = ub.height * 0.5;
     const { facadeH, eastW } = this.urbanFacade(ub);
     const out: Array<{ x: number; y: number; side: 'south' | 'east' | 'door' }> = [];
-    const cols = Math.max(2, Math.floor((ub.width - eastW) / 20));
+    const cols = Math.max(2, Math.floor((ub.width - eastW) / 27));
     for (let i = 0; i < cols; i++) {
       const x = -hw + ((i + 0.5) * (ub.width - eastW)) / cols;
       if (Math.abs(x) < 9) continue; // centre bay is the door
       out.push({ x, y: hh - facadeH * 0.42, side: 'south' });
     }
-    const eastRows = Math.max(1, Math.floor((ub.height - facadeH) / 24));
+    const eastRows = Math.max(1, Math.floor((ub.height - facadeH) / 30));
     for (let i = 0; i < eastRows; i++) {
       const y = -hh + ((i + 0.5) * (ub.height - facadeH)) / eastRows;
       out.push({ x: hw - eastW * 0.5, y, side: 'east' });
@@ -2280,7 +2280,7 @@ export class RTSRenderer {
     const selected = garrisonSquads.some((s) => s.selected && s.team === 'player');
     // Roof cutaway: occupied buildings show their interior, a selected
     // garrison cuts deeper. Unseen enemy occupation stays opaque.
-    const roofAlpha = selected ? 0.45 : garrisonSquad?.team === 'player' ? 0.62 : occupiedVisible ? 0.78 : 1;
+    const roofAlpha = selected ? 0.16 : garrisonSquad?.team === 'player' ? 0.34 : occupiedVisible ? 0.55 : 1; // rodada Q: telhado some ao guarnecer, interior legível
 
     const sprite = this.getUrbanSprite(ub, roofAlpha);
     ctx.drawImage(sprite, ub.x - hw - 10, ub.y - hh - 20);
@@ -2322,14 +2322,26 @@ export class RTSRenderer {
         const op = openings[i];
         if (!op) {
           if (roofAlpha < 1) {
-            ctx.fillStyle = 'rgba(20, 20, 16, 0.75)';
-            ctx.beginPath();
-            ctx.arc(sol.x - ub.x, sol.y - ub.y, 3.4, 0, Math.PI * 2);
-            ctx.fill();
+            // Rodada Q: quem não está na janela aparece dentro do cômodo,
+            // torso + capacete + arma na direção da mira.
+            const ix = sol.x - ub.x;
+            const iy = sol.y - ub.y;
+            ctx.fillStyle = 'rgba(10,8,6,0.4)';
+            ctx.beginPath(); ctx.ellipse(ix + 2, iy + 6, 6, 2.6, 0, 0, Math.PI * 2); ctx.fill();
+            ctx.fillStyle = sol.role === 'medico' ? '#c9cfc9' : uniform;
+            ctx.beginPath(); ctx.roundRect(ix - 4.6, iy - 1, 9.2, 8.4, 2.2); ctx.fill();
+            ctx.strokeStyle = '#101208'; ctx.lineWidth = 0.8; ctx.stroke();
+            ctx.fillStyle = 'rgba(20,24,16,0.75)';
+            ctx.fillRect(ix - 2.2, iy + 0.6, 4.4, 5);
+            ctx.fillStyle = sol.skinTone || '#8b6a4e';
+            ctx.beginPath(); ctx.arc(ix, iy - 3.4, 3.2, 0, Math.PI * 2); ctx.fill();
             ctx.fillStyle = helmet;
+            ctx.beginPath(); ctx.arc(ix, iy - 4.2, 4.3, Math.PI * 0.94, Math.PI * 2.06); ctx.closePath(); ctx.fill();
+            ctx.strokeStyle = '#22241e'; ctx.lineWidth = 2;
             ctx.beginPath();
-            ctx.arc(sol.x - ub.x, sol.y - ub.y - 0.6, 2.5, Math.PI, Math.PI * 2);
-            ctx.fill();
+            ctx.moveTo(ix + Math.cos(sol.angle) * 3, iy + 2 + Math.sin(sol.angle) * 2);
+            ctx.lineTo(ix + Math.cos(sol.angle) * 11, iy + 2 + Math.sin(sol.angle) * 7);
+            ctx.stroke();
           }
           return;
         }
@@ -2337,11 +2349,11 @@ export class RTSRenderer {
         // (same silhouettes as the field soldiers, cropped by the window)
         ctx.fillStyle = '#101208';
         ctx.beginPath();
-        ctx.roundRect(op.x - 4.1, op.y - 1.1, 8.2, 6.6, 1.8);
+        ctx.roundRect(op.x - 5.6, op.y - 1.4, 11.2, 9, 2.4);
         ctx.fill();
         ctx.fillStyle = sol.role === 'medico' ? '#c9cfc9' : uniform;
         ctx.beginPath();
-        ctx.roundRect(op.x - 3.6, op.y - 0.7, 7.2, 6.0, 1.5);
+        ctx.roundRect(op.x - 4.9, op.y - 0.9, 9.8, 8.2, 2);
         ctx.fill();
         ctx.fillStyle = 'rgba(20,24,16,0.75)';
         ctx.fillRect(op.x - 1.1, op.y - 0.2, 4.4, 4.6); // plate carrier
@@ -2355,15 +2367,15 @@ export class RTSRenderer {
         }
         ctx.fillStyle = sol.skinTone || '#8b6a4e';
         ctx.beginPath();
-        ctx.arc(op.x + 0.3, op.y - 2.9, 2.55, 0, Math.PI * 2);
+        ctx.arc(op.x + 0.4, op.y - 4.0, 3.5, 0, Math.PI * 2);
         ctx.fill();
         ctx.fillStyle = helmet;
         ctx.strokeStyle = '#101208';
         ctx.lineWidth = 0.7;
         ctx.beginPath();
-        ctx.arc(op.x, op.y - 3.6, 3.45, Math.PI * 0.94, Math.PI * 2.06);
-        ctx.lineTo(op.x + 3.3, op.y - 3.0);
-        ctx.lineTo(op.x - 3.3, op.y - 3.0);
+        ctx.arc(op.x, op.y - 4.9, 4.7, Math.PI * 0.94, Math.PI * 2.06);
+        ctx.lineTo(op.x + 4.5, op.y - 4.1);
+        ctx.lineTo(op.x - 4.5, op.y - 4.1);
         ctx.closePath();
         ctx.fill();
         ctx.stroke();
@@ -2464,6 +2476,263 @@ export class RTSRenderer {
       ctx.fillText(`${aliveCount}`, bx + 23, by + 8.5);
     }
 
+    ctx.restore();
+  }
+
+
+  /** Interior legível do edifício guarnecido (rodada Q): piso por tipo,
+   *  paredes internas com vão de porta, móvel reconhecível, feixe de luz
+   *  entrando pela janela sul/leste, poeira e desgaste. Local coords:
+   *  origem no centro do footprint; interior = NW (roofW x roofH). */
+  private paintUrbanInterior(
+    ctx: CanvasRenderingContext2D,
+    ub: UrbanBuilding,
+    roofW: number,
+    roofH: number,
+    h01: (n: number) => number,
+    damaged: boolean
+  ) {
+    const hw = ub.width * 0.5;
+    const hh = ub.height * 0.5;
+    const x0 = -hw + 4;
+    const y0 = -hh + 4;
+    const iw = roofW - 8;
+    const ih = roofH - 8;
+    if (iw < 24 || ih < 18) return;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x0, y0, iw, ih);
+    ctx.clip();
+
+    // --- Piso por tipo ---
+    const floorBase =
+      ub.kind === 'casa' ? '#7a5f40' : ub.kind === 'posto_saude' ? '#b9bcb4' :
+      ub.kind === 'mercado' ? '#8d8a80' : ub.kind === 'igreja' ? '#6d675e' : '#6a6257';
+    ctx.fillStyle = floorBase;
+    ctx.fillRect(x0, y0, iw, ih);
+    if (ub.kind === 'casa' || ub.kind === 'apartamento') {
+      // Tábuas de madeira com variação
+      for (let py = y0, i = 0; py < y0 + ih; py += 7, i++) {
+        ctx.fillStyle = i % 2 ? 'rgba(255,230,190,0.07)' : 'rgba(30,20,10,0.10)';
+        ctx.fillRect(x0, py, iw, 7);
+        ctx.fillStyle = 'rgba(35,24,14,0.45)';
+        ctx.fillRect(x0, py, iw, 0.9);
+        const joint = x0 + ((i * 37 + ub.id * 13) % Math.max(20, iw - 10));
+        ctx.fillRect(joint, py, 0.9, 7);
+      }
+    } else {
+      // Ladrilho / cerâmica
+      const tile = ub.kind === 'mercado' ? 13 : 11;
+      for (let ty = y0, r = 0; ty < y0 + ih; ty += tile, r++) {
+        for (let tx = x0, c = 0; tx < x0 + iw; tx += tile, c++) {
+          if ((r + c) % 2 === 0) {
+            ctx.fillStyle = ub.kind === 'posto_saude' ? 'rgba(120,150,150,0.20)' : 'rgba(255,255,255,0.06)';
+            ctx.fillRect(tx, ty, tile, tile);
+          }
+        }
+      }
+      ctx.strokeStyle = 'rgba(30,28,24,0.35)';
+      ctx.lineWidth = 0.8;
+      for (let tx = x0; tx <= x0 + iw; tx += tile) { ctx.beginPath(); ctx.moveTo(tx, y0); ctx.lineTo(tx, y0 + ih); ctx.stroke(); }
+      for (let ty = y0; ty <= y0 + ih; ty += tile) { ctx.beginPath(); ctx.moveTo(x0, ty); ctx.lineTo(x0 + iw, ty); ctx.stroke(); }
+    }
+    if (ub.kind === 'igreja') {
+      // Carpete do corredor central até o altar
+      ctx.fillStyle = '#6e2a2e';
+      ctx.fillRect(x0 + iw * 0.42, y0 + ih * 0.3, iw * 0.16, ih * 0.7);
+      ctx.strokeStyle = 'rgba(216,190,120,0.7)';
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(x0 + iw * 0.42, y0 + ih * 0.3, iw * 0.16, ih * 0.7);
+    }
+    if (ub.kind === 'casa' || ub.kind === 'apartamento') {
+      // Tapete da sala
+      ctx.fillStyle = h01(310) < 0.5 ? '#5e4a5a' : '#4a5a52';
+      ctx.fillRect(x0 + iw * 0.1, y0 + ih * 0.52, iw * 0.34, ih * 0.36);
+      ctx.strokeStyle = 'rgba(230,220,190,0.45)';
+      ctx.strokeRect(x0 + iw * 0.1 + 2, y0 + ih * 0.52 + 2, iw * 0.34 - 4, ih * 0.36 - 4);
+    }
+
+    // --- Móvel por tipo (antes das paredes, para parede cobrir encosto) ---
+    const box = (x: number, y: number, w: number, h: number, fill: string, edge = 'rgba(20,16,12,0.55)') => {
+      ctx.fillStyle = 'rgba(10,8,6,0.35)';
+      ctx.fillRect(x + 2, y + 2.5, w, h);
+      ctx.fillStyle = fill;
+      ctx.fillRect(x, y, w, h);
+      ctx.strokeStyle = edge;
+      ctx.lineWidth = 0.9;
+      ctx.strokeRect(x, y, w, h);
+    };
+    const bed = (x: number, y: number, w: number, h: number, blanket: string) => {
+      box(x, y, w, h, '#c9c2b2');
+      ctx.fillStyle = blanket;
+      ctx.fillRect(x, y + h * 0.34, w, h * 0.66);
+      ctx.fillStyle = '#e8e2d2';
+      ctx.fillRect(x + 2, y + 2, w - 4, h * 0.24); // travesseiro
+    };
+    const table = (x: number, y: number, w: number, h: number) => {
+      box(x, y, w, h, '#6b4e32');
+      ctx.fillStyle = 'rgba(255,235,200,0.18)';
+      ctx.fillRect(x + 1.5, y + 1.5, w - 3, 2.5);
+    };
+    if (ub.kind === 'casa' || ub.kind === 'apartamento') {
+      // Sala: sofá, mesa de centro, TV na parede sul
+      box(x0 + iw * 0.08, y0 + ih * 0.46, iw * 0.36, 11, h01(311) < 0.5 ? '#5a6a72' : '#72604e');
+      ctx.fillStyle = 'rgba(255,255,255,0.14)';
+      for (let i = 1; i < 3; i++) ctx.fillRect(x0 + iw * 0.08 + (iw * 0.36 * i) / 3, y0 + ih * 0.46 + 1, 1.2, 9);
+      table(x0 + iw * 0.16, y0 + ih * 0.68, iw * 0.2, 9);
+      box(x0 + iw * 0.12, y0 + ih - 7, iw * 0.28, 4.5, '#1c1e22'); // TV
+      // Quarto: cama de casal + guarda-roupa
+      bed(x0 + iw * 0.56, y0 + 5, iw * 0.3, ih * 0.42, h01(312) < 0.5 ? '#7a4a4a' : '#4a5e7a');
+      box(x0 + iw * 0.88, y0 + 5, iw * 0.1, ih * 0.44, '#5c4630');
+      // Cozinha: bancada em L, geladeira, fogão, mesa de jantar
+      box(x0 + 4, y0 + 4, iw * 0.4, 9, '#9a948a');
+      box(x0 + 4, y0 + 4, 9, ih * 0.3, '#9a948a');
+      box(x0 + iw * 0.36, y0 + 3, 11, 11, '#c8ccc8'); // geladeira
+      ctx.fillStyle = '#2a2a2a';
+      for (const [bx, by] of [[0, 0], [1, 0], [0, 1], [1, 1]] as const)
+        { ctx.beginPath(); ctx.arc(x0 + 9 + bx * 5, y0 + 7 + by * 5, 1.9, 0, Math.PI * 2); ctx.fill(); }
+      table(x0 + iw * 0.58, y0 + ih * 0.62, iw * 0.24, ih * 0.2);
+      ctx.fillStyle = '#54402a';
+      for (let i = 0; i < 4; i++)
+        ctx.fillRect(x0 + iw * 0.58 + (i % 2) * iw * 0.24 - 3, y0 + ih * 0.62 + Math.floor(i / 2) * ih * 0.2 - 2, 6, 5);
+      // Banheiro: vaso + box de chuveiro
+      box(x0 + iw * 0.9, y0 + ih * 0.6, iw * 0.09, ih * 0.3, 'rgba(170,200,205,0.55)');
+      ctx.fillStyle = '#e2e2da';
+      ctx.beginPath(); ctx.ellipse(x0 + iw * 0.83, y0 + ih * 0.68, 4, 5.5, 0, 0, Math.PI * 2); ctx.fill();
+    } else if (ub.kind === 'mercado') {
+      // Gôndolas em fileiras com produtos coloridos + balcão/caixa
+      for (let r = 0; r < 3; r++) {
+        const gy = y0 + ih * (0.16 + r * 0.26);
+        box(x0 + iw * 0.08, gy, iw * 0.62, 10, '#7d7a72');
+        const cols = ['#b8543e', '#d4a03c', '#5e8a4a', '#4a6a9a', '#c9c2b2', '#8a4a6a'];
+        for (let i = 0; i < 12; i++) {
+          ctx.fillStyle = cols[(i + r * 2 + ub.id) % cols.length];
+          ctx.fillRect(x0 + iw * 0.08 + 3 + i * (iw * 0.62 - 6) / 12, gy + 2, (iw * 0.62 - 6) / 12 - 1.6, 6);
+        }
+      }
+      box(x0 + iw * 0.76, y0 + ih * 0.62, iw * 0.2, 12, '#6b4e32'); // caixa
+      box(x0 + iw * 0.78, y0 + ih * 0.1, iw * 0.18, ih * 0.3, '#a8b4b8'); // geladeira expositora
+      ctx.fillStyle = 'rgba(190,220,230,0.5)';
+      ctx.fillRect(x0 + iw * 0.78 + 2, y0 + ih * 0.1 + 2, iw * 0.18 - 4, ih * 0.3 - 4);
+    } else if (ub.kind === 'escola') {
+      // Quadro-negro na parede norte + carteiras em grade
+      box(x0 + iw * 0.18, y0 + 3, iw * 0.64, 7, '#2e4038');
+      ctx.strokeStyle = 'rgba(240,240,230,0.5)';
+      ctx.lineWidth = 0.8;
+      for (let i = 0; i < 3; i++) {
+        ctx.beginPath();
+        ctx.moveTo(x0 + iw * 0.22, y0 + 5 + i * 2);
+        ctx.lineTo(x0 + iw * (0.5 + h01(320 + i) * 0.25), y0 + 5 + i * 2);
+        ctx.stroke();
+      }
+      table(x0 + iw * 0.42, y0 + ih * 0.16, iw * 0.16, 8); // mesa do professor
+      for (let r = 0; r < 3; r++)
+        for (let c = 0; c < 4; c++) {
+          const dx = x0 + iw * (0.1 + c * 0.22);
+          const dy = y0 + ih * (0.34 + r * 0.22);
+          box(dx, dy, 13, 8, '#8a6a44');
+          ctx.fillStyle = '#54402a';
+          ctx.fillRect(dx + 2, dy + 9.5, 9, 4); // cadeira
+          if (h01(330 + r * 4 + c) < 0.5) { ctx.fillStyle = '#c9c2b2'; ctx.fillRect(dx + 3, dy + 2, 6, 4); }
+        }
+    } else if (ub.kind === 'posto_saude') {
+      // Macas/leitos, armário de remédios, mesa de triagem
+      for (let i = 0; i < 3; i++)
+        bed(x0 + iw * (0.08 + i * 0.3), y0 + 6, iw * 0.22, ih * 0.4, '#7a9aa8');
+      box(x0 + iw * 0.08, y0 + ih * 0.62, iw * 0.3, 10, '#c8ccc8');
+      ctx.fillStyle = '#b01e1e';
+      ctx.fillRect(x0 + iw * 0.2, y0 + ih * 0.62 + 2, 6, 2); ctx.fillRect(x0 + iw * 0.2 + 2, y0 + ih * 0.62 + 0.5, 2, 5);
+      table(x0 + iw * 0.58, y0 + ih * 0.66, iw * 0.26, 10);
+      box(x0 + iw * 0.88, y0 + ih * 0.55, iw * 0.1, ih * 0.36, '#9aa8a8'); // armário
+    } else if (ub.kind === 'igreja') {
+      // Altar ao norte + bancos em duas alas
+      box(x0 + iw * 0.34, y0 + 5, iw * 0.32, 12, '#d8d2c2');
+      ctx.fillStyle = '#8a6a34';
+      ctx.fillRect(x0 + iw * 0.485, y0 + 7, 3, 8); ctx.fillRect(x0 + iw * 0.485 - 3, y0 + 9, 9, 2.5);
+      for (let r = 0; r < 4; r++)
+        for (const side of [0.08, 0.6] as const)
+          box(x0 + iw * side, y0 + ih * (0.34 + r * 0.16), iw * 0.32, 7, '#5c4630');
+    }
+
+    // --- Paredes internas com vão de porta (topo claro, sombra SE) ---
+    const wall = (x: number, y: number, w: number, h: number) => {
+      ctx.fillStyle = 'rgba(10,8,6,0.4)';
+      ctx.fillRect(x + 2, y + 2.5, w, h);
+      ctx.fillStyle = '#cfc6b4';
+      ctx.fillRect(x, y, w, h);
+      ctx.fillStyle = 'rgba(255,246,220,0.75)';
+      ctx.fillRect(x, y, w, Math.min(2, h));
+      if (w > h) ctx.fillRect(x, y, 2, h); else ctx.fillRect(x, y, w, 2);
+      ctx.strokeStyle = 'rgba(40,34,26,0.65)';
+      ctx.lineWidth = 0.8;
+      ctx.strokeRect(x, y, w, h);
+    };
+    if (ub.kind === 'casa' || ub.kind === 'apartamento') {
+      const vx = x0 + iw * 0.52;
+      wall(vx, y0, 4, ih * 0.34);
+      wall(vx, y0 + ih * 0.46, 4, ih * 0.54); // vão entre 0,34 e 0,46
+      wall(x0, y0 + ih * 0.42, iw * 0.34, 4);
+      wall(x0 + iw * 0.44, y0 + ih * 0.42, iw * 0.08, 4);
+      wall(x0 + iw * 0.78, y0 + ih * 0.54, 4, ih * 0.46);
+      // Porta entreaberta no vão principal
+      ctx.strokeStyle = '#4a3826';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(vx + 2, y0 + ih * 0.34);
+      ctx.lineTo(vx + 2 + iw * 0.09, y0 + ih * 0.42);
+      ctx.stroke();
+    } else if (ub.kind === 'mercado' || ub.kind === 'escola' || ub.kind === 'posto_saude') {
+      const vx = x0 + iw * 0.72;
+      wall(vx, y0, 4, ih * 0.4);
+      wall(vx, y0 + ih * 0.52, 4, ih * 0.48);
+    }
+    // Parede externa interna: sombra ao pé das paredes sul/leste
+    ctx.fillStyle = 'rgba(15,12,9,0.35)';
+    ctx.fillRect(x0, y0 + ih - 5, iw, 5);
+    ctx.fillRect(x0 + iw - 5, y0, 5, ih);
+    ctx.fillStyle = 'rgba(255,246,220,0.5)';
+    ctx.fillRect(x0, y0, iw, 2.5);
+    ctx.fillRect(x0, y0, 2.5, ih);
+
+    // --- Luz entrando pelas janelas (sol NW -> feixe para SE) ---
+    const openings = this.urbanOpenings(ub);
+    ctx.fillStyle = 'rgba(255,226,160,0.16)';
+    for (const op of openings) {
+      if (op.side === 'south') {
+        ctx.beginPath();
+        ctx.moveTo(op.x - 6, y0 + ih);
+        ctx.lineTo(op.x + 6, y0 + ih);
+        ctx.lineTo(op.x + 6 + ih * 0.34, y0 + ih * 0.42);
+        ctx.lineTo(op.x - 6 + ih * 0.34, y0 + ih * 0.42);
+        ctx.closePath(); ctx.fill();
+      } else if (op.side === 'east') {
+        ctx.beginPath();
+        ctx.moveTo(x0 + iw, op.y - 5);
+        ctx.lineTo(x0 + iw, op.y + 5);
+        ctx.lineTo(x0 + iw * 0.55, op.y + 5 + ih * 0.2);
+        ctx.lineTo(x0 + iw * 0.55, op.y - 5 + ih * 0.2);
+        ctx.closePath(); ctx.fill();
+      }
+    }
+    // Poeira/desgaste: manchas, entulho se danificado
+    for (let i = 0; i < 5; i++) {
+      ctx.fillStyle = 'rgba(40,32,22,0.16)';
+      this.blobPath(ctx, x0 + h01(340 + i) * iw, y0 + h01(350 + i) * ih, 8 + h01(360 + i) * 14, 6 + h01(370 + i) * 9, ub.id * 31 + i, 0.4);
+      ctx.fill();
+    }
+    if (damaged) {
+      for (let i = 0; i < 9; i++) {
+        ctx.fillStyle = i % 2 ? '#6a6258' : '#4c463e';
+        ctx.fillRect(x0 + h01(380 + i) * (iw - 10), y0 + h01(390 + i) * (ih - 8), 4 + h01(400 + i) * 7, 3 + h01(410 + i) * 5);
+      }
+      ctx.strokeStyle = 'rgba(25,20,15,0.55)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(x0 + iw * 0.2, y0);
+      ctx.lineTo(x0 + iw * 0.38, y0 + ih * 0.4);
+      ctx.lineTo(x0 + iw * 0.3, y0 + ih * 0.75);
+      ctx.stroke();
+    }
     ctx.restore();
   }
 
@@ -2702,21 +2971,10 @@ export class RTSRenderer {
       }
     }
 
-    // Interior floor + partitions, revealed by the cutaway roof
+    // Interior completo (rodada Q), revelado quando o telhado some ao
+    // guarnecer: cômodos, móvel por tipo, luz de janela e desgaste.
     if (roofAlpha < 1) {
-      ctx.fillStyle = ub.kind === 'casa' ? '#6e5a42' : '#5d5a52';
-      ctx.fillRect(-hw + 3, -hh + 3, roofW - 6, roofH - 6);
-      ctx.strokeStyle = 'rgba(30, 26, 20, 0.35)';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(-hw + roofW * 0.45, -hh + 3);
-      ctx.lineTo(-hw + roofW * 0.45, -hh + roofH * 0.62);
-      ctx.lineTo(-hw + 3, -hh + roofH * 0.62);
-      ctx.moveTo(-hw + roofW * 0.45, -hh + roofH * 0.4);
-      ctx.lineTo(eastX - 3, -hh + roofH * 0.4);
-      ctx.stroke();
-      // No furniture: the cutaway only hints at rooms, the building
-      // keeps reading as a volume with a roof, not a floor plan.
+      this.paintUrbanInterior(ctx, ub, roofW, roofH, h01, damaged);
     }
 
     // Cornice shadow line under the eave, floor band and plinth: the
@@ -2741,8 +2999,8 @@ export class RTSRenderer {
 
     // --- South facade: door, windows, shutters/AC/balconies, signs ---
     const openings = this.urbanOpenings(ub);
-    const winW = ub.kind === 'apartamento' ? 10.5 : 10;
-    const winH = ub.kind === 'apartamento' ? 14 : 13;
+    const winW = ub.kind === 'apartamento' ? 14 : 13;
+    const winH = ub.kind === 'apartamento' ? 19 : 17;
     const paintWindow = (x: number, y: number, w: number, h: number, broken: boolean) => {
       ctx.fillStyle = '#cdc7b8';
       ctx.fillRect(x - w * 0.5 - 1, y - h * 0.5 - 1, w + 2, h + 2);

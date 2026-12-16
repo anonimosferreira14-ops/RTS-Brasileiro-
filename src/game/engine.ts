@@ -3069,8 +3069,10 @@ export class RTSGameEngine {
           for (let wi = 0; wi < aliveSoldiers.length; wi++) {
             const sol = aliveSoldiers[wi];
             sol.recoilTimer = Math.max(0, sol.recoilTimer - dt);
-            sol.x = ub.x + ((wi % 3) - 1) * (ub.width * 0.25);
-            sol.y = ub.y + (wi < 3 ? -ub.height * 0.16 : ub.height * 0.22);
+            // Rodada Q: espalhados pelos cômodos (interior NW do footprint),
+            // visíveis no cutaway e perto das aberturas sul/leste.
+            sol.x = ub.x + ((wi % 5) - 2) * (ub.width * 0.17);
+            sol.y = ub.y + (wi < 5 ? -ub.height * 0.26 : ub.height * 0.02);
             sol.inCover = true;
             sol.trenchFlood = 0;
             sol.inTrench = false;
