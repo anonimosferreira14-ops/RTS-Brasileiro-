@@ -2137,18 +2137,18 @@ export class RTSRenderer {
   private urbanShadowHeight(ub: UrbanBuilding): number {
     switch (ub.kind) {
       case 'apartamento':
-        return 54;
+        return 72;
       case 'igreja':
-        return 46;
+        return 60;
       case 'mercado':
       case 'escola':
-        return 38;
+        return 50;
       case 'posto_saude':
-        return 34;
+        return 46;
       case 'praca':
         return 5;
       default:
-        return 30;
+        return 42;
     }
   }
 
@@ -2523,11 +2523,19 @@ export class RTSRenderer {
     const eastX = hw - eastW;
 
     // Sidewalk apron
-    ctx.fillStyle = '#5e5f5a';
-    ctx.fillRect(-hw - 4, -hh - 4, ub.width + 8, ub.height + 8);
-    ctx.strokeStyle = 'rgba(22, 22, 20, 0.45)';
+    ctx.fillStyle = '#66675f';
+    ctx.fillRect(-hw - 7, -hh - 7, ub.width + 14, ub.height + 14);
+    ctx.strokeStyle = 'rgba(22, 22, 20, 0.5)';
     ctx.lineWidth = 1;
-    ctx.strokeRect(-hw - 4, -hh - 4, ub.width + 8, ub.height + 8);
+    ctx.strokeRect(-hw - 7, -hh - 7, ub.width + 14, ub.height + 14);
+    // Calçada com juntas e meio-fio claro no lado do sol
+    ctx.strokeStyle = 'rgba(30, 30, 26, 0.35)';
+    for (let jx = -hw + 14; jx < hw; jx += 16) {
+      ctx.beginPath(); ctx.moveTo(jx, hh + 1); ctx.lineTo(jx, hh + 7); ctx.stroke();
+    }
+    ctx.fillStyle = 'rgba(226, 214, 182, 0.35)';
+    ctx.fillRect(-hw - 7, -hh - 7, ub.width + 14, 2);
+    ctx.fillRect(-hw - 7, -hh - 7, 2, ub.height + 14);
 
     // Walls: base colour everywhere, south in light shade, east darker
     ctx.fillStyle = ub.wallColor;
@@ -2605,8 +2613,8 @@ export class RTSRenderer {
 
     // --- South facade: door, windows, shutters/AC/balconies, signs ---
     const openings = this.urbanOpenings(ub);
-    const winW = ub.kind === 'apartamento' ? 9 : 8.5;
-    const winH = ub.kind === 'apartamento' ? 10 : 9;
+    const winW = ub.kind === 'apartamento' ? 10.5 : 10;
+    const winH = ub.kind === 'apartamento' ? 14 : 13;
     const paintWindow = (x: number, y: number, w: number, h: number, broken: boolean) => {
       ctx.fillStyle = '#cdc7b8';
       ctx.fillRect(x - w * 0.5 - 1, y - h * 0.5 - 1, w + 2, h + 2);
@@ -2783,8 +2791,18 @@ export class RTSRenderer {
       ctx.beginPath();
       ctx.rect(rx, ry, roofW, roofH);
       ctx.clip();
-      ctx.strokeStyle = 'rgba(32, 14, 10, 0.34)';
+      // Águas laterais (telhado de 4 águas) mais escuras que as principais
+      ctx.fillStyle = 'rgba(46, 20, 12, 0.45)';
+      ctx.beginPath();
+      ctx.moveTo(rx, ry); ctx.lineTo(rx + roofW * 0.2, ridgeY); ctx.lineTo(rx, southY); ctx.closePath(); ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(eastX, ry); ctx.lineTo(eastX - roofW * 0.2, ridgeY); ctx.lineTo(eastX, southY); ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = 'rgba(32, 14, 10, 0.3)';
       ctx.lineWidth = 1;
+      for (let ty = ry + 6; ty < southY; ty += 6) {
+        ctx.beginPath(); ctx.moveTo(rx, ty); ctx.lineTo(eastX, ty); ctx.stroke();
+      }
+      ctx.strokeStyle = 'rgba(32, 14, 10, 0.34)';
       for (let tx = rx + 5; tx < eastX; tx += 7) {
         ctx.beginPath();
         ctx.moveTo(tx, ry);
@@ -2839,19 +2857,41 @@ export class RTSRenderer {
       ctx.fillRect(rx, ry, roofW, roofH);
       ctx.fillStyle = 'rgba(24, 22, 18, 0.22)';
       ctx.fillRect(rx, ry, roofW, roofH);
-      if (ub.kind === 'mercado' || ub.kind === 'escola') {
-        ctx.strokeStyle = 'rgba(18, 22, 26, 0.4)';
-        ctx.lineWidth = 1;
-        for (let ly = ry + 6; ly < southY; ly += 7) {
-          ctx.beginPath();
-          ctx.moveTo(rx, ly);
-          ctx.lineTo(eastX, ly);
-          ctx.stroke();
+      // Laje com juntas espaçadas e caixas de ar/claraboia: sem grade densa
+      // (print 15/12: mercado/escola liam como galpão gradeado chapado).
+      ctx.strokeStyle = 'rgba(18, 22, 26, 0.32)';
+      ctx.lineWidth = 1;
+      for (let ly = ry + 16; ly < southY - 4; ly += 17) {
+        ctx.beginPath(); ctx.moveTo(rx + 4, ly); ctx.lineTo(eastX - 4, ly); ctx.stroke();
+      }
+      for (let lx = rx + 20; lx < eastX - 6; lx += 24) {
+        ctx.beginPath(); ctx.moveTo(lx, ry + 4); ctx.lineTo(lx, southY - 4); ctx.stroke();
+      }
+      if (ub.kind === 'mercado' || ub.kind === 'escola' || ub.kind === 'posto_saude') {
+        for (let i = 0; i < 3; i++) {
+          const bx = rx + 10 + h01(200 + i) * Math.max(8, roofW - 34);
+          const by = ry + 8 + h01(210 + i) * Math.max(6, roofH - 26);
+          ctx.fillStyle = 'rgba(10, 10, 8, 0.35)';
+          ctx.fillRect(bx + 3, by + 4, 15, 10);
+          ctx.fillStyle = '#9aa0a2';
+          ctx.fillRect(bx, by, 15, 10);
+          ctx.fillStyle = '#c3c8c6';
+          ctx.fillRect(bx, by, 15, 3);
+          ctx.strokeStyle = '#565b58';
+          ctx.strokeRect(bx, by, 15, 10);
+          ctx.beginPath(); ctx.arc(bx + 7.5, by + 6, 3.2, 0, Math.PI * 2); ctx.stroke();
         }
       }
       ctx.strokeStyle = '#3d3f3c';
       ctx.lineWidth = 2.4;
       ctx.strokeRect(rx + 2.5, ry + 2.5, roofW - 5, roofH - 5);
+      // Platibanda com volume: topo claro NW, sombra interna SE
+      ctx.fillStyle = 'rgba(232, 220, 192, 0.5)';
+      ctx.fillRect(rx, ry, roofW, 3);
+      ctx.fillRect(rx, ry, 3, roofH);
+      ctx.fillStyle = 'rgba(10, 10, 8, 0.42)';
+      ctx.fillRect(rx, southY - 3, roofW, 3);
+      ctx.fillRect(eastX - 3, ry, 3, roofH);
       ctx.fillStyle = 'rgba(28, 26, 23, 0.3)';
       this.blobPath(ctx, rx + roofW * 0.3, ry + roofH * 0.6, roofW * 0.22, roofH * 0.2, ub.id * 17, 0.4);
       ctx.fill();

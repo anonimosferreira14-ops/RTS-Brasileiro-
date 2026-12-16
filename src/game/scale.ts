@@ -62,13 +62,17 @@ export function vehicleVisualDims(cls: string): { len: number; wid: number; turr
 
 /** Fachada comprimida por tipo (unidades de mundo), sem esconder tropa. */
 export const BUILDING_FACADE: Record<string, { facadeH: number; eastW: number }> = {
-  casa: { facadeH: 20, eastW: 12 },
-  apartamento: { facadeH: 30, eastW: 16 },
-  mercado: { facadeH: 23, eastW: 13 },
-  posto_saude: { facadeH: 23, eastW: 13 },
-  igreja: { facadeH: 26, eastW: 14 },
+  // Fachada sul ~0,8x a altura visual do soldado (38,5): porta/janela leem
+  // em escala humana sem o prédio esconder a tropa atrás (print 15/12 22:38:
+  // fachada de 20 fazia a porta mais baixa que o soldado).
+  casa: { facadeH: 30, eastW: 16 },
+  apartamento: { facadeH: 42, eastW: 20 },
+  mercado: { facadeH: 34, eastW: 17 },
+  escola: { facadeH: 34, eastW: 17 },
+  posto_saude: { facadeH: 34, eastW: 17 },
+  igreja: { facadeH: 38, eastW: 18 },
 };
-export const BUILDING_FACADE_DEFAULT = { facadeH: 23, eastW: 13 };
+export const BUILDING_FACADE_DEFAULT = { facadeH: 32, eastW: 16 };
 
 /** Copa máxima menor que casa (66 de largura). */
 export const TREE_SPRITE_SIZE = 128;
