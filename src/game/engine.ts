@@ -158,6 +158,17 @@ export class RTSGameEngine {
     playerAirSightings: 0,
     lastAttackLane: 'north' as 'north' | 'south',
     scoutSentAt: -99,
+    // Recon-before-assault cycle: the AI must look at an objective with a
+    // scout/FPV patrol (honest fog) before committing the main force.
+    reconState: 'none' as 'none' | 'scouting',
+    reconScoutId: null as number | null,
+    reconObjectiveX: 0,
+    reconObjectiveY: 0,
+    reconStartedAt: -99,
+    reconDeadline: -99,
+    lastReconAt: -999,
+    lastReconX: 0,
+    lastReconY: 0,
   };
 
   public westBase = { ...WEST_BASE };
@@ -1314,6 +1325,13 @@ export class RTSGameEngine {
         inTrench: false,
         floodExposure: 0,
         suppressed: 0,
+        crouched: false,
+        brokenTimer: 0,
+        fallBackTimer: 0,
+        fallBackCooldown: 0,
+        evacPatientId: null,
+        evacTargetX: null,
+        evacTargetY: null,
         coverTargetX: null,
         coverTargetY: null,
         coverDecisionTimer: idx * 0.07, // stagger cover decisions across the squad
@@ -1370,6 +1388,8 @@ export class RTSGameEngine {
       garrisonDoorX: x,
       garrisonDoorY: y,
       garrisonTransitionTimer: 0,
+      garrisonQueue: [],
+      garrisonDoorCooldown: 0,
       embarkedVehicleId: null,
       smokeCooldown: 0,
       digProgress: 0,
@@ -1779,7 +1799,10 @@ export class RTSGameEngine {
     }
   }
 
-  private ungarrisonSquad(sq: Squad) {
+  // Leaving a building is a file through the door, one man at a time:
+  // the queue waits inside, the head crosses, the rest shuffle up. Only
+  // surrender / a collapsed building scatter instantly (instant=true).
+  private ungarrisonSquad(sq: Squad, instant = false) {
     if (sq.garrisonId === null) return;
     const ub = this.urbanBuildings.find((u) => u.id === sq.garrisonId);
     if (ub) {
@@ -1793,13 +1816,29 @@ export class RTSGameEngine {
       sq.targetY = exitY + 10;
       sq.garrisonDoorX = doorX;
       sq.garrisonDoorY = doorY;
-      sq.garrisonTransition = 'exiting';
-      sq.garrisonTransitionTimer = 0.6;
-      for (let i = 0; i < sq.soldiers.length; i++) {
-        if (sq.soldiers[i].state === 'alive') {
-          sq.soldiers[i].x = doorX + ((i % 3) - 1) * 7;
-          sq.soldiers[i].y = doorY + (i * 2.5);
-          sq.soldiers[i].action = 'exiting';
+      if (instant) {
+        sq.garrisonTransition = 'exiting';
+        sq.garrisonTransitionTimer = 0.6;
+        sq.garrisonQueue = [];
+        for (let i = 0; i < sq.soldiers.length; i++) {
+          if (sq.soldiers[i].state === 'alive') {
+            sq.soldiers[i].x = doorX + ((i % 3) - 1) * 7;
+            sq.soldiers[i].y = doorY + i * 2.5;
+            sq.soldiers[i].action = 'exiting';
+          }
+        }
+      } else {
+        // Nearest the door leaves first; everyone keeps his interior slot
+        // until his turn, so nobody stacks on the threshold.
+        sq.garrisonQueue = sq.soldiers
+          .filter((sol) => sol.state === 'alive')
+          .sort((a, b) => Math.hypot(a.x - doorX, a.y - doorY) - Math.hypot(b.x - doorX, b.y - doorY))
+          .map((sol) => sol.id);
+        sq.garrisonTransition = 'exiting';
+        sq.garrisonTransitionTimer = 0;
+        sq.garrisonDoorCooldown = 0;
+        for (const sol of sq.soldiers) {
+          if (sol.state === 'alive') sol.action = 'exiting';
         }
       }
     }
@@ -2848,7 +2887,7 @@ export class RTSGameEngine {
 
       // Surrendered squad: kneel, raise weapons, wave white flag, can be captured/escorted or escape
       if (sq.surrendered) {
-        if (sq.garrisonId !== null) this.ungarrisonSquad(sq);
+        if (sq.garrisonId !== null) this.ungarrisonSquad(sq, true);
         // Incapacitated prisoners without medical help still die on the same clock
         for (const dSol of sq.soldiers) {
           if (dSol.state !== 'downed') continue;
@@ -3013,6 +3052,13 @@ export class RTSGameEngine {
           Math.hypot(b.x - sq.x, b.y - sq.y) < 265
       );
       const enemyNear = this.findNearestGroundEnemy(sq.team, sq.x, sq.y, 260);
+      // Wider threat picture for individual decisions (cover side, breaking,
+      // medic evacuation) — only paid for when somebody is actually under fire.
+      const squadThreat =
+        enemyNear ??
+        (aliveSoldiers.some((s) => s.suppressed > 0.12)
+          ? this.findNearestGroundEnemy(sq.team, sq.x, sq.y, 480)
+          : null);
       if (nearSupplyHub) {
         sq.ammo = Math.min(sq.maxAmmo, sq.ammo + 12 * dt);
       } else if (
@@ -3062,7 +3108,7 @@ export class RTSGameEngine {
       if (sq.garrisonId !== null) {
         const ub = this.urbanBuildings.find((u) => u.id === sq.garrisonId);
         if (!ub || ub.damageState === 'ruina') {
-          this.ungarrisonSquad(sq);
+          this.ungarrisonSquad(sq, true); // collapsed: scatter, no door file
         } else {
           sq.x = ub.x;
           sq.y = ub.y;
@@ -3078,18 +3124,102 @@ export class RTSGameEngine {
             sol.inTrench = false;
             sol.floodExposure = Math.max(0, sol.floodExposure - dt * 0.6);
             sol.action = 'garrisoning';
+            sol.crouched = sol.suppressed > 0.5;
             this.updateSoldierCombat(sq, sol, dt, true);
           }
           continue;
         }
       }
 
-      // Exiting doorway transition timer
+      // Exiting: file through the door one man at a time. The queue waits
+      // inside (under the roof), the head crosses to the exit point, men
+      // already out take a slot south of the door and can fire. A pending
+      // order (move/attack set after ungarrison) only starts once the
+      // last man is out — the squad never teleports through the wall.
       if (sq.garrisonTransition === 'exiting') {
-        sq.garrisonTransitionTimer -= dt;
-        if (sq.garrisonTransitionTimer <= 0) {
+        sq.garrisonDoorCooldown = Math.max(0, sq.garrisonDoorCooldown - dt);
+        // Drop dead/downed from the file so it can never jam.
+        sq.garrisonQueue = sq.garrisonQueue.filter((id) =>
+          sq.soldiers.some((sol) => sol.id === id && sol.state === 'alive')
+        );
+        if (sq.garrisonQueue.length === 0 && sq.garrisonTransitionTimer > 0) {
+          // Instant scatter (surrender/ruin): short cosmetic timer only.
+          sq.garrisonTransitionTimer -= dt;
+          if (sq.garrisonTransitionTimer <= 0) sq.garrisonTransition = 'none';
+        } else if (sq.garrisonQueue.length === 0) {
           sq.garrisonTransition = 'none';
+        } else {
+          const doorX = sq.garrisonDoorX;
+          const doorY = sq.garrisonDoorY;
+          let outSlot = 0;
+          for (const sol of aliveSoldiers) {
+            sol.recoilTimer = Math.max(0, sol.recoilTimer - dt);
+            sol.suppressed = Math.max(0, sol.suppressed - dt * 0.35);
+            const qi = sq.garrisonQueue.indexOf(sol.id);
+            if (qi === -1) {
+              // Already out: fan into slots clear of the doorway.
+              const tx = doorX + ((outSlot % 4) - 1.5) * 17;
+              const ty = doorY + 34 + Math.floor(outSlot / 4) * 16;
+              outSlot++;
+              const dx = tx - sol.x;
+              const dy = ty - sol.y;
+              const d = Math.hypot(dx, dy);
+              if (d > 3) {
+                sol.angle = Math.atan2(dy, dx);
+                sol.x += (dx / d) * Math.min(d, 58 * dt);
+                sol.y += (dy / d) * Math.min(d, 58 * dt);
+                sol.walkPhase += dt * 9;
+                sol.action = 'exiting';
+              } else {
+                sol.action = 'idle';
+              }
+              if (sq.stance !== 'furtiva') this.updateSoldierCombat(sq, sol, dt, false);
+              continue;
+            }
+            // In the file: head crosses the threshold, the rest shuffle up
+            // to staging points inside, spaced so nobody stacks.
+            const isHead = qi === 0;
+            const tx = isHead ? doorX : doorX + (qi % 2 === 0 ? -9 : 9);
+            const ty = isHead
+              ? sq.garrisonDoorCooldown > 0
+                ? doorY - 8
+                : doorY + 16
+              : doorY - 12 - qi * 11;
+            const dx = tx - sol.x;
+            const dy = ty - sol.y;
+            const d = Math.hypot(dx, dy);
+            sol.action = 'exiting';
+            if (isHead && sq.garrisonDoorCooldown <= 0 && sol.y > doorY + 6) {
+              // Crossed the threshold: next man may come through.
+              sq.garrisonQueue.shift();
+              sq.garrisonDoorCooldown = 0.28;
+              sol.action = 'idle';
+            } else if (d > 2.5) {
+              // Only the head may pass the doorway line, and only when the
+              // door cooldown has cleared — strictly one at a time.
+              const mayCross = !isHead || sq.garrisonDoorCooldown <= 0 || sol.y > doorY - 4;
+              if (mayCross) {
+                sol.angle = Math.atan2(dy, dx);
+                const spd = isHead ? 88 : 64;
+                sol.x += (dx / d) * Math.min(d, spd * dt);
+                sol.y += (dy / d) * Math.min(d, spd * dt);
+                sol.walkPhase += dt * 10;
+              }
+            } else if (isHead && sq.garrisonDoorCooldown <= 0) {
+              sq.garrisonQueue.shift();
+              sq.garrisonDoorCooldown = 0.28;
+              sol.action = 'idle';
+            }
+          }
+          if (sq.garrisonQueue.length === 0) sq.garrisonTransition = 'none';
+          continue;
         }
+      }
+      // An entering file abandoned by a fresh order dissolves cleanly
+      // instead of leaving the squad stuck in the doorway fade.
+      if (sq.garrisonTransition === 'entering' && sq.order !== 'garrison') {
+        sq.garrisonTransition = 'none';
+        sq.garrisonQueue = [];
       }
 
       // Check embark order arrival
@@ -3120,6 +3250,7 @@ export class RTSGameEngine {
         if (!ub || ub.damageState === 'ruina' || ub.garrisonSquadIds.length > 0) {
           sq.order = 'idle';
           sq.garrisonTransition = 'none';
+          sq.garrisonQueue = [];
           sq.targetBuildingId = null;
         } else {
           const doorX = ub.x;
@@ -3129,25 +3260,66 @@ export class RTSGameEngine {
           sq.targetX = doorX;
           sq.targetY = doorY;
           const distDoor = Math.hypot(sq.x - doorX, sq.y - doorY);
-          if (distDoor < 26) {
+          if (distDoor < 30) {
             if (sq.garrisonTransition !== 'entering') {
               sq.garrisonTransition = 'entering';
-              sq.garrisonTransitionTimer = 0.55;
+              sq.garrisonTransitionTimer = 0;
+              sq.garrisonDoorCooldown = 0;
+              // Nearest the door enters first; the rest form a file behind
+              // him instead of piling onto the threshold together.
+              sq.garrisonQueue = [...aliveSoldiers]
+                .sort((a, b) => Math.hypot(a.x - doorX, a.y - doorY) - Math.hypot(b.x - doorX, b.y - doorY))
+                .map((sol) => sol.id);
             }
-            sq.garrisonTransitionTimer -= dt;
+            sq.garrisonDoorCooldown = Math.max(0, sq.garrisonDoorCooldown - dt);
+            sq.garrisonQueue = sq.garrisonQueue.filter((id) =>
+              sq.soldiers.some((sol) => sol.id === id && sol.state === 'alive')
+            );
+            let insideSlot = 0;
             for (const sol of aliveSoldiers) {
-              sol.action = 'entering';
-              const sdx = doorX - sol.x;
-              const sdy = doorY - 4 - sol.y;
+              sol.recoilTimer = Math.max(0, sol.recoilTimer - dt);
+              sol.suppressed = Math.max(0, sol.suppressed - dt * 0.35);
+              const qi = sq.garrisonQueue.indexOf(sol.id);
+              if (qi === -1) {
+                // Already inside: take an interior slot (same layout the
+                // garrison block uses) and cover the door from within.
+                const wi = insideSlot++;
+                sol.x = ub.x + ((wi % 5) - 2) * (ub.width * 0.17);
+                sol.y = ub.y + (wi < 5 ? -ub.height * 0.26 : ub.height * 0.02);
+                sol.inCover = true;
+                sol.action = 'garrisoning';
+                if (sq.stance !== 'furtiva') this.updateSoldierCombat(sq, sol, dt, true);
+                continue;
+              }
+              const isHead = qi === 0;
+              const tx = isHead ? doorX : doorX + (qi % 2 === 0 ? -9 : 9);
+              const ty = isHead
+                ? sq.garrisonDoorCooldown > 0
+                  ? doorY + 8
+                  : doorY - 14
+                : doorY + 14 + qi * 13;
+              const sdx = tx - sol.x;
+              const sdy = ty - sol.y;
               const sd = Math.hypot(sdx, sdy);
-              if (sd > 2) {
-                sol.angle = Math.atan2(sdy, sdx);
-                sol.x += (sdx / sd) * 52 * dt;
-                sol.y += (sdy / sd) * 52 * dt;
-                sol.walkPhase += dt * 10;
+              sol.action = 'entering';
+              if (isHead && sq.garrisonDoorCooldown <= 0 && sol.y < doorY - 6) {
+                sq.garrisonQueue.shift();
+                sq.garrisonDoorCooldown = 0.28;
+              } else if (sd > 2.5) {
+                const mayCross = !isHead || sq.garrisonDoorCooldown <= 0 || sol.y < doorY + 4;
+                if (mayCross) {
+                  sol.angle = Math.atan2(sdy, sdx);
+                  const spd = isHead ? 88 : 64;
+                  sol.x += (sdx / sd) * Math.min(sd, spd * dt);
+                  sol.y += (sdy / sd) * Math.min(sd, spd * dt);
+                  sol.walkPhase += dt * 10;
+                }
+              } else if (isHead && sq.garrisonDoorCooldown <= 0) {
+                sq.garrisonQueue.shift();
+                sq.garrisonDoorCooldown = 0.28;
               }
             }
-            if (sq.garrisonTransitionTimer <= 0) {
+            if (sq.garrisonQueue.length === 0) {
               sq.garrisonId = ub.id;
               sq.garrisonTransition = 'none';
               ub.garrisonSquadIds.push(sq.id);
@@ -3353,12 +3525,20 @@ export class RTSGameEngine {
       let draggerId: number | null = null;
       let dragPatient: Soldier | null = null;
       if (downedList.length > 0 && sq.order !== 'move') {
-        dragPatient = downedList[0];
+        // Most urgent casualty first, not merely the first in the roster.
+        dragPatient = [...downedList].sort((a, b) => a.downedTimer - b.downedTimer)[0];
         const protector =
           aliveSoldiers.find((s) => s.role !== 'medico' && s.trait === 'protetor_esquadrao') ??
           aliveSoldiers.find((s) => s.role !== 'medico');
-        if (protector && (!medic || Math.hypot(protector.x - dragPatient.x, protector.y - dragPatient.y) < 75)) {
-          draggerId = protector.id;
+        if (protector) {
+          const protDist = Math.hypot(protector.x - dragPatient.x, protector.y - dragPatient.y);
+          const medicDist = medic ? Math.hypot(medic.x - dragPatient.x, medic.y - dragPatient.y) : Infinity;
+          // The medic owns the casualty; a comrade only drags when there is
+          // no medic, or he is right there while the medic is far away —
+          // never two men hauling the same patient in opposite directions.
+          if (!medic || (protDist < 62 && medicDist > 140)) {
+            draggerId = protector.id;
+          }
         }
       }
 
@@ -3386,19 +3566,65 @@ export class RTSGameEngine {
         const sol = sq.soldiers[i];
         if (sol.state !== 'alive') continue;
 
-        // Suppression shakes off slower standing in floodwater.
+        // Suppression shakes off slower standing in floodwater; a man who
+        // broke and is falling back shakes it off faster once moving rearward.
         sol.suppressed = Math.max(
           0,
-          sol.suppressed - dt * (sol.inCover ? 0.62 : 0.35) * (1 - 0.45 * sol.trenchFlood)
+          sol.suppressed -
+            dt * (sol.inCover ? 0.62 : 0.35) * (1 - 0.45 * sol.trenchFlood) *
+              (sol.fallBackTimer > 0 ? 1.7 : 1)
         );
         sol.recoilTimer = Math.max(0, sol.recoilTimer - dt);
         sol.dragTargetId = null;
+        // Suppression changes the body first: past ~60% of his tolerance he
+        // crouches/kneels (renderer pose), moves slower and aims worse
+        // (combat spread/rate/hesitation read the same tolerance).
+        const solTol = this.suppressionTolerance(sol);
+        sol.crouched = sol.suppressed > Math.max(0.3, solTol * 0.6) && sol.fallBackTimer <= 0;
+        sol.fallBackCooldown = Math.max(0, sol.fallBackCooldown - dt);
+        if (sol.fallBackTimer > 0) {
+          sol.fallBackTimer = Math.max(0, sol.fallBackTimer - dt);
+          sol.moral = Math.min(100, sol.moral + 1.6 * dt);
+          sol.brokenTimer = 0;
+        } else if (
+          sol.suppressed > solTol + 0.28 &&
+          sol.moral < 52 &&
+          sol.fallBackCooldown <= 0 &&
+          !sq.isRetreating &&
+          sq.order !== 'move' &&
+          sol.role !== 'medico'
+        ) {
+          // Pinned past tolerance with morale cracking: he breaks on his
+          // own and falls back toward the squad/rear. Nervous recruits go
+          // first; calm veterans hold far longer. Squad retreat (moral<22)
+          // and surrender remain the squad-level outcomes above this.
+          sol.brokenTimer += dt;
+          const breakAfter =
+            sol.trait === 'nervoso' ? 1.3 : sol.trait === 'calmo_sob_fogo' || sol.rank === 'veterano' ? 3.4 : 2.2;
+          if (sol.brokenTimer >= breakAfter) {
+            sol.fallBackTimer = 2.4;
+            sol.fallBackCooldown = 14;
+            sol.brokenTimer = 0;
+            sol.coverTargetX = null;
+            sol.coverTargetY = null;
+            if (sq.team === 'player' && sq.speechTimer <= 0) {
+              sq.speechText = 'Recuando! Cobertura!';
+              sq.speechTimer = 1.8;
+            }
+          }
+        } else {
+          sol.brokenTimer = Math.max(0, sol.brokenTimer - dt * 2);
+        }
 
-        // Medic rescue logic: own squad first, otherwise the nearest
-        // incapacitated friendly within 190px (another squad's medic work).
+        // Medic rescue logic: own squad first (most urgent casualty),
+        // otherwise the nearest incapacitated friendly within 190px.
         // A patient claimed via healingTargetId is not chased by two medics.
+        // Evacuation: a casualty lying in the open under fire is dragged to
+        // cover (or a nearby medical station) before treatment — treating
+        // in the open is only for when he is already covered or critical.
         if (sol.role === 'medico' && sq.order !== 'move') {
-          let patient: Soldier | null = downedList[0] ?? null;
+          let patient: Soldier | null =
+            [...downedList].sort((a, b) => a.downedTimer - b.downedTimer)[0] ?? null;
           if (!patient) {
             let bestDist = 190;
             for (const other of this.squads) {
@@ -3418,48 +3644,130 @@ export class RTSGameEngine {
             }
           }
           if (patient) {
-          sol.healingTargetId = patient.id;
-          const pdx = patient.x - sol.x;
-          const pdy = patient.y - sol.y;
-          const pdist = Math.hypot(pdx, pdy);
-          if (pdist > 14) {
-            sol.angle = Math.atan2(pdy, pdx);
-            const medicSpeed = squadSpeed * 1.25 * (1 - sol.suppressed * 0.35);
-            sol.x += Math.cos(sol.angle) * medicSpeed * dt;
-            sol.y += Math.sin(sol.angle) * medicSpeed * dt;
-            sol.walkPhase += dt * 12;
-            sol.action = 'running';
-          } else {
-            sol.action = 'dragging';
-            sol.dragTargetId = patient.id;
-            const healSpeed = sq.team === 'player' && this.config.philosophy === 'humanitaria' ? 2.0 : 1.0;
-            patient.downedTimer += dt * (1 + healSpeed);
-            if (Math.random() < 0.2) {
-              this.particles.push({
-                x: patient.x,
-                y: patient.y - 6,
-                vx: 0,
-                vy: -14,
-                size: 4,
-                endSize: 2,
-                color: '#4ade80',
-                alpha: 0.9,
-                life: 0.5,
-                maxLife: 0.5,
-                kind: 'heal',
-              });
+            sol.healingTargetId = patient.id;
+            if (sol.evacPatientId !== patient.id) {
+              sol.evacPatientId = patient.id;
+              sol.evacTargetX = null;
+              sol.evacTargetY = null;
             }
-            if (patient.downedTimer >= 15) {
-              patient.state = 'alive';
-              patient.hp = patient.maxHp * 0.65;
-              sol.healingTargetId = null;
-              sq.speechText = 'Ferido resgatado!';
-              sq.speechTimer = 1.6;
+            const pdx = patient.x - sol.x;
+            const pdy = patient.y - sol.y;
+            const pdist = Math.hypot(pdx, pdy);
+            if (pdist > 14) {
+              // Pinned medic: he ducks instead of sprinting across open
+              // ground — unless the casualty is about to bleed out.
+              if (sol.suppressed > solTol + 0.3 && patient.downedTimer > 4) {
+                sol.action = 'idle';
+                sol.crouched = true;
+                continue;
+              }
+              sol.angle = Math.atan2(pdy, pdx);
+              const medicSpeed = squadSpeed * 1.25 * (1 - sol.suppressed * 0.35);
+              sol.x += Math.cos(sol.angle) * medicSpeed * dt;
+              sol.y += Math.sin(sol.angle) * medicSpeed * dt;
+              sol.walkPhase += dt * 12;
+              sol.action = 'running';
+            } else {
+              // At the casualty: pick an evacuation destination once.
+              if (sol.evacTargetX === null && patient.downedTimer > 3.5 && !patient.inCover) {
+                const threatNear =
+                  squadThreat !== null &&
+                  Math.hypot(patient.x - squadThreat.x, patient.y - squadThreat.y) < 320;
+                if (threatNear || sol.suppressed > 0.15) {
+                  const cover = this.findNearestCover(patient.x, patient.y, 150, i, sq.x, sq.y, {
+                    threat: squadThreat,
+                    selfId: sol.id,
+                    team: sq.team,
+                  });
+                  if (cover && Math.hypot(cover.x - patient.x, cover.y - patient.y) > 24) {
+                    sol.evacTargetX = cover.x;
+                    sol.evacTargetY = cover.y;
+                  } else {
+                    // No cover in reach: haul him to a nearby medical
+                    // station instead (its aura revives/heals on arrival).
+                    const station = this.buildings
+                      .filter(
+                        (b) =>
+                          b.team === sq.team &&
+                          b.kind === 'estacao_medica' &&
+                          b.progress >= 100 &&
+                          Math.hypot(b.x - patient.x, b.y - patient.y) < 185
+                      )
+                      .sort(
+                        (a, b) =>
+                          Math.hypot(a.x - patient.x, a.y - patient.y) -
+                          Math.hypot(b.x - patient.x, b.y - patient.y)
+                      )[0];
+                    if (station) {
+                      sol.evacTargetX = station.x;
+                      sol.evacTargetY = station.y + station.height * 0.5 + 18;
+                    }
+                  }
+                }
+              }
+              if (sol.evacTargetX !== null && sol.evacTargetY !== null && patient.downedTimer > 3.5) {
+                // Dragging evacuation: slow, backward, buys the casualty
+                // time but does not stabilize him like treatment does.
+                sol.action = 'dragging';
+                sol.dragTargetId = patient.id;
+                sol.workAnimPhase += dt * 6;
+                patient.downedTimer += dt * 0.5;
+                const cdx = sol.evacTargetX - sol.x;
+                const cdy = sol.evacTargetY - sol.y;
+                const cdist = Math.hypot(cdx, cdy);
+                if (cdist > 12) {
+                  const pull = Math.min(cdist, 30 * dt);
+                  sol.x += (cdx / cdist) * pull;
+                  sol.y += (cdy / cdist) * pull;
+                  patient.x = sol.x - (cdx / cdist) * 10;
+                  patient.y = sol.y - (cdy / cdist) * 10;
+                  sol.angle = Math.atan2(-cdy, -cdx);
+                  sol.walkPhase += dt * 6.5;
+                } else {
+                  sol.evacTargetX = null;
+                  sol.evacTargetY = null;
+                  patient.inCover = true;
+                }
+              } else {
+                sol.evacTargetX = null;
+                sol.evacTargetY = null;
+                sol.action = 'dragging';
+                sol.dragTargetId = patient.id;
+                const healSpeed = sq.team === 'player' && this.config.philosophy === 'humanitaria' ? 2.0 : 1.0;
+                patient.downedTimer += dt * (1 + healSpeed);
+                if (Math.random() < 0.2) {
+                  this.particles.push({
+                    x: patient.x,
+                    y: patient.y - 6,
+                    vx: 0,
+                    vy: -14,
+                    size: 4,
+                    endSize: 2,
+                    color: '#4ade80',
+                    alpha: 0.9,
+                    life: 0.5,
+                    maxLife: 0.5,
+                    kind: 'heal',
+                  });
+                }
+                if (patient.downedTimer >= 15) {
+                  patient.state = 'alive';
+                  patient.hp = patient.maxHp * 0.65;
+                  patient.crouched = false;
+                  patient.brokenTimer = 0;
+                  sol.healingTargetId = null;
+                  sol.evacPatientId = null;
+                  sq.speechText = 'Ferido resgatado!';
+                  sq.speechTimer = 1.6;
+                }
+              }
             }
-          }
-          continue;
+            continue;
           }
           sol.healingTargetId = null;
+          sol.evacPatientId = null;
+          sol.evacTargetX = null;
+          sol.evacTargetY = null;
         }
 
         if (sol.role === 'medico' && sq.order === 'move') sol.healingTargetId = null;
@@ -3542,36 +3850,69 @@ export class RTSGameEngine {
           desiredY = pushed.y;
         }
 
+        const prevInCover = sol.inCover;
         sol.inCover = false;
         sol.directionalCover = 0;
 
-        // Autonomous cover seeking: a stationary/in-position soldier under
-        // fire moves to nearby cover on his own (trench, building wall,
-        // sandbag post, barricade). Never while a movement order is actively
-        // marching the squad, and never far from the squad position (leash).
-        // The choice is cached and re-decided on a staggered ~0.55s tick.
+        // Autonomous cover seeking, fine-grained per soldier: he picks his
+        // own nearby cover (trench, wall, sandbag post, barricade) inside
+        // the squad order — on the shielded side of the threat, without
+        // stealing a teammate's exact spot (reservation in findNearestCover),
+        // leashed to the squad. Stationary/in-position men seek freely;
+        // a man marching under heavy fire veers to cover beside his slot
+        // without abandoning the advance; a plain move order is obeyed.
         sol.coverDecisionTimer -= dt;
-        if (isMoving || activeWorkBuilding || activeWorkTrench) {
+        const underFire = sol.suppressed > 0.12;
+        const veerToCover =
+          isMoving &&
+          sq.order === 'attack_move' &&
+          !sq.isRetreating &&
+          sol.suppressed > Math.max(0.45, solTol);
+        if ((isMoving && !veerToCover) || activeWorkBuilding || activeWorkTrench || sol.fallBackTimer > 0) {
           sol.coverTargetX = null;
           sol.coverTargetY = null;
         } else {
           if (sol.coverDecisionTimer <= 0) {
-            sol.coverDecisionTimer = 0.55;
-            const underFire = sol.suppressed > 0.12;
-            // Already settled in cover: hold the position instead of
-            // drifting back to formation between bursts of fire.
+            sol.coverDecisionTimer = veerToCover ? 0.35 : 0.55;
+            // Already settled in cover: hold instead of drifting back to
+            // formation between bursts; already covered at his slot (in a
+            // trench/wall the squad was ordered into): don't leave it.
             const settled =
-              !underFire &&
               sol.coverTargetX !== null &&
               sol.coverTargetY !== null &&
               Math.hypot(sol.x - sol.coverTargetX, sol.y - sol.coverTargetY) < 24;
-            if (!settled) {
-            const seekRadius = underFire
-              ? 95 + sol.suppressed * 55 + (sol.trait === 'nervoso' ? 20 : 0)
-              : 42;
-            const cover = this.findNearestCover(desiredX, desiredY, seekRadius, i, sq.x, sq.y);
-            sol.coverTargetX = cover ? cover.x : null;
-            sol.coverTargetY = cover ? cover.y : null;
+            const coveredAtSlot =
+              prevInCover &&
+              sol.coverTargetX === null &&
+              Math.hypot(sol.x - desiredX, sol.y - desiredY) < 26;
+            if (!settled && !coveredAtSlot) {
+              const roleBias =
+                sol.role === 'sniper' || sol.role === 'mg' || sol.role === 'rocket' || sol.role === 'rebelde_rpg'
+                  ? 25
+                  : sol.role === 'medico'
+                  ? -15
+                  : 0;
+              const seekRadius = veerToCover
+                ? 62
+                : underFire
+                ? 95 + sol.suppressed * 55 + (sol.trait === 'nervoso' ? 20 : 0) + roleBias
+                : 42 + roleBias;
+              const cover = this.findNearestCover(desiredX, desiredY, seekRadius, i, sq.x, sq.y, {
+                threat: squadThreat,
+                selfId: sol.id,
+                team: sq.team,
+                preferTrench:
+                  sol.trait === 'veterano_trincheira' || sol.role === 'mg' || sol.role === 'rocket',
+              });
+              // In peacetime only step to cover that is right beside his
+              // slot — no wandering off formation for a distant wall.
+              if (cover && (underFire || Math.hypot(cover.x - desiredX, cover.y - desiredY) <= 38)) {
+                sol.coverTargetX = cover.x;
+                sol.coverTargetY = cover.y;
+              } else {
+                sol.coverTargetX = null;
+                sol.coverTargetY = null;
+              }
             }
           }
           if (sol.coverTargetX !== null && sol.coverTargetY !== null) {
@@ -3579,6 +3920,37 @@ export class RTSGameEngine {
             desiredY = sol.coverTargetY;
             sol.inCover = Math.hypot(sol.x - desiredX, sol.y - desiredY) < 22;
           }
+        }
+        // Broken man falling back: rearward from the threat, past the squad
+        // center, spread laterally so two broken men don't stack. He does
+        // not fire while falling back (combat gate below).
+        if (sol.fallBackTimer > 0) {
+          let awayX: number;
+          let awayY: number;
+          if (squadThreat) {
+            const ad = Math.hypot(sq.x - squadThreat.x, sq.y - squadThreat.y) || 1;
+            awayX = (sq.x - squadThreat.x) / ad;
+            awayY = (sq.y - squadThreat.y) / ad;
+          } else {
+            const home =
+              sq.team === 'player'
+                ? this.config.playerSide === 'west'
+                  ? this.westBase
+                  : this.eastBase
+                : this.config.playerSide === 'west'
+                ? this.eastBase
+                : this.westBase;
+            const ad = Math.hypot(home.x - sq.x, home.y - sq.y) || 1;
+            awayX = (home.x - sq.x) / ad;
+            awayY = (home.y - sq.y) / ad;
+          }
+          const lateral = ((i % 3) - 1) * 16;
+          desiredX = sq.x + awayX * 78 - awayY * lateral;
+          desiredY = sq.y + awayY * 78 + awayX * lateral;
+          const pushed = this.pushPointOutOfBuildings(desiredX, desiredY);
+          desiredX = pushed.x;
+          desiredY = pushed.y;
+          sol.inCover = false;
         }
         // Standing inside a completed drawn trench or prefabricated trench
         // gives cover — degraded by flooding (he must stand higher in the
@@ -3628,7 +4000,8 @@ export class RTSGameEngine {
         const sdx = desiredX - sol.x;
         const sdy = desiredY - sol.y;
         const sdist = Math.hypot(sdx, sdy);
-        const sprinting = isMoving && (sq.isRetreating || sq.order === 'move');
+        const sprinting =
+          sol.fallBackTimer > 0 || (isMoving && (sq.isRetreating || sq.order === 'move'));
 
         if (sdist > 3) {
           // Catch-up term: every living soldier keeps up with the squad center
@@ -3638,7 +4011,9 @@ export class RTSGameEngine {
           const wadeFactor = 1 - 0.38 * sol.trenchFlood;
           const moveSpd =
             (squadSpeed * (sprinting ? 1.25 : medic && downedList.length > 0 ? 0.9 : 1.12) + catchUp) *
-            wadeFactor;
+            wadeFactor *
+            // Crouched under suppression he shuffles; falling back he runs.
+            (sol.crouched && !sprinting ? 0.7 : 1);
           const step = Math.min(sdist, moveSpd * dt);
           sol.x += (sdx / sdist) * step;
           sol.y += (sdy / sdist) * step;
@@ -3717,6 +4092,7 @@ export class RTSGameEngine {
         if (
           sq.stance !== 'furtiva' &&
           !sq.isRetreating &&
+          sol.fallBackTimer <= 0 &&
           sol.action !== 'digging' &&
           sol.action !== 'building' &&
           sol.action !== 'carrying'
@@ -3790,11 +4166,13 @@ export class RTSGameEngine {
     }
     if (sol.fireCooldown > 0) return;
 
-    // Suppression past the soldier's tolerance makes him hesitate/duck
-    // instead of firing; veterans and calm traits rarely reach this.
+    // Suppression past the soldier's tolerance makes him duck instead of
+    // firing, scaled by how far past it he is; veterans and calm traits
+    // rarely reach this, nervous recruits spend the burst crouched.
     const tol = this.suppressionTolerance(sol);
-    if (sol.suppressed > tol + 0.22 && Math.random() < 0.4) {
-      sol.fireCooldown = 0.3;
+    if (sol.suppressed > tol && Math.random() < Math.min(0.65, (sol.suppressed - tol) * 1.5)) {
+      sol.fireCooldown = 0.28;
+      sol.crouched = true;
       return;
     }
 
@@ -3875,8 +4253,11 @@ export class RTSGameEngine {
       return;
     }
 
-    // Ground target selection
-    const target = this.findNearestGroundEnemy(sq.team, sol.x, sol.y, effectiveRange);
+    // Ground target selection. AT men (rocket/RPG) pick armor first: a
+    // vehicle well inside range outranks nearer infantry, and a building
+    // never eats a rocket while anything else is in reach.
+    const isAT = sol.role === 'rocket' || sol.role === 'rebelde_rpg';
+    const target = this.findNearestGroundEnemy(sq.team, sol.x, sol.y, effectiveRange, isAT);
     if (!target) return;
 
     sol.angle = Math.atan2(target.y - sol.y, target.x - sol.x);
@@ -3904,7 +4285,7 @@ export class RTSGameEngine {
     // (nervous recruit ~+95% at full suppression, calm veteran ~+30%).
     const spreadMult =
       (1 / Math.max(0.55, sol.accuracy)) *
-      (1 + sol.suppressed * (1.15 - tol)) *
+      (1 + sol.suppressed * (1.35 - tol)) *
       (1 + 0.18 * this.rainIntensity) *
       (1 + 0.25 * sol.trenchFlood);
 
@@ -4226,7 +4607,7 @@ export class RTSGameEngine {
     sq.isRetreating = false;
     sq.order = 'idle';
     sq.selected = false;
-    if (sq.garrisonId !== null) this.ungarrisonSquad(sq);
+    if (sq.garrisonId !== null) this.ungarrisonSquad(sq, true);
     sq.prisonerOwner = null;
     sq.prisonerEscapeTimer = 28;
     sq.prisonerRewarded = false;
@@ -4918,7 +5299,7 @@ export class RTSGameEngine {
           ub.damageState = 'ruina';
           for (const sqId of [...ub.garrisonSquadIds]) {
             const sq = this.squads.find((s) => s.id === sqId);
-            if (sq) this.ungarrisonSquad(sq);
+            if (sq) this.ungarrisonSquad(sq, true); // building came down on them
           }
         } else if (ub.hp < ub.maxHp * 0.6) {
           ub.damageState = 'danificado';
@@ -5624,6 +6005,134 @@ export class RTSGameEngine {
       if (aiStrength >= baseDefenders * 1.3 + 12) priorityTarget = { x: pBase.x, y: pBase.y };
     }
 
+    // Recon before assault: an objective the enemy cannot currently see
+    // (honest fog — no vision cheating) is looked at first by a scout:
+    // recon squad if available, else FPV operators (drones reveal), else
+    // the smallest infantry squad as a patrol. The main force stages
+    // short of the objective until the scout has eyes on it or the recon
+    // window expires; only then does the assault go in, with defender
+    // counts read from what the scout actually revealed.
+    const isAssault = priorityTarget !== holdTarget;
+    const objectiveSeen =
+      this.isVisibleTo('enemy', priorityTarget.x, priorityTarget.y) ||
+      visibleDefenders(priorityTarget.x, priorityTarget.y, 340) > 0;
+    const reconFresh =
+      this.time - this.aiMemory.lastReconAt < 80 &&
+      Math.hypot(priorityTarget.x - this.aiMemory.lastReconX, priorityTarget.y - this.aiMemory.lastReconY) < 220;
+    let reconGate = false;
+    let scoutId: number | null = null;
+    let scoutDest: { x: number; y: number } | null = null;
+    let stagingDest: { x: number; y: number } | null = null;
+    if (isAssault && !objectiveSeen && !reconFresh) {
+      const objectiveMoved =
+        Math.hypot(priorityTarget.x - this.aiMemory.reconObjectiveX, priorityTarget.y - this.aiMemory.reconObjectiveY) > 260;
+      if (this.aiMemory.reconState === 'scouting' && (this.time > this.aiMemory.reconDeadline || objectiveMoved)) {
+        // Recon window spent (or objective changed): commit with what is known.
+        this.aiMemory.reconState = 'none';
+        this.aiMemory.reconScoutId = null;
+        this.aiMemory.lastReconAt = this.time;
+        this.aiMemory.lastReconX = priorityTarget.x;
+        this.aiMemory.lastReconY = priorityTarget.y;
+      } else {
+        let scout =
+          this.aiMemory.reconState === 'scouting'
+            ? enemySquads.find(
+                (s) =>
+                  s.id === this.aiMemory.reconScoutId &&
+                  !fallingBack.has(s.id) &&
+                  s.embarkedVehicleId === null &&
+                  s.garrisonId === null &&
+                  aliveOf(s) > 2 &&
+                  s.moral >= 30
+              )
+            : undefined;
+        if (!scout) {
+          // An advancing squad can be redirected to scout — at match start
+          // the only enemy squad already has an attack_move order.
+          const pool = fitSquads.filter((s) => s.order === 'idle' || s.order === 'attack_move');
+          scout =
+            pool.find((s) => s.kind === 'recon') ||
+            pool.find((s) => s.kind === 'fpv_squad') ||
+            [...pool]
+              .filter((s) => s.kind === 'fuzileiros')
+              .sort((a, b) => aliveOf(a) - aliveOf(b))[0];
+          if (scout) {
+            this.aiMemory.reconState = 'scouting';
+            this.aiMemory.reconScoutId = scout.id;
+            this.aiMemory.reconObjectiveX = priorityTarget.x;
+            this.aiMemory.reconObjectiveY = priorityTarget.y;
+            this.aiMemory.reconStartedAt = this.time;
+            // Window scales with the scout's march to the objective.
+            this.aiMemory.reconDeadline =
+              this.time +
+              Math.min(95, Math.hypot(scout.x - priorityTarget.x, scout.y - priorityTarget.y) / 52 + 20);
+            this.aiMemory.scoutSentAt = this.time;
+          }
+        }
+        if (scout) {
+          reconGate = true;
+          scoutId = scout.id;
+          const toBaseD = Math.hypot(eBase.x - priorityTarget.x, eBase.y - priorityTarget.y) || 1;
+          const bx = (eBase.x - priorityTarget.x) / toBaseD;
+          const by = (eBase.y - priorityTarget.y) / toBaseD;
+          const lane = this.aiMemory.lastAttackLane === 'north' ? -1 : 1;
+          // Scout stops inside his own sight range of the objective,
+          // offset to a flank lane; main force stages behind him.
+          scoutDest = {
+            x: priorityTarget.x + bx * 250 - by * lane * 70,
+            y: priorityTarget.y + by * 250 + bx * lane * 70,
+          };
+          stagingDest = {
+            x: priorityTarget.x + bx * 430,
+            y: priorityTarget.y + by * 430,
+          };
+          // Send/keep the scout on his lane, and pull any main-force squad
+          // or vehicle already marching past the staging line back to it —
+          // the gate must hold orders issued before recon started, not
+          // only idle squads. Units already at the objective stay fighting.
+          scout.targetX = scoutDest.x;
+          scout.targetY = scoutDest.y;
+          scout.order = 'attack_move';
+          scout.targetBuildingId = null;
+          scout.targetTrenchId = null;
+          for (const sq of enemySquads) {
+            if (sq.id === scout.id || fallingBack.has(sq.id)) continue;
+            if (sq.embarkedVehicleId !== null || sq.garrisonId !== null) continue;
+            if (sq.order !== 'attack_move' && sq.order !== 'move') continue;
+            if (Math.hypot(sq.x - priorityTarget.x, sq.y - priorityTarget.y) < 480) continue;
+            if (Math.hypot(sq.targetX - priorityTarget.x, sq.targetY - priorityTarget.y) >= 430) continue;
+            sq.targetX = stagingDest.x + (Math.random() - 0.5) * 110;
+            sq.targetY = stagingDest.y + (Math.random() - 0.5) * 110;
+            sq.order = 'attack_move';
+          }
+          for (const v of enemyVehicles) {
+            if (v.order !== 'attack_move' && v.order !== 'move') continue;
+            if (Math.hypot(v.x - priorityTarget.x, v.y - priorityTarget.y) < 480) continue;
+            if (Math.hypot(v.targetX - priorityTarget.x, v.targetY - priorityTarget.y) >= 430) continue;
+            v.targetX = stagingDest.x + (Math.random() - 0.5) * 130;
+            v.targetY = stagingDest.y + (Math.random() - 0.5) * 130;
+            v.order = 'attack_move';
+            v.isMoving = true;
+          }
+        } else if (fitSquads.length > 0 || enemyVehicles.length > 0) {
+          // Assault force exists but nobody can scout (all committed):
+          // do not stall the whole army forever. With no assault force at
+          // all (e.g. the only squad is building the Quartel), leave recon
+          // pending instead of marking an objective nobody looked at.
+          this.aiMemory.lastReconAt = this.time;
+          this.aiMemory.lastReconX = priorityTarget.x;
+          this.aiMemory.lastReconY = priorityTarget.y;
+        }
+      }
+    } else if (this.aiMemory.reconState === 'scouting') {
+      // Objective now seen / already reconned / no longer assaulting.
+      this.aiMemory.reconState = 'none';
+      this.aiMemory.reconScoutId = null;
+      this.aiMemory.lastReconAt = this.time;
+      this.aiMemory.lastReconX = priorityTarget.x;
+      this.aiMemory.lastReconY = priorityTarget.y;
+    }
+
     // Engineers drain their own flooded trench first (same rule/cost as
     // the player), otherwise dig one paid trench on the enemy side of the
     // objective (max 2), then man it via the normal idle assignment below.
@@ -5706,12 +6215,37 @@ export class RTSGameEngine {
           Math.hypot(sq.x - b.x, sq.y - b.y) < 95
       );
       if (feedingPost) continue;
-      const dest =
-        i % 3 === 2 && candidates.length > 1 && candidates[1].defenders <= 12 ? candidates[1] : priorityTarget;
+      const isScout = scoutId !== null && sq.id === scoutId;
+      const dest = isScout && scoutDest
+        ? scoutDest
+        : reconGate && stagingDest
+        ? stagingDest
+        : i % 3 === 2 && candidates.length > 1 && candidates[1].defenders <= 12
+        ? candidates[1]
+        : priorityTarget;
+
+      // Patrol: while holding (no assault), recon/FPV squads sweep a lane
+      // toward the next objective instead of sitting on the point, so the
+      // next assault starts with fresh eyes. Alternates north/south lane.
+      if (!reconGate && !isAssault && (sq.kind === 'recon' || sq.kind === 'fpv_squad')) {
+        const toward = candidates[0] ?? { x: pBase.x, y: pBase.y };
+        const lane = this.aiMemory.lastAttackLane === 'north' ? -1 : 1;
+        const px = holdTarget.x + (toward.x - holdTarget.x) * 0.45;
+        const py = holdTarget.y + (toward.y - holdTarget.y) * 0.45 + lane * 130;
+        if (Math.hypot(sq.x - px, sq.y - py) > 210 && Math.hypot(sq.x - holdTarget.x, sq.y - holdTarget.y) < 420) {
+          sq.targetX = px;
+          sq.targetY = py;
+          sq.order = 'attack_move';
+          sq.targetBuildingId = null;
+          sq.targetTrenchId = null;
+          this.aiMemory.lastAttackLane = lane < 0 ? 'south' : 'north';
+          continue;
+        }
+      }
 
       // Infantry garrisons an empty house covering the objective (one per
       // decision tick, never a building another squad is already entering).
-      if (garrisonsOrdered < 1 && (sq.kind === 'fuzileiros' || sq.kind === 'recon' || sq.kind === 'comandante')) {
+      if (!reconGate && garrisonsOrdered < 1 && (sq.kind === 'fuzileiros' || sq.kind === 'recon' || sq.kind === 'comandante')) {
         const house = this.urbanBuildings.find(
           (ub) =>
             ub.kind !== 'praca' &&
@@ -5745,7 +6279,7 @@ export class RTSGameEngine {
             Math.hypot((t.x1 + t.x2) * 0.5 - dest.x, (t.y1 + t.y2) * 0.5 - dest.y) < 270
         )
         .sort((a, b) => a.flood - b.flood)[0];
-      if (trench && sq.kind !== 'fpv_squad' && sq.kind !== 'morteiros') {
+      if (!reconGate && trench && sq.kind !== 'fpv_squad' && sq.kind !== 'morteiros') {
         const t = 0.25 + (i % 3) * 0.25;
         sq.targetX = trench.x1 + (trench.x2 - trench.x1) * t;
         sq.targetY = trench.y1 + (trench.y2 - trench.y1) * t;
@@ -5756,7 +6290,7 @@ export class RTSGameEngine {
 
       // Already standing on a contested/own point: hold it (capture/defend)
       // instead of abandoning it for this tick's weakest point.
-      const holdingPoint = this.capturePoints.some(
+      const holdingPoint = !isScout && this.capturePoints.some(
         (cp) =>
           Math.hypot(sq.x - cp.x, sq.y - cp.y) < 320 &&
           (cp.owner !== 'enemy' || candidates.length === 0)
@@ -5764,7 +6298,7 @@ export class RTSGameEngine {
       if (holdingPoint) continue;
 
       // FPV operators stay a step behind the objective, in launch range.
-      const backOff = sq.kind === 'fpv_squad' ? 170 : 0;
+      const backOff = sq.kind === 'fpv_squad' && !isScout ? 170 : 0;
       const toBase = Math.hypot(eBase.x - dest.x, eBase.y - dest.y) || 1;
       sq.targetX = dest.x + ((eBase.x - dest.x) / toBase) * backOff + (Math.random() - 0.5) * 130;
       sq.targetY = dest.y + ((eBase.y - dest.y) / toBase) * backOff + (Math.random() - 0.5) * 130;
@@ -5786,8 +6320,9 @@ export class RTSGameEngine {
         continue;
       }
       if (v.order === 'idle') {
-        v.targetX = priorityTarget.x + (Math.random() - 0.5) * 160;
-        v.targetY = priorityTarget.y + (Math.random() - 0.5) * 160;
+        const vDest = reconGate && stagingDest ? stagingDest : priorityTarget;
+        v.targetX = vDest.x + (Math.random() - 0.5) * 160;
+        v.targetY = vDest.y + (Math.random() - 0.5) * 160;
         v.order = 'attack_move';
         v.isMoving = true;
       }
@@ -5806,56 +6341,61 @@ export class RTSGameEngine {
     return true;
   }
 
-  private findNearestGroundEnemy(team: TeamId, x: number, y: number, range: number): { x: number; y: number; dist: number } | null {
+  private findNearestGroundEnemy(
+    team: TeamId,
+    x: number,
+    y: number,
+    range: number,
+    preferArmor = false
+  ): { x: number; y: number; dist: number } | null {
     let best: { x: number; y: number; dist: number } | null = null;
-    let bestDist = range;
+    let bestScore = range;
+
+    const consider = (cx: number, cy: number, scoreBonus: number) => {
+      const d = Math.hypot(cx - x, cy - y);
+      if (d > range) return;
+      const score = d - scoreBonus;
+      if (score < bestScore) {
+        bestScore = score;
+        best = { x: cx, y: cy, dist: d };
+      }
+    };
 
     for (const sq of this.squads) {
       if (sq.surrendered || !this.areHostile(team, sq.team) || sq.embarkedVehicleId !== null) continue;
       if (Math.hypot(sq.x - x, sq.y - y) > range + 90) continue;
       for (const sol of sq.soldiers) {
         if (sol.state !== 'alive') continue;
-        const d = Math.hypot(sol.x - x, sol.y - y);
-        if (d < bestDist) {
-          bestDist = d;
-          best = { x: sol.x, y: sol.y, dist: d };
-        }
+        consider(sol.x, sol.y, 0);
       }
     }
 
     for (const v of this.vehicles) {
       if (!this.areHostile(team, v.team)) continue;
-      const d = Math.hypot(v.x - x, v.y - y);
-      if (d < bestDist) {
-        bestDist = d;
-        best = { x: v.x, y: v.y, dist: d };
-      }
+      // AT priority: heavier and harder-hitting armor first. A tank at
+      // 190px beats infantry at 60px for the rocket man; for everyone
+      // else it stays plain nearest-target.
+      const armorBonus = preferArmor
+        ? 150 + Math.min(70, v.spec.maxHp / 10) + (v.spec.damage > 25 ? 25 : 0)
+        : 0;
+      consider(v.x, v.y, armorBonus);
     }
 
     for (const f of this.farms) {
       if (f.ownerTeam === 'neutral' || !this.areHostile(team, f.ownerTeam)) continue;
       if (f.truck.state === 'destroyed') continue;
-      const d = Math.hypot(f.truck.x - x, f.truck.y - y);
-      if (d < bestDist) {
-        bestDist = d;
-        best = { x: f.truck.x, y: f.truck.y, dist: d };
-      }
+      consider(f.truck.x, f.truck.y, preferArmor ? 55 : 0);
     }
 
     for (const b of this.buildings) {
       if (b.kind === 'base_avancada' && b.fobSupply && b.fobSupply.truckState !== 'destroyed' && this.areHostile(team, b.team)) {
-        const td = Math.hypot(b.fobSupply.truckX - x, b.fobSupply.truckY - y);
-        if (td < bestDist) {
-          bestDist = td;
-          best = { x: b.fobSupply.truckX, y: b.fobSupply.truckY, dist: td };
-        }
+        consider(b.fobSupply.truckX, b.fobSupply.truckY, preferArmor ? 55 : 0);
       }
       if (!this.areHostile(team, b.team)) continue;
-      const d = Math.hypot(b.x - x, b.y - y);
-      if (d < bestDist + 20) {
-        bestDist = d;
-        best = { x: b.x, y: b.y, dist: d };
-      }
+      // Buildings: slight preference for normal fire (legacy behavior),
+      // strong deprioritization for AT so rockets are not wasted on walls
+      // while infantry/armor is in reach.
+      consider(b.x, b.y, preferArmor ? -75 : 20);
     }
 
     return best;
@@ -5901,15 +6441,51 @@ export class RTSGameEngine {
     radius: number,
     slotIndex: number,
     anchorX?: number,
-    anchorY?: number
+    anchorY?: number,
+    opts?: {
+      threat?: { x: number; y: number } | null;
+      selfId?: number;
+      team?: TeamId;
+      preferTrench?: boolean;
+    }
   ): { x: number; y: number } | null {
     let best: { x: number; y: number } | null = null;
     let bestScore = Infinity;
-    const consider = (cx: number, cy: number, qualityBonus: number) => {
+    // Reservation: spots teammates already chose, so two men don't claim
+    // the same corner of the same wall (they spread along it instead).
+    const reserved: Array<{ x: number; y: number }> = [];
+    if (opts?.team) {
+      for (const sq of this.squads) {
+        if (sq.team !== opts.team) continue;
+        for (const sol of sq.soldiers) {
+          if (sol.state !== 'alive' || sol.id === opts.selfId) continue;
+          if (sol.coverTargetX !== null && sol.coverTargetY !== null) {
+            reserved.push({ x: sol.coverTargetX, y: sol.coverTargetY });
+          }
+        }
+      }
+    }
+    // Shield side: cover reached by moving away from the threat (wall or
+    // parapet between him and the fire) beats cover on the exposed side.
+    let awayX = 0;
+    let awayY = 0;
+    if (opts?.threat) {
+      const ad = Math.hypot(x - opts.threat.x, y - opts.threat.y) || 1;
+      awayX = (x - opts.threat.x) / ad;
+      awayY = (y - opts.threat.y) / ad;
+    }
+    const consider = (cx: number, cy: number, qualityBonus: number, isTrench = false) => {
       const d = Math.hypot(cx - x, cy - y);
       if (d > radius + qualityBonus) return;
       if (anchorX !== undefined && anchorY !== undefined && Math.hypot(cx - anchorX, cy - anchorY) > 125) return;
-      const score = d - qualityBonus;
+      let score = d - qualityBonus * (isTrench && opts?.preferTrench ? 1.5 : 1);
+      if (opts?.threat && d > 4) {
+        const shieldDot = ((cx - x) / d) * awayX + ((cy - y) / d) * awayY;
+        score -= shieldDot * 16;
+      }
+      for (const r of reserved) {
+        if (Math.hypot(cx - r.x, cy - r.y) < 14) score += 20;
+      }
       if (score < bestScore) {
         bestScore = score;
         best = { x: cx, y: cy };
@@ -5927,7 +6503,7 @@ export class RTSGameEngine {
       const uy = (seg.y2 - seg.y1) / segLen;
       // A flooded trench is still cover, just worse: soldiers prefer a dry
       // wall/post when one is comparably close.
-      consider(info.cx + ux * along, info.cy + uy * along, 30 * (1 - 0.55 * seg.flood));
+      consider(info.cx + ux * along, info.cy + uy * along, 30 * (1 - 0.55 * seg.flood), true);
     }
 
     for (const b of this.buildings) {
@@ -5935,7 +6511,7 @@ export class RTSGameEngine {
       if (b.kind === 'trincheira') {
         const offset = ((slotIndex % 5) - 2) * 14;
         const row = Math.floor(slotIndex / 5) * 10 - 5;
-        consider(b.x + offset, b.y + row, 30 * (1 - 0.55 * (b.flood ?? 0)));
+        consider(b.x + offset, b.y + row, 30 * (1 - 0.55 * (b.flood ?? 0)), true);
       } else if (b.kind === 'posto_mg' || b.kind === 'bunker_aa') {
         // Sandbag ring around the post
         const a = (slotIndex * 1.15) % (Math.PI * 2);

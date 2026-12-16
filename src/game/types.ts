@@ -208,6 +208,13 @@ export interface Soldier {
   inTrench: boolean; // standing inside a finished drawn/prefab trench (renderer sinks him chest-deep)
   floodExposure: number; // seconds spent standing in a flooded trench (drives the morale drain)
   suppressed: number; // 0..1
+  crouched: boolean; // suppression past his tolerance: ducking/kneeling, slower, worse aim
+  brokenTimer: number; // seconds pinned past tolerance (drives the individual fall-back)
+  fallBackTimer: number; // >0: he broke and is falling back to the squad/rear on his own
+  fallBackCooldown: number; // immunity window so one burst cannot loop him forever
+  evacPatientId: number | null; // medic: patient he is dragging to cover/station
+  evacTargetX: number | null;
+  evacTargetY: number | null;
   // Cached autonomous cover decision (re-evaluated on a staggered tick, not per frame)
   coverTargetX: number | null;
   coverTargetY: number | null;
@@ -247,6 +254,8 @@ export interface Squad {
   garrisonDoorX: number;
   garrisonDoorY: number;
   garrisonTransitionTimer: number;
+  garrisonQueue: number[]; // soldier ids filing through the door, head first (one at a time)
+  garrisonDoorCooldown: number; // seconds until the next man may cross the doorway
   embarkedVehicleId: number | null;
   smokeCooldown: number;
   digProgress: number;

@@ -5395,7 +5395,7 @@ export class RTSRenderer {
       const isBuilding = sol.action === 'building';
       const isCarrying = sol.action === 'carrying';
       const isDragging = sol.action === 'dragging';
-      const isTreating = isDragging && sol.role === 'medico';
+      const isTreating = isDragging && sol.role === 'medico' && sol.evacTargetX === null; // dragging to cover reads as drag, treating kneels
       const isReloading = sol.action === 'reloading' || sol.reloadTimer > 0;
       const isFiring = sol.action === 'firing' || sol.recoilTimer > 0;
       const aimX = Math.cos(sol.angle);
@@ -5614,8 +5614,15 @@ export class RTSRenderer {
         ctx.stroke();
       }
 
-      if (sq.garrisonTransition === 'entering' && sq.garrisonTransitionTimer < 0.28) {
-        ctx.globalAlpha = Math.max(0.25, sq.garrisonTransitionTimer / 0.28);
+      // Door file: only the man crossing the threshold fades into the
+      // doorway; the queue behind him stays fully visible outside/inside.
+      if (
+        (sq.garrisonTransition === 'entering' || sq.garrisonTransition === 'exiting') &&
+        (sol.action === 'entering' || sol.action === 'exiting') &&
+        Math.abs(sol.y - sq.garrisonDoorY) < 11 &&
+        Math.abs(sol.x - sq.garrisonDoorX) < 16
+      ) {
+        ctx.globalAlpha = 0.55;
       }
 
       ctx.translate(0, trenchSink);
@@ -5623,11 +5630,15 @@ export class RTSRenderer {
 
       // --- Pose --------------------------------------------------------------
       const digBend = isDigging ? 0.5 + 0.5 * Math.cos(sol.workAnimPhase) : 0;
-      const suppressionCrouch =
-        !isRunning && sol.suppressed > 0.3 ? Math.min(2.7, (sol.suppressed - 0.3) * 3.8) : 0;
+      const suppressionCrouch = sol.crouched
+        ? Math.min(3.0, 1.1 + sol.suppressed * 2.3)
+        : !isRunning && sol.suppressed > 0.3
+        ? Math.min(2.7, (sol.suppressed - 0.3) * 3.8)
+        : 0;
       const kneeling =
         isSurrendered ||
         isTreating ||
+        (sol.crouched && !isMoving && !inTrench && !isDigging && !isBuilding && !isDragging) ||
         (sol.inCover && !inTrench && !isMoving && !isDigging && !isBuilding && !isDragging);
       const crouchShift = isSurrendered
         ? 3.6
