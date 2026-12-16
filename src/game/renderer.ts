@@ -38,7 +38,13 @@ export interface DragBox {
   endY: number;
 }
 
-const TERRAIN_SCALE = 0.65;
+// Round F (volumetric pass): one sun for the whole map. Late-afternoon light
+// comes from the NW, so every cast shadow falls to the SE, elongated by
+// SHADOW_DX/DY per unit of object height. Terrain hillshade, road/river
+// banks, building/vehicle/prop/tree shadows all share this direction.
+const TERRAIN_SCALE = 0.8;
+const SHADOW_DX = 0.74;
+const SHADOW_DY = 0.96;
 
 export class RTSRenderer {
   private terrainCanvas: HTMLCanvasElement;
@@ -58,6 +64,9 @@ export class RTSRenderer {
   // the occupation badge stay dynamic per frame.
   private urbanSpriteCache = new Map<string, HTMLCanvasElement>();
   private craterSpriteCache = new Map<string, HTMLCanvasElement>();
+  // Round F: trees/palms are static props with layered canopies and long SE
+  // shadows; paint each variant once (2x supersampled) and blit per frame.
+  private treeSpriteCache = new Map<string, HTMLCanvasElement>();
   private houseFenceIds = new Set<number>();
 
   /** Deterministic 0..1 hash so painted wear never flickers between frames. */
@@ -96,6 +105,69 @@ export class RTSRenderer {
       }
     }
     ctx.closePath();
+  }
+
+  /** Extruded cast shadow of an axis-aligned rect, stepped for a soft edge.
+   *  `angle` is the object's own rotation: the shadow offset is rotated into
+   *  local space so it always falls SE in world space, whatever the heading
+   *  (previously vehicle/prop shadows rotated with the object). */
+  private castShadowRect(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    height: number,
+    angle = 0,
+    alpha = 0.34
+  ) {
+    const wx = height * SHADOW_DX;
+    const wy = height * SHADOW_DY;
+    const cos = Math.cos(-angle);
+    const sin = Math.sin(-angle);
+    const ox = wx * cos - wy * sin;
+    const oy = wx * sin + wy * cos;
+    const steps = 4;
+    ctx.fillStyle = `rgba(12, 11, 8, ${alpha / steps})`;
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      ctx.fillRect(x + ox * t, y + oy * t, w, h);
+    }
+  }
+
+  /** Same extrusion for an irregular blob silhouette (canopies, turrets). */
+  private castShadowBlob(
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    rx: number,
+    ry: number,
+    height: number,
+    seed: number,
+    alpha = 0.3,
+    angle = 0
+  ) {
+    const wx = height * SHADOW_DX;
+    const wy = height * SHADOW_DY;
+    const cos = Math.cos(-angle);
+    const sin = Math.sin(-angle);
+    const ox = wx * cos - wy * sin;
+    const oy = wx * sin + wy * cos;
+    const steps = 4;
+    ctx.fillStyle = `rgba(12, 11, 8, ${alpha / steps})`;
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      this.blobPath(
+        ctx,
+        cx + ox * t,
+        cy + oy * t,
+        rx * (1 - t * 0.12),
+        ry * (1 - t * 0.12),
+        seed,
+        0.3
+      );
+      ctx.fill();
+    }
   }
 
   constructor(engine: RTSGameEngine) {
@@ -177,6 +249,57 @@ export class RTSRenderer {
       return v;
     };
 
+    // Round F relief: a low-frequency fbm height field on a coarse grid,
+    // flattened where people built (city, bases, farms, roads) and carved
+    // down into a valley along the river. The pixel loop below hillshades
+    // from its gradient with the same NW sun as every cast shadow, so
+    // NW-facing slopes catch warm light and SE slopes/valleys fall cool.
+    const HG_W = 301;
+    const HG_H = 176;
+    const heights = new Float32Array(HG_W * HG_H);
+    const smoothstep = (a: number, b: number, v: number) => {
+      const t = Math.max(0, Math.min(1, (v - a) / (b - a)));
+      return t * t * (3 - 2 * t);
+    };
+    for (let gy = 0; gy < HG_H; gy++) {
+      const wy = (gy / (HG_H - 1)) * WORLD_HEIGHT;
+      for (let gx = 0; gx < HG_W; gx++) {
+        const wx = (gx / (HG_W - 1)) * WORLD_WIDTH;
+        let h =
+          (0.62 * fbm(wx * 0.00135, wy * 0.00135, 211) +
+            0.38 * fbm(wx * 0.0042 + 31.7, wy * 0.0042 - 17.3, 307)) /
+          0.95;
+        // Flattening masks (1 = fully levelled toward the plain)
+        const cityDx = Math.max(1900 - wx, 0, wx - 3060);
+        const cityDy = Math.max(510 - wy, 0, wy - 2210);
+        let flat = 1 - smoothstep(0, 280, Math.hypot(cityDx, cityDy));
+        for (const base of [
+          [500, 1400],
+          [4260, 1400],
+        ] as const) {
+          flat = Math.max(flat, 1 - smoothstep(380, 780, Math.hypot(wx - base[0], wy - base[1])));
+        }
+        for (const farm of engine.farms) {
+          const fdx = Math.max(Math.abs(wx - farm.x) - farm.width * 0.62, 0);
+          const fdy = Math.max(Math.abs(wy - farm.y) - farm.height * 0.62, 0);
+          flat = Math.max(flat, 1 - smoothstep(0, 190, Math.hypot(fdx, fdy)));
+        }
+        if (isOnRoad(wx, wy, 105)) flat = Math.max(flat, 0.72);
+        if (isOnRoad(wx, wy, 34)) flat = Math.max(flat, 0.94);
+        const riverDist = Math.abs(wx - getRiverCenterX(wy));
+        const valley = 1 - smoothstep(RIVER_WIDTH * 0.5, RIVER_WIDTH * 0.5 + 330, riverDist);
+        flat = Math.max(flat, valley * 0.8);
+        h = h * (1 - flat * 0.88) + 0.46 * flat * 0.88;
+        h -= valley * 0.3; // incised river valley below the plain
+        heights[gy * HG_W + gx] = h;
+      }
+    }
+    const sampleHeight = (gx: number, gy: number) => {
+      const cx = Math.max(0, Math.min(HG_W - 1, gx));
+      const cy = Math.max(0, Math.min(HG_H - 1, gy));
+      return heights[cy * HG_W + cx];
+    };
+
     // Fine grass, dry earth, and mud procedural noise layer (zero recognizable ellipses)
     const nw = 1120;
     const nh = 652;
@@ -209,6 +332,51 @@ export class RTSRenderer {
             r = r * (1 - d) + 52 * d;
             g = g * (1 - d) + 58 * d;
             b = b * (1 - d) + 39 * d;
+          }
+
+          // Hillshade from the relief gradient (grid step ~16 world units),
+          // bilinearly smoothed so slopes shade continuously, not in facets.
+          const hfx = (px / (nw - 1)) * (HG_W - 1);
+          const hfy = (py / (nh - 1)) * (HG_H - 1);
+          const hix = Math.min(HG_W - 2, Math.floor(hfx));
+          const hiy = Math.min(HG_H - 2, Math.floor(hfy));
+          const htx = hfx - hix;
+          const hty = hfy - hiy;
+          const h00 = sampleHeight(hix, hiy);
+          const h10 = sampleHeight(hix + 1, hiy);
+          const h01 = sampleHeight(hix, hiy + 1);
+          const h11 = sampleHeight(hix + 1, hiy + 1);
+          const hC =
+            h00 * (1 - htx) * (1 - hty) + h10 * htx * (1 - hty) + h01 * (1 - htx) * hty + h11 * htx * hty;
+          const dhdx =
+            ((sampleHeight(hix + 1, hiy) - sampleHeight(hix - 1, hiy)) * (1 - htx) +
+              (sampleHeight(hix + 2, hiy) - sampleHeight(hix, hiy)) * htx) /
+            32;
+          const dhdy =
+            ((sampleHeight(hix, hiy + 1) - sampleHeight(hix, hiy - 1)) * (1 - hty) +
+              (sampleHeight(hix, hiy + 2) - sampleHeight(hix, hiy)) * hty) /
+            32;
+          const relief = 880;
+          const nx = -dhdx * relief;
+          const ny = -dhdy * relief;
+          const invLen = 1 / Math.sqrt(nx * nx + ny * ny + 1);
+          // Unit vector toward the NW sun; flat ground shades at ~0.54.
+          const shade = (nx * -0.5 + ny * -0.64 + 0.54) * invLen;
+          const alt = hC - 0.46;
+          let light = 0.8 + (shade - 0.54) * 0.9 + alt * 0.16;
+          light = Math.max(0.52, Math.min(1.3, light));
+          r *= light;
+          g *= light;
+          b *= light;
+          if (shade > 0.54) {
+            // Warm late-afternoon catch-light on NW slopes and high ground
+            r += (shade - 0.54) * 36 + Math.max(0, alt) * 22;
+            g += (shade - 0.54) * 17 + Math.max(0, alt) * 10;
+            b -= Math.max(0, alt) * 8;
+          } else {
+            // Cool ambient fill in SE shade and the river valley
+            b += (0.54 - shade) * 20;
+            r -= (0.54 - shade) * 10;
           }
 
           const idx = (py * nw + px) * 4;
@@ -271,13 +439,40 @@ export class RTSRenderer {
         ctx.moveTo(farm.x - farm.width * 0.44, ry - 1);
         ctx.lineTo(farm.x + farm.width * 0.44, ry - 1);
         ctx.stroke();
+        // Furrow shadow on the SE side of each crop ridge
+        ctx.strokeStyle = 'rgba(24, 18, 12, 0.4)';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.moveTo(farm.x - farm.width * 0.44, ry + 4.5);
+        ctx.lineTo(farm.x + farm.width * 0.44, ry + 4.5);
+        ctx.stroke();
       }
+      // Raised field edge: lit NW lip, shadow spilling SE off the plot
+      ctx.fillStyle = 'rgba(12, 11, 8, 0.26)';
+      ctx.fillRect(
+        farm.x - farm.width * 0.53 + 9,
+        farm.y + farm.height * 0.53,
+        farm.width * 1.06,
+        9
+      );
+      ctx.fillRect(
+        farm.x + farm.width * 0.53,
+        farm.y - farm.height * 0.53 + 9,
+        9,
+        farm.height * 1.06
+      );
+      ctx.strokeStyle = 'rgba(198, 172, 118, 0.35)';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(farm.x - farm.width * 0.53, farm.y + farm.height * 0.53);
+      ctx.lineTo(farm.x - farm.width * 0.53, farm.y - farm.height * 0.53);
+      ctx.lineTo(farm.x + farm.width * 0.53, farm.y - farm.height * 0.53);
+      ctx.stroke();
 
       // Farm shed & silo with shadow
       const bx = farm.x + farm.width * 0.24;
       const by = farm.y + farm.height * 0.11;
-      ctx.fillStyle = 'rgba(10, 10, 8, 0.36)';
-      ctx.fillRect(bx + 7, by + 7, 58, 42);
+      this.castShadowRect(ctx, bx, by, 58, 42, 17, 0, 0.4);
       ctx.fillStyle = '#6c665d';
       ctx.fillRect(bx, by, 58, 42);
       ctx.fillStyle = '#7e3b2b';
@@ -290,53 +485,95 @@ export class RTSRenderer {
       ctx.restore();
     }
 
-    // River mud banks + desaturated olive-slate water
-    ctx.beginPath();
-    for (let y = 0; y <= WORLD_HEIGHT; y += 24) {
-      const x = getRiverCenterX(y) - RIVER_WIDTH * 0.5 - 26;
-      if (y === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
+    // River: incised channel in the valley carved by the height field.
+    // Layered centreline strokes give depth (shallow shelf -> deep thalweg),
+    // the west cut bank sits in shade, the east bank catches the NW sun,
+    // and a broken warm glint lane runs off-centre. All baked once.
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    const riverPath = (offX: number) => {
+      ctx.beginPath();
+      for (let y = -30; y <= WORLD_HEIGHT + 30; y += 18) {
+        const x = getRiverCenterX(y) + offX;
+        if (y === -30) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+    };
+    const riverStroke = (offX: number, width: number, style: string) => {
+      ctx.strokeStyle = style;
+      ctx.lineWidth = width;
+      riverPath(offX);
+      ctx.stroke();
+    };
+    riverStroke(10, RIVER_WIDTH + 108, 'rgba(34, 32, 20, 0.34)'); // damp valley floor, spilling SE
+    riverStroke(0, RIVER_WIDTH + 76, '#4a3826'); // eroded outer bank
+    riverStroke(0, RIVER_WIDTH + 46, '#5c4632'); // exposed earth bank
+    riverStroke(0, RIVER_WIDTH + 22, '#463322'); // wet mud at the waterline
+    riverStroke(0, RIVER_WIDTH, '#2e474a'); // shallow shelf
+    riverStroke(0, RIVER_WIDTH * 0.8, '#274047');
+    riverStroke(-4, RIVER_WIDTH * 0.58, '#1f363e');
+    riverStroke(-6, RIVER_WIDTH * 0.34, '#182f38'); // deep channel
+    // Sunlit east shelf + shaded west cut bank
+    riverStroke(RIVER_WIDTH * 0.34, 13, 'rgba(122, 134, 94, 0.2)');
+    riverStroke(-RIVER_WIDTH * 0.5 + 3, 6, 'rgba(14, 18, 16, 0.55)');
+    riverStroke(RIVER_WIDTH * 0.5 - 3, 4.5, 'rgba(198, 170, 116, 0.38)');
+    // Broken late-afternoon glint lanes
+    ctx.save();
+    ctx.setLineDash([30, 38]);
+    riverStroke(-RIVER_WIDTH * 0.2, 3.2, 'rgba(236, 190, 112, 0.22)');
+    ctx.setLineDash([18, 52]);
+    ctx.lineDashOffset = 40;
+    riverStroke(RIVER_WIDTH * 0.14, 2.2, 'rgba(214, 196, 150, 0.14)');
+    ctx.restore();
+    // Bank rocks (lit NW face, SE shadow) and reed beds along both margins
+    for (let y = 46; y < WORLD_HEIGHT - 30; y += 42) {
+      if (BRIDGES.some((b) => Math.abs(y - b.y) < 78)) continue;
+      const side = rand() < 0.5 ? -1 : 1;
+      const bx = getRiverCenterX(y) + side * (RIVER_WIDTH * 0.5 + 4 + rand() * 20);
+      const by = y + rand() * 30;
+      if (rand() < 0.62) {
+        const rw = 5 + rand() * 9;
+        ctx.fillStyle = 'rgba(12, 11, 8, 0.34)';
+        ctx.beginPath();
+        ctx.ellipse(bx + rw * 0.55, by + rw * 0.62, rw, rw * 0.52, 0.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = rand() < 0.5 ? '#6a6a62' : '#5b5a52';
+        this.blobPath(ctx, bx, by, rw, rw * 0.66, 15000 + Math.floor(y), 0.36);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(214, 206, 188, 0.4)';
+        this.blobPath(ctx, bx - rw * 0.32, by - rw * 0.3, rw * 0.5, rw * 0.3, 15100 + Math.floor(y), 0.4);
+        ctx.fill();
+      }
+      if (rand() < 0.72) {
+        const rx = getRiverCenterX(by) + side * (RIVER_WIDTH * 0.5 - 3 - rand() * 9);
+        ctx.lineWidth = 1.5;
+        for (let k = 0; k < 6; k++) {
+          const lean = (rand() - 0.5) * 7;
+          const rh = 10 + rand() * 9;
+          ctx.strokeStyle = k % 2 === 0 ? 'rgba(74, 96, 52, 0.9)' : 'rgba(96, 112, 60, 0.85)';
+          ctx.beginPath();
+          ctx.moveTo(rx + (rand() - 0.5) * 9, by + (rand() - 0.5) * 7);
+          ctx.quadraticCurveTo(rx + lean * 0.4, by - rh * 0.6, rx + lean, by - rh);
+          ctx.stroke();
+        }
+        // Reed shadows raking SE across the water edge
+        ctx.strokeStyle = 'rgba(12, 16, 14, 0.3)';
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.moveTo(rx, by);
+        ctx.lineTo(rx - side * 2 + 11, by + 13);
+        ctx.stroke();
+      }
+      // Foam eddy curling off the bank
+      if (rand() < 0.4) {
+        const fx = getRiverCenterX(by) + side * (RIVER_WIDTH * 0.5 - 13);
+        ctx.strokeStyle = 'rgba(196, 210, 204, 0.24)';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(fx, by, 6 + rand() * 6, side < 0 ? -0.6 : Math.PI - 1.4, side < 0 ? 1.5 : Math.PI + 0.7);
+        ctx.stroke();
+      }
     }
-    for (let y = WORLD_HEIGHT; y >= 0; y -= 24) {
-      const x = getRiverCenterX(y) + RIVER_WIDTH * 0.5 + 26;
-      ctx.lineTo(x, y);
-    }
-    ctx.closePath();
-    ctx.fillStyle = '#5c4632';
-    ctx.fill();
-
-    ctx.beginPath();
-    for (let y = 0; y <= WORLD_HEIGHT; y += 24) {
-      const x = getRiverCenterX(y) - RIVER_WIDTH * 0.5;
-      if (y === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    }
-    for (let y = WORLD_HEIGHT; y >= 0; y -= 24) {
-      const x = getRiverCenterX(y) + RIVER_WIDTH * 0.5;
-      ctx.lineTo(x, y);
-    }
-    ctx.closePath();
-    ctx.fillStyle = '#273c41';
-    ctx.fill();
-
-    // Inner current band & muddy shore rim
-    ctx.strokeStyle = 'rgba(130, 152, 150, 0.18)';
-    ctx.lineWidth = 5;
-    ctx.stroke();
-
-    ctx.beginPath();
-    for (let y = 0; y <= WORLD_HEIGHT; y += 24) {
-      const x = getRiverCenterX(y) - RIVER_WIDTH * 0.24;
-      if (y === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    }
-    for (let y = WORLD_HEIGHT; y >= 0; y -= 24) {
-      const x = getRiverCenterX(y) + RIVER_WIDTH * 0.24;
-      ctx.lineTo(x, y);
-    }
-    ctx.closePath();
-    ctx.fillStyle = 'rgba(54, 82, 88, 0.35)';
-    ctx.fill();
 
     // Central city concrete / worn cobble foundation
     ctx.fillStyle = 'rgba(58, 59, 55, 0.44)';
@@ -553,70 +790,128 @@ export class RTSRenderer {
       }
     }
 
-    // Roads (gravel shoulders, twin mud/tire ruts & cracked weathered asphalt)
+    // Roads: raised causeway beds. Each road casts a soft shadow SE off its
+    // embankment, the NW shoulder lip catches warm light, the SE slope is in
+    // shade, and the bed carries crown, ruts, patches and edge crumbling.
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     for (const r of MAIN_ROADS) {
-      // Soft shoulder / verge
-      ctx.strokeStyle = r.paved ? '#5c574d' : '#5e432d';
-      ctx.lineWidth = r.width + 18;
-      ctx.beginPath();
-      ctx.moveTo(r.x1, r.y1);
-      ctx.lineTo(r.x2, r.y2);
-      ctx.stroke();
-
-      // Road bed
-      ctx.strokeStyle = r.paved ? '#414446' : '#734d32';
-      ctx.lineWidth = r.width;
-      ctx.beginPath();
-      ctx.moveTo(r.x1, r.y1);
-      ctx.lineTo(r.x2, r.y2);
-      ctx.stroke();
-
       const dx = r.x2 - r.x1;
       const dy = r.y2 - r.y1;
       const len = Math.max(1, Math.hypot(dx, dy));
+      const ux = dx / len;
+      const uy = dy / len;
       const nx = -dy / len;
       const ny = dx / len;
-      const trackOff = r.width * 0.22;
+      // Normal pointing SE (shadow side); its opposite is the lit NW lip.
+      const seSign = nx + ny >= 0 ? 1 : -1;
+      const seNx = nx * seSign;
+      const seNy = ny * seSign;
+      const roadLine = (offN: number, offX = 0, offY = 0) => {
+        ctx.beginPath();
+        ctx.moveTo(r.x1 + nx * offN + offX, r.y1 + ny * offN + offY);
+        ctx.lineTo(r.x2 + nx * offN + offX, r.y2 + ny * offN + offY);
+        ctx.stroke();
+      };
 
-      // Twin wheel ruts
+      // Embankment cast shadow, two soft steps toward the SE
+      ctx.strokeStyle = 'rgba(12, 11, 8, 0.2)';
+      ctx.lineWidth = r.width + 30;
+      roadLine(0, 13, 16);
+      ctx.strokeStyle = 'rgba(12, 11, 8, 0.24)';
+      ctx.lineWidth = r.width + 24;
+      roadLine(0, 7, 9);
+
+      // Gravel/dirt shoulder (the raised bed's skirt)
+      ctx.strokeStyle = r.paved ? '#5c574d' : '#5e432d';
+      ctx.lineWidth = r.width + 18;
+      roadLine(0);
+      // Shaded SE slope + sunlit NW lip of the shoulder
+      ctx.strokeStyle = 'rgba(16, 14, 10, 0.42)';
+      ctx.lineWidth = 5;
+      roadLine(seSign * (r.width * 0.5 + 7));
+      ctx.strokeStyle = 'rgba(216, 188, 130, 0.4)';
+      ctx.lineWidth = 3;
+      roadLine(-seSign * (r.width * 0.5 + 7));
+
+      // Road bed + lighter crown where traffic polishes the centre
+      ctx.strokeStyle = r.paved ? '#414446' : '#734d32';
+      ctx.lineWidth = r.width;
+      roadLine(0);
+      ctx.strokeStyle = r.paved ? 'rgba(150, 152, 148, 0.13)' : 'rgba(172, 132, 90, 0.2)';
+      ctx.lineWidth = r.width * 0.52;
+      roadLine(0);
+
+      const trackOff = r.width * 0.22;
+      // Twin wheel ruts with a polished inner edge
       ctx.strokeStyle = r.paved ? 'rgba(24, 26, 28, 0.36)' : 'rgba(46, 27, 16, 0.56)';
       ctx.lineWidth = r.paved ? 7 : 9;
-      for (const side of [-1, 1]) {
-        ctx.beginPath();
-        ctx.moveTo(r.x1 + nx * trackOff * side, r.y1 + ny * trackOff * side);
-        ctx.lineTo(r.x2 + nx * trackOff * side, r.y2 + ny * trackOff * side);
-        ctx.stroke();
+      for (const side of [-1, 1]) roadLine(trackOff * side);
+      ctx.strokeStyle = r.paved ? 'rgba(168, 170, 164, 0.14)' : 'rgba(190, 152, 106, 0.22)';
+      ctx.lineWidth = 2;
+      for (const side of [-1, 1]) roadLine(trackOff * side - 4.5 * side);
+
+      // Edge crumbling: gravel spilling off both shoulders in broken runs
+      const edgeSteps = Math.floor(len / 52);
+      for (let k = 0; k < edgeSteps; k++) {
+        if (rand() < 0.38) continue;
+        const t = (k + rand() * 0.7) / Math.max(1, edgeSteps);
+        const side = rand() < 0.5 ? -1 : 1;
+        const off = side * (r.width * 0.5 + 3 + rand() * 8);
+        const px = r.x1 + dx * t + nx * off;
+        const py = r.y1 + dy * t + ny * off;
+        ctx.fillStyle = r.paved ? 'rgba(122, 118, 108, 0.55)' : 'rgba(96, 66, 40, 0.6)';
+        ctx.fillRect(px, py, 3 + rand() * 7, 2.4 + rand() * 3.4);
       }
 
-      // Asphalt weathering & faded center line or dirt pebble chatter
       if (r.paved) {
         ctx.save();
         ctx.setLineDash([18, 16]);
         ctx.strokeStyle = 'rgba(196, 173, 102, 0.42)';
         ctx.lineWidth = 2.0;
-        ctx.beginPath();
-        ctx.moveTo(r.x1, r.y1);
-        ctx.lineTo(r.x2, r.y2);
-        ctx.stroke();
+        roadLine(0);
         ctx.restore();
 
-        const steps = Math.floor(len / 48);
-        ctx.strokeStyle = 'rgba(20, 22, 23, 0.45)';
-        ctx.lineWidth = 1.4;
+        // Repair patches, tar snakes and cracks (weathering, not decoration)
+        const steps = Math.floor(len / 64);
         for (let k = 1; k < steps; k++) {
-          if (rand() < 0.42) {
-            const t = k / steps;
-            const px = r.x1 + dx * t + (rand() - 0.5) * r.width * 0.6;
-            const py = r.y1 + dy * t + (rand() - 0.5) * r.width * 0.6;
+          const t = k / steps;
+          const px = r.x1 + dx * t + (rand() - 0.5) * r.width * 0.62;
+          const py = r.y1 + dy * t + (rand() - 0.5) * r.width * 0.62;
+          const roll = rand();
+          if (roll < 0.34) {
+            ctx.save();
+            ctx.translate(px, py);
+            ctx.rotate(Math.atan2(dy, dx));
+            ctx.fillStyle = 'rgba(30, 32, 34, 0.5)';
+            ctx.fillRect(-13 - rand() * 10, -7 - rand() * 5, 26 + rand() * 20, 14 + rand() * 10);
+            ctx.fillStyle = 'rgba(190, 196, 198, 0.1)';
+            ctx.fillRect(-13, -7, 26, 2);
+            ctx.restore();
+          } else if (roll < 0.62) {
+            ctx.strokeStyle = 'rgba(18, 20, 21, 0.55)';
+            ctx.lineWidth = 2.4;
             ctx.beginPath();
             ctx.moveTo(px, py);
-            ctx.lineTo(px + (rand() - 0.5) * 18, py + (rand() - 0.5) * 18);
+            ctx.quadraticCurveTo(
+              px + ux * 16 + nx * (rand() - 0.5) * 14,
+              py + uy * 16 + ny * (rand() - 0.5) * 14,
+              px + ux * 34,
+              py + uy * 34
+            );
+            ctx.stroke();
+          } else if (roll < 0.86) {
+            ctx.strokeStyle = 'rgba(20, 22, 23, 0.45)';
+            ctx.lineWidth = 1.4;
+            ctx.beginPath();
+            ctx.moveTo(px, py);
+            ctx.lineTo(px + (rand() - 0.5) * 20, py + (rand() - 0.5) * 20);
+            ctx.lineTo(px + (rand() - 0.5) * 30, py + (rand() - 0.5) * 30);
             ctx.stroke();
           }
         }
       } else {
+        // Dirt: pebble chatter + grass reclaiming the centre strip
         const steps = Math.floor(len / 36);
         for (let k = 1; k < steps; k++) {
           const t = k / steps;
@@ -624,27 +919,55 @@ export class RTSRenderer {
           const py = r.y1 + dy * t + (rand() - 0.5) * r.width * 0.72;
           ctx.fillStyle = rand() < 0.5 ? 'rgba(42, 24, 14, 0.35)' : 'rgba(145, 110, 78, 0.25)';
           ctx.fillRect(px, py, 3 + rand() * 5, 2 + rand() * 3);
+          if (rand() < 0.4) {
+            const cxp = r.x1 + dx * t + nx * (rand() - 0.5) * 9;
+            const cyp = r.y1 + dy * t + ny * (rand() - 0.5) * 9;
+            ctx.strokeStyle = 'rgba(104, 116, 66, 0.6)';
+            ctx.lineWidth = 1.2;
+            ctx.beginPath();
+            ctx.moveTo(cxp, cyp);
+            ctx.lineTo(cxp - 2.4, cyp - 5);
+            ctx.moveTo(cxp, cyp);
+            ctx.lineTo(cxp + 2.2, cyp - 4.4);
+            ctx.stroke();
+          }
         }
       }
     }
 
-    // Concrete Bridges
+    // Concrete bridges: deck raised over the channel, long SE shadow on the
+    // water, abutments biting into both banks, parapets with post shadows.
     for (const b of BRIDGES) {
       const cx = getRiverCenterX(b.y);
-      ctx.fillStyle = 'rgba(10, 10, 8, 0.38)';
-      ctx.fillRect(cx - b.width * 0.5, b.y - b.height * 0.45 + 11, b.width, b.height * 0.9);
-      ctx.fillStyle = '#686b6c';
-      ctx.fillRect(cx - b.width * 0.5, b.y - b.height * 0.45, b.width, b.height * 0.9);
-      ctx.fillStyle = '#474b4d';
-      ctx.fillRect(cx - b.width * 0.5, b.y - b.height * 0.45, b.width, 9);
-      ctx.fillRect(cx - b.width * 0.5, b.y + b.height * 0.45 - 9, b.width, 9);
-
+      const deckX = cx - b.width * 0.5;
+      const deckY = b.y - b.height * 0.45;
+      const deckH = b.height * 0.9;
+      // Cast shadow on water/banks (tallest static structure on the map)
+      this.castShadowRect(ctx, deckX, deckY, b.width, deckH, 30, 0, 0.42);
+      // Abutments
+      ctx.fillStyle = '#4c4f4e';
+      ctx.fillRect(deckX - 14, deckY + 6, 22, deckH - 12);
+      ctx.fillRect(deckX + b.width - 8, deckY + 6, 22, deckH - 12);
+      ctx.fillStyle = 'rgba(216, 200, 168, 0.28)';
+      ctx.fillRect(deckX - 14, deckY + 6, 22, 3);
+      ctx.fillRect(deckX + b.width - 8, deckY + 6, 22, 3);
+      // Deck: sunlit north edge falling to a shaded south face
+      const deckGrad = ctx.createLinearGradient(cx, deckY, cx, deckY + deckH);
+      deckGrad.addColorStop(0, '#747775');
+      deckGrad.addColorStop(0.55, '#626664');
+      deckGrad.addColorStop(1, '#4a4e4c');
+      ctx.fillStyle = deckGrad;
+      ctx.fillRect(deckX, deckY, b.width, deckH);
+      // Wheel-polished lanes + expansion joints
+      ctx.fillStyle = 'rgba(28, 30, 30, 0.3)';
+      ctx.fillRect(deckX, b.y - 26, b.width, 13);
+      ctx.fillRect(deckX, b.y + 13, b.width, 13);
       ctx.strokeStyle = 'rgba(28, 30, 32, 0.45)';
       ctx.lineWidth = 2;
       for (let jx = cx - b.width * 0.4; jx <= cx + b.width * 0.4; jx += 44) {
         ctx.beginPath();
-        ctx.moveTo(jx, b.y - b.height * 0.4);
-        ctx.lineTo(jx, b.y + b.height * 0.4);
+        ctx.moveTo(jx, deckY + 5);
+        ctx.lineTo(jx, deckY + deckH - 5);
         ctx.stroke();
       }
       ctx.save();
@@ -652,12 +975,38 @@ export class RTSRenderer {
       ctx.strokeStyle = 'rgba(198, 174, 102, 0.45)';
       ctx.lineWidth = 2.0;
       ctx.beginPath();
-      ctx.moveTo(cx - b.width * 0.48, b.y);
-      ctx.lineTo(cx + b.width * 0.48, b.y);
+      ctx.moveTo(deckX + 4, b.y);
+      ctx.lineTo(deckX + b.width - 4, b.y);
       ctx.stroke();
       ctx.restore();
+      // Parapets: north rail lit, south rail throws its shadow onto the deck
+      for (const railY of [deckY, deckY + deckH - 9]) {
+        ctx.fillStyle = 'rgba(12, 11, 8, 0.34)';
+        ctx.fillRect(deckX + 6, railY + 7, b.width, 5);
+        ctx.fillStyle = railY === deckY ? '#7d807c' : '#5b5e5a';
+        ctx.fillRect(deckX, railY, b.width, 9);
+        ctx.fillStyle = 'rgba(232, 216, 182, 0.4)';
+        ctx.fillRect(deckX, railY, b.width, 2.2);
+        ctx.fillStyle = '#3c3f3c';
+        for (let px = deckX + 8; px < deckX + b.width - 4; px += 26) {
+          ctx.fillRect(px, railY + 2, 3, 6);
+        }
+      }
     }
 
+    // Baked atmosphere: warm NW sun wash cooling toward the SE, so terrain,
+    // roads and river share one late-afternoon light. Kept faint for play.
+    const sunWash = ctx.createLinearGradient(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+    sunWash.addColorStop(0, 'rgba(255, 178, 94, 0.1)');
+    sunWash.addColorStop(0.45, 'rgba(255, 178, 94, 0.02)');
+    sunWash.addColorStop(1, 'rgba(26, 34, 56, 0.1)');
+    ctx.fillStyle = sunWash;
+    ctx.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+    const sunGlow = ctx.createRadialGradient(0, 0, 0, 0, 0, 2700);
+    sunGlow.addColorStop(0, 'rgba(255, 196, 118, 0.09)');
+    sunGlow.addColorStop(1, 'rgba(255, 196, 118, 0)');
+    ctx.fillStyle = sunGlow;
+    ctx.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
     ctx.restore();
   }
 
@@ -686,8 +1035,25 @@ export class RTSRenderer {
     const inView = (x: number, y: number, pad = 120) =>
       Math.abs(x - cam.x) <= viewHalfW + pad && Math.abs(y - cam.y) <= viewHalfH + pad;
 
-    // 1. Baked terrain
-    ctx.drawImage(this.terrainCanvas, 0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+    // 1. Baked terrain, blitted only for the visible world rect (the full
+    // 4800x2800 canvas was redrawn every frame even at high zoom).
+    const visX0 = Math.max(0, cam.x - viewHalfW);
+    const visY0 = Math.max(0, cam.y - viewHalfH);
+    const visX1 = Math.min(WORLD_WIDTH, cam.x + viewHalfW);
+    const visY1 = Math.min(WORLD_HEIGHT, cam.y + viewHalfH);
+    if (visX1 > visX0 && visY1 > visY0) {
+      ctx.drawImage(
+        this.terrainCanvas,
+        visX0 * TERRAIN_SCALE,
+        visY0 * TERRAIN_SCALE,
+        (visX1 - visX0) * TERRAIN_SCALE,
+        (visY1 - visY0) * TERRAIN_SCALE,
+        visX0,
+        visY0,
+        visX1 - visX0,
+        visY1 - visY0
+      );
+    }
 
     // 2. River current ripples
     this.drawRiverRipples(ctx, engine.time, cam, viewHalfH);
@@ -696,11 +1062,9 @@ export class RTSRenderer {
     for (const cr of engine.craters) {
       if (!inView(cr.x, cr.y, 60)) continue;
       const sprite = this.getCraterSprite(cr.radius, cr.x, cr.y);
-      ctx.save();
-      ctx.translate(cr.x, cr.y);
-      ctx.rotate(cr.rotation);
-      ctx.drawImage(sprite, -sprite.width * 0.5, -sprite.height * 0.5);
-      ctx.restore();
+      // No per-crater rotation: the sprite's lit NW rim / shadowed SE lip
+      // must agree with the map sun, not spin with the crater.
+      ctx.drawImage(sprite, cr.x - sprite.width * 0.5, cr.y - sprite.height * 0.5);
     }
 
     // 4. Capture Points A/B/C (desaturated painted sector perimeter + tactical post, no neon)
@@ -1133,17 +1497,37 @@ export class RTSRenderer {
 
   private drawRiverRipples(ctx: CanvasRenderingContext2D, time: number, cam: CameraState, viewHalfH: number) {
     ctx.save();
-    ctx.strokeStyle = 'rgba(162, 186, 188, 0.20)';
-    ctx.lineWidth = 1.6;
+    ctx.lineCap = 'round';
     const minY = Math.max(40, Math.floor((cam.y - viewHalfH) / 60) * 60);
     const maxY = Math.min(WORLD_HEIGHT - 40, cam.y + viewHalfH);
     for (let y = minY; y <= maxY; y += 55) {
-      const rx = getRiverCenterX(y) + Math.sin(y * 0.05 + time * 1.4) * 24;
+      const cx = getRiverCenterX(y);
+      const rx = cx + Math.sin(y * 0.05 + time * 1.4) * 24;
       const offset = (time * 26 + y) % 55;
+      // Current streaks
+      ctx.strokeStyle = 'rgba(162, 186, 188, 0.2)';
+      ctx.lineWidth = 1.6;
       ctx.beginPath();
       ctx.moveTo(rx - 12, y + offset - 24);
       ctx.lineTo(rx - 7, y + offset - 8);
       ctx.stroke();
+      // Warm sun glints dancing on the NW lane
+      const glint = 0.5 + 0.5 * Math.sin(time * 2.6 + y * 0.11);
+      ctx.strokeStyle = `rgba(240, 198, 120, ${0.08 + glint * 0.16})`;
+      ctx.lineWidth = 2.1;
+      ctx.beginPath();
+      ctx.moveTo(cx - RIVER_WIDTH * 0.22 + Math.sin(y * 0.07 + time) * 7, y + offset - 30);
+      ctx.lineTo(cx - RIVER_WIDTH * 0.2 + Math.sin(y * 0.07 + time) * 7, y + offset - 17);
+      ctx.stroke();
+      // Foam lapping both banks
+      ctx.strokeStyle = 'rgba(202, 216, 208, 0.18)';
+      ctx.lineWidth = 1.4;
+      for (const side of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(cx + side * (RIVER_WIDTH * 0.5 - 6), y + offset - 26);
+        ctx.lineTo(cx + side * (RIVER_WIDTH * 0.5 - 9), y + offset - 12);
+        ctx.stroke();
+      }
     }
     ctx.restore();
   }
@@ -1153,9 +1537,8 @@ export class RTSRenderer {
     ctx.translate(x, y);
     ctx.rotate(rotation);
 
-    // Ground shadow
-    ctx.fillStyle = 'rgba(10, 10, 8, 0.40)';
-    ctx.fillRect(-26, -3, 56, 16);
+    // Cast shadow falls SE in world space, not along the barricade
+    this.castShadowRect(ctx, -27, -8, 54, 16, 11, rotation, 0.42);
 
     // Subtle barbed wire coil in front
     ctx.strokeStyle = 'rgba(176, 182, 180, 0.42)';
@@ -1171,6 +1554,11 @@ export class RTSRenderer {
     ctx.strokeStyle = '#383024';
     ctx.lineWidth = 1.0;
     ctx.fillRect(-26, -6, 13, 9);
+    ctx.fillStyle = 'rgba(226, 208, 170, 0.5)';
+    ctx.fillRect(-26, -6, 13, 2.2);
+    ctx.fillRect(11, -5, 14, 2.2);
+    ctx.fillRect(-13, 2, 12, 2);
+    ctx.fillStyle = '#8b7b5f';
     ctx.strokeRect(-26, -6, 13, 9);
     ctx.fillRect(11, -5, 14, 9);
     ctx.strokeRect(11, -5, 14, 9);
@@ -1220,14 +1608,10 @@ export class RTSRenderer {
     color: string
   ) {
     ctx.save();
-    ctx.translate(x + 5, y + 7);
-    ctx.rotate(rotation);
-    ctx.fillStyle = 'rgba(10, 10, 8, 0.42)';
-    ctx.fillRect(-14, -8, 28, 16);
-    ctx.restore();
-    ctx.save();
     ctx.translate(x, y);
     ctx.rotate(rotation);
+    // Long SE cast shadow in world space, whatever the parked heading
+    this.castShadowRect(ctx, -14, -8, 28, 16, 9, rotation, 0.44);
 
     // Tires
     ctx.fillStyle = '#171717';
@@ -1282,13 +1666,25 @@ export class RTSRenderer {
   private drawLampPole(ctx: CanvasRenderingContext2D, x: number, y: number, rotation: number, isNight: boolean) {
     ctx.save();
     ctx.translate(x, y);
-    // Projected shadow falls SE in world space, whatever the arm direction
-    ctx.strokeStyle = 'rgba(10, 10, 8, 0.36)';
-    ctx.lineWidth = 2.6;
+    // Projected shadow falls SE in world space, whatever the arm direction:
+    // a long raking pole shadow with the lamp head's blob at its end.
+    ctx.strokeStyle = 'rgba(12, 11, 8, 0.2)';
+    ctx.lineWidth = 4.2;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(2, 3);
+    ctx.lineTo(20, 27);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(12, 11, 8, 0.38)';
+    ctx.lineWidth = 2.4;
     ctx.beginPath();
     ctx.moveTo(0, 0);
-    ctx.lineTo(13, 16);
+    ctx.lineTo(19, 26);
     ctx.stroke();
+    ctx.fillStyle = 'rgba(12, 11, 8, 0.34)';
+    ctx.beginPath();
+    ctx.ellipse(21, 28, 5, 3.4, 0.6, 0, Math.PI * 2);
+    ctx.fill();
     ctx.rotate(rotation);
 
     // Concrete pole base + vertical post + street arm
@@ -1304,6 +1700,12 @@ export class RTSRenderer {
     ctx.lineTo(0, -14);
     ctx.lineTo(8, -14);
     ctx.stroke();
+    ctx.strokeStyle = 'rgba(232, 216, 182, 0.55)';
+    ctx.lineWidth = 0.9;
+    ctx.beginPath();
+    ctx.moveTo(-0.8, 0);
+    ctx.lineTo(-0.8, -14);
+    ctx.stroke();
 
     ctx.fillStyle = isNight ? '#fde68a' : '#b7b9b0';
     ctx.fillRect(6, -15.5, 4, 2.8);
@@ -1314,8 +1716,7 @@ export class RTSRenderer {
     ctx.save();
     ctx.translate(x, y);
     ctx.rotate(rotation);
-    ctx.fillStyle = 'rgba(10, 10, 8, 0.38)';
-    ctx.fillRect(-10, -5, 24, 15);
+    this.castShadowRect(ctx, -11, -7, 23, 15, 8, rotation, 0.42);
 
     ctx.fillStyle = '#6b5336';
     ctx.strokeStyle = '#261d12';
@@ -1330,6 +1731,15 @@ export class RTSRenderer {
     ctx.fillStyle = '#7d623f';
     ctx.fillRect(-6, -2, 10, 8);
     ctx.strokeRect(-6, -2, 10, 8);
+    // Lit top edges + shaded SE faces sell the stack's height
+    ctx.fillStyle = 'rgba(230, 212, 172, 0.45)';
+    ctx.fillRect(-11, -7, 11, 1.8);
+    ctx.fillRect(1, -6, 10, 1.8);
+    ctx.fillRect(-6, -2, 10, 1.8);
+    ctx.fillStyle = 'rgba(16, 13, 9, 0.34)';
+    ctx.fillRect(-11, 0.4, 11, 1.6);
+    ctx.fillRect(9.4, -6, 1.6, 9);
+    ctx.fillRect(2.4, -2, 1.6, 8);
     ctx.restore();
   }
 
@@ -1339,11 +1749,17 @@ export class RTSRenderer {
     ctx.rotate(rotation);
     // mapGen passes fence scale as an absolute length in world units.
     const len = scale > 3 ? scale : 36 * scale;
-    ctx.strokeStyle = 'rgba(10, 10, 8, 0.30)';
-    ctx.lineWidth = 3;
+    // Fence shadow rakes SE in world space (offset rotated into local frame)
+    const shCos = Math.cos(-rotation);
+    const shSin = Math.sin(-rotation);
+    const shX = 7 * SHADOW_DX * shCos - 7 * SHADOW_DY * shSin;
+    const shY = 7 * SHADOW_DX * shSin + 7 * SHADOW_DY * shCos;
+    ctx.strokeStyle = 'rgba(12, 11, 8, 0.32)';
+    ctx.lineWidth = 3.2;
+    ctx.lineCap = 'round';
     ctx.beginPath();
-    ctx.moveTo(-len * 0.5 + 3, 4);
-    ctx.lineTo(len * 0.5 + 3, 4);
+    ctx.moveTo(-len * 0.5 + shX, shY);
+    ctx.lineTo(len * 0.5 + shX, shY);
     ctx.stroke();
 
     ctx.strokeStyle = '#5c4630';
@@ -1366,8 +1782,7 @@ export class RTSRenderer {
     ctx.save();
     ctx.translate(x, y);
     ctx.rotate(angle);
-    ctx.fillStyle = 'rgba(10, 10, 8, 0.38)';
-    ctx.fillRect(-16, -8, 38, 26);
+    this.castShadowRect(ctx, -16, -12, 37, 24, 11, angle, 0.42);
 
     // Wheels
     ctx.fillStyle = '#181816';
@@ -1389,6 +1804,10 @@ export class RTSRenderer {
     ctx.strokeRect(-16, -10, 30, 20);
     ctx.fillStyle = '#242d35';
     ctx.fillRect(2, -7, 9, 14);
+    ctx.fillStyle = 'rgba(230, 214, 176, 0.4)';
+    ctx.fillRect(-16, -10, 30, 2);
+    ctx.fillStyle = 'rgba(14, 13, 10, 0.32)';
+    ctx.fillRect(-16, 7.4, 30, 2.6);
     ctx.restore();
   }
 
@@ -1405,8 +1824,7 @@ export class RTSRenderer {
     ctx.save();
     ctx.translate(x, y);
     ctx.rotate(angle);
-    ctx.fillStyle = 'rgba(10, 10, 8, 0.40)';
-    ctx.fillRect(-15, -5, 36, 20);
+    this.castShadowRect(ctx, -15, -9, 30, 18, 10, angle, 0.44);
 
     // Wheels
     ctx.fillStyle = '#181917';
@@ -1431,6 +1849,12 @@ export class RTSRenderer {
     ctx.strokeRect(5, -7, 10, 14);
     ctx.fillStyle = '#2a333c';
     ctx.fillRect(10, -5, 4, 10);
+    // Cab shadow spilling SE across the cargo bed + lit NW edges
+    ctx.fillStyle = 'rgba(14, 13, 10, 0.3)';
+    ctx.fillRect(1, -4, 5, 12);
+    ctx.fillStyle = 'rgba(230, 214, 176, 0.38)';
+    ctx.fillRect(-15, -8, 20, 1.8);
+    ctx.fillRect(5, -7, 10, 1.8);
     ctx.restore();
 
     if (hp < maxHp) {
@@ -1471,6 +1895,25 @@ export class RTSRenderer {
     return out;
   }
 
+  /** Storeys as shadow height: apartamento towers throw the longest shade. */
+  private urbanShadowHeight(ub: UrbanBuilding): number {
+    switch (ub.kind) {
+      case 'apartamento':
+        return 48;
+      case 'igreja':
+        return 42;
+      case 'mercado':
+      case 'escola':
+        return 34;
+      case 'posto_saude':
+        return 30;
+      case 'praca':
+        return 5;
+      default:
+        return 26;
+    }
+  }
+
   private getUrbanSprite(ub: UrbanBuilding, roofAlpha: number): HTMLCanvasElement {
     const key = `${ub.id}:${ub.damageState}:${roofAlpha}`;
     const cached = this.urbanSpriteCache.get(key);
@@ -1478,9 +1921,10 @@ export class RTSRenderer {
     if (this.urbanSpriteCache.size > 320) this.urbanSpriteCache.clear();
     const padL = 10;
     const padT = 20;
+    const shadowH = this.urbanShadowHeight(ub);
     const c = document.createElement('canvas');
-    c.width = Math.ceil(ub.width + padL + 28);
-    c.height = Math.ceil(ub.height + padT + 26);
+    c.width = Math.ceil(ub.width + padL + shadowH * SHADOW_DX + 16);
+    c.height = Math.ceil(ub.height + padT + shadowH * SHADOW_DY + 16);
     const g = c.getContext('2d');
     if (g) {
       g.translate(padL + ub.width * 0.5, padT + ub.height * 0.5);
@@ -1657,8 +2101,7 @@ export class RTSRenderer {
     const h01 = (n: number) => this.hash01(ub.id * 101 + n);
 
     if (ub.kind === 'praca') {
-      ctx.fillStyle = 'rgba(10, 10, 8, 0.3)';
-      ctx.fillRect(-hw + 9, -hh + 11, ub.width, ub.height);
+      this.castShadowRect(ctx, -hw, -hh, ub.width, ub.height, 5, 0, 0.36);
       ctx.fillStyle = '#62635e';
       ctx.fillRect(-hw, -hh, ub.width, ub.height);
       ctx.strokeStyle = 'rgba(34, 35, 32, 0.5)';
@@ -1715,11 +2158,18 @@ export class RTSRenderer {
       return;
     }
 
-    // Projected shadow to the SE (two soft steps, no blur)
-    ctx.fillStyle = 'rgba(10, 10, 8, 0.22)';
-    ctx.fillRect(-hw + 8, -hh + 10, ub.width, ub.height);
-    ctx.fillStyle = 'rgba(10, 10, 8, 0.3)';
-    ctx.fillRect(-hw + 14, -hh + 16, ub.width, ub.height);
+    // Long extruded cast shadow to the SE, scaled by the building's height
+    // (baked into the cached sprite, so it costs one blit per frame).
+    this.castShadowRect(
+      ctx,
+      -hw,
+      -hh,
+      ub.width,
+      ub.height,
+      ub.damageState === 'ruina' ? 12 : this.urbanShadowHeight(ub),
+      0,
+      0.46
+    );
 
     if (ub.damageState === 'ruina') {
       // Same footprint: slab, dark interior, S/E wall stubs with lit top edge
@@ -2170,7 +2620,20 @@ export class RTSRenderer {
       ctx.fill();
     }
     eaveShadow();
+    // Warm rim light along the NW roof edges facing the late sun
+    ctx.strokeStyle = 'rgba(255, 205, 140, 0.5)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(rx, southY);
+    ctx.lineTo(rx, ry);
+    ctx.lineTo(eastX, ry);
+    ctx.stroke();
     ctx.restore();
+    // Facade light falloff: warm wash high on the south wall, grime below
+    ctx.fillStyle = 'rgba(255, 196, 128, 0.13)';
+    ctx.fillRect(-hw, southY, roofW, Math.min(7, facadeH * 0.4));
+    ctx.fillStyle = 'rgba(255, 196, 128, 0.06)';
+    ctx.fillRect(eastX, -hh, eastW, roofH * 0.5);
 
     if (damaged) {
       ctx.strokeStyle = '#141311';
@@ -2219,7 +2682,11 @@ export class RTSRenderer {
       const hw = b.width * 0.5;
       const hh = b.height * 0.5;
 
-      // 1. Churned mud rim
+      // Berm shadow spilling SE, then the churned mud rim
+      ctx.fillStyle = 'rgba(12, 11, 8, 0.3)';
+      ctx.beginPath();
+      ctx.roundRect(-hw - 4, -hh - 1, b.width + 20, b.height + 16, 10);
+      ctx.fill();
       ctx.fillStyle = 'rgba(66, 50, 34, 0.78)';
       ctx.beginPath();
       ctx.roundRect(-hw - 10, -hh - 8, b.width + 20, b.height + 16, 10);
@@ -2569,8 +3036,16 @@ export class RTSRenderer {
         ctx.fillText('AGUARDANDO OBRA', 0, -hh - 11);
       }
     } else {
-      ctx.fillStyle = 'rgba(10, 10, 8, 0.38)';
-      ctx.fillRect(-b.width * 0.5 + 10, -b.height * 0.5 + 10, b.width, b.height);
+      this.castShadowRect(
+        ctx,
+        -b.width * 0.5,
+        -b.height * 0.5,
+        b.width,
+        b.height,
+        b.kind === 'posto_mg' || b.kind === 'bunker_aa' ? 20 : 32,
+        0,
+        0.46
+      );
 
       if (b.kind === 'posto_mg') {
         // Concrete pillbox with dark firing slit (fresta), sandbag crown & MG barrel
@@ -3698,6 +4173,10 @@ export class RTSRenderer {
 
     ctx.rotate(v.angle);
 
+    // Cast shadow extruded SE in world space (it used to rotate with the
+    // hull, so a northbound tank threw its shadow west).
+    this.castShadowRect(ctx, -23, -14, 46, 28, 12, v.angle, 0.46);
+
     // Lightweight moving dust trail behind wheels/treads (zero GC)
     if (v.isMoving && !v.inWater) {
       for (let i = 0; i < 3; i++) {
@@ -3710,10 +4189,6 @@ export class RTSRenderer {
         ctx.fill();
       }
     }
-
-    // Cast ground shadow
-    ctx.fillStyle = 'rgba(10, 10, 8, 0.44)';
-    ctx.fillRect(-20, -10, 45, 28);
 
     // Tracks or Marked Wheels (4x4, 6x6, 8x8)
     if (isTracked) {
@@ -3816,8 +4291,9 @@ export class RTSRenderer {
     ctx.lineTo(-25, -15);
     ctx.stroke();
 
-    // Turret rotated independently
+    // Turret rotated independently; its shadow rakes SE across the hull deck
     ctx.rotate(v.turretAngle - v.angle);
+    this.castShadowBlob(ctx, 0, 0, 10, 7.5, 7, v.id * 13 + 5, 0.4, v.turretAngle);
 
     if (isPickup) {
       // Mounted DShK/M2 heavy machine gun in pickup bed
@@ -3894,6 +4370,204 @@ export class RTSRenderer {
     }
   }
 
+  /** Volumetric tree/palm painted once per variant (2x supersampled):
+   *  long SE canopy shadow, trunk with branches/root flare, canopy in
+   *  dark under-mass / mid tone / warm-lit NW crown with leaf speckle.
+   *  Anchor (52, 58) in a 128-unit box; per frame it is a single blit. */
+  private getTreeSprite(
+    kind: 'tree' | 'palm',
+    variant: number,
+    color: string,
+    rotBucket: number
+  ): HTMLCanvasElement {
+    const key = kind === 'palm' ? `palm:${variant}:${rotBucket}` : `tree:${variant}:${color}`;
+    const cached = this.treeSpriteCache.get(key);
+    if (cached) return cached;
+    const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 256;
+    const g = c.getContext('2d');
+    if (g) {
+      g.scale(2, 2);
+      g.translate(52, 58);
+      const seed = 21000 + variant * 733 + (kind === 'palm' ? rotBucket * 91 : 0);
+      const h01 = (n: number) => this.hash01(seed + n);
+      if (kind === 'palm') {
+        // Frond shadow thrown long to the SE + trunk shadow line
+        this.castShadowBlob(g, -6, -12, 17, 11, 30, seed, 0.42);
+        g.strokeStyle = 'rgba(12, 11, 8, 0.36)';
+        g.lineWidth = 3.4;
+        g.lineCap = 'round';
+        g.beginPath();
+        g.moveTo(3, 12);
+        g.lineTo(3 + 30 * SHADOW_DX, 12 + 30 * SHADOW_DY);
+        g.stroke();
+        // Curved ringed trunk rising NW, lit on its west face
+        g.strokeStyle = '#4c3018';
+        g.lineWidth = 4.6;
+        g.beginPath();
+        g.moveTo(3, 13);
+        g.quadraticCurveTo(1, 0, -6, -13);
+        g.stroke();
+        g.strokeStyle = '#7a5636';
+        g.lineWidth = 1.8;
+        g.beginPath();
+        g.moveTo(1.4, 12);
+        g.quadraticCurveTo(-0.6, 0, -7.4, -12.4);
+        g.stroke();
+        g.strokeStyle = 'rgba(30, 19, 10, 0.65)';
+        g.lineWidth = 1.1;
+        for (let k = 0; k < 5; k++) {
+          const t = k / 5;
+          const tx = 3 - 9 * t * t - 1 * t;
+          const ty = 11 - 23 * t;
+          g.beginPath();
+          g.moveTo(tx - 2.2, ty);
+          g.lineTo(tx + 2.2, ty - 1.4);
+          g.stroke();
+        }
+        // Root flare
+        g.fillStyle = '#3e2812';
+        this.blobPath(g, 3, 13, 6, 3.4, seed + 3, 0.4);
+        g.fill();
+        // Fronds: shaded under-layer first, then lit blades with ribs
+        g.save();
+        g.translate(-6, -13);
+        g.rotate((rotBucket / 6) * Math.PI * 2);
+        const frond = (i: number, lift: number, fill: string, rib: string) => {
+          g.save();
+          g.rotate((i / 9) * Math.PI * 2 + h01(i * 7) * 0.24);
+          const droop = 5 + h01(i * 11) * 5 - lift;
+          const len = 20 + h01(i * 13) * 5;
+          g.fillStyle = fill;
+          g.beginPath();
+          g.moveTo(0, 0);
+          g.quadraticCurveTo(len * 0.55, -4.6 - lift, len, droop);
+          g.quadraticCurveTo(len * 0.55, 1.6 - lift, 0, 2.4);
+          g.closePath();
+          g.fill();
+          g.strokeStyle = rib;
+          g.lineWidth = 1;
+          g.beginPath();
+          g.moveTo(0, 0.6);
+          g.quadraticCurveTo(len * 0.55, -2.4 - lift, len - 1, droop - 0.6);
+          g.stroke();
+          // Leaflet ticks along the blade
+          g.lineWidth = 0.8;
+          g.beginPath();
+          for (let k = 1; k <= 4; k++) {
+            const t = k / 5;
+            const fx = len * t;
+            const fy = -3.4 * Math.sin(t * Math.PI) + droop * t * t - lift * t;
+            g.moveTo(fx, fy);
+            g.lineTo(fx + 2.6, fy + 3.4);
+          }
+          g.stroke();
+          g.restore();
+        };
+        for (let i = 0; i < 9; i++) frond(i, -2.4, '#24381c', 'rgba(20, 30, 16, 0.7)');
+        for (let i = 0; i < 9; i++) {
+          frond(i, 1.6, i % 2 === 0 ? '#3f5c2b' : '#35502a', 'rgba(150, 172, 104, 0.55)');
+        }
+        // Coconuts + warm crown catch-light
+        g.fillStyle = '#6b4a26';
+        for (const [cx, cy] of [[-2.4, 1.8], [2.2, 2.4], [0, 3.6]] as const) {
+          g.beginPath();
+          g.arc(cx, cy, 2.3, 0, Math.PI * 2);
+          g.fill();
+        }
+        g.fillStyle = 'rgba(255, 205, 140, 0.35)';
+        this.blobPath(g, -5, -5, 7, 4.6, seed + 21, 0.42);
+        g.fill();
+        g.restore();
+      } else {
+        // Canopy shadow extruded long to the SE, trunk shadow inside it
+        this.castShadowBlob(g, -2, -7, 16.5, 12.5, 26, seed, 0.46);
+        g.strokeStyle = 'rgba(12, 11, 8, 0.34)';
+        g.lineWidth = 3.6;
+        g.lineCap = 'round';
+        g.beginPath();
+        g.moveTo(2, 11);
+        g.lineTo(2 + 24 * SHADOW_DX, 11 + 24 * SHADOW_DY);
+        g.stroke();
+        // Trunk: tapered, west face lit, branches reaching into the canopy
+        g.fillStyle = '#4a3420';
+        g.beginPath();
+        g.moveTo(-0.6, 12);
+        g.lineTo(0.4, -3);
+        g.lineTo(3.2, -3);
+        g.lineTo(4.6, 12);
+        g.closePath();
+        g.fill();
+        g.fillStyle = '#77552f';
+        g.fillRect(-0.6, -2, 1.7, 14);
+        g.strokeStyle = '#3d2a18';
+        g.lineWidth = 2.2;
+        g.beginPath();
+        for (const [bx, by] of [[-10, -12], [8, -13], [-13, -3], [11, -4], [0, -17]] as const) {
+          g.moveTo(1.8, -2);
+          g.quadraticCurveTo(bx * 0.45, by * 0.55, bx, by);
+        }
+        g.stroke();
+        // Root flare + fallen-leaf litter ring in shade
+        g.fillStyle = 'rgba(52, 42, 26, 0.55)';
+        this.blobPath(g, 2, 12.5, 9.5, 4.6, seed + 5, 0.42);
+        g.fill();
+        g.fillStyle = '#33220f';
+        this.blobPath(g, 2, 11.5, 5.4, 3.2, seed + 7, 0.4);
+        g.fill();
+        // Canopy lobes: dark SE under-mass, mid tone, lit NW crown
+        const lobes: Array<[number, number, number, number]> = [
+          [5, -1, 13, 10],
+          [-8, -4, 12, 9.5],
+          [7, -11, 11.5, 9],
+          [-6, -14, 12, 9.5],
+          [0, -8, 14.5, 11],
+        ];
+        const jitter = (i: number) => (h01(i * 17) - 0.5) * 5;
+        g.fillStyle = '#1e2e17';
+        lobes.forEach(([lx, ly, rx, ry], i) => {
+          this.blobPath(g, lx + 3.4 + jitter(i), ly + 4.2, rx, ry, seed + i * 31, 0.38);
+          g.fill();
+        });
+        g.fillStyle = color;
+        lobes.forEach(([lx, ly, rx, ry], i) => {
+          this.blobPath(g, lx + jitter(i + 9), ly + jitter(i + 13) * 0.6, rx, ry, seed + 100 + i * 31, 0.38);
+          g.fill();
+        });
+        g.fillStyle = 'rgba(112, 140, 76, 0.75)';
+        lobes.forEach(([lx, ly, rx, ry], i) => {
+          this.blobPath(g, lx - 4.4 + jitter(i + 21), ly - 4.6, rx * 0.62, ry * 0.6, seed + 200 + i * 31, 0.42);
+          g.fill();
+        });
+        // Leaf speckle: NW flecks warm-lit, SE flecks near-black
+        for (let i = 0; i < 42; i++) {
+          const a = h01(300 + i * 3) * Math.PI * 2;
+          const rr = Math.sqrt(h01(301 + i * 3));
+          const lx = -1 + Math.cos(a) * rr * 15.5;
+          const ly = -8 + Math.sin(a) * rr * 11.5;
+          const lit = lx + ly < -9;
+          g.fillStyle = lit
+            ? 'rgba(196, 206, 128, 0.55)'
+            : lx + ly > 2
+            ? 'rgba(16, 24, 12, 0.6)'
+            : 'rgba(84, 112, 58, 0.55)';
+          g.beginPath();
+          g.ellipse(lx, ly, 1.9, 1.25, a, 0, Math.PI * 2);
+          g.fill();
+        }
+        // Warm rim light on the NW crown edge
+        g.strokeStyle = 'rgba(255, 205, 140, 0.42)';
+        g.lineWidth = 2;
+        g.beginPath();
+        g.arc(-2, -8, 15.6, Math.PI * 0.92, Math.PI * 1.62);
+        g.stroke();
+      }
+    }
+    this.treeSpriteCache.set(key, c);
+    return c;
+  }
+
   private drawTree(
     ctx: CanvasRenderingContext2D,
     x: number,
@@ -3903,69 +4577,15 @@ export class RTSRenderer {
     color: string,
     rot: number
   ) {
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.scale(scale, scale);
     const seed = Math.abs(Math.floor(x * 0.61 + y * 1.37));
-
-    // Canopy shadow thrown to the SE, elongated like every other shadow
-    ctx.fillStyle = 'rgba(10, 10, 8, 0.32)';
-    this.blobPath(ctx, 13, 15, kind === 'palm' ? 14 : 18, kind === 'palm' ? 9 : 12, seed, 0.3);
-    ctx.fill();
-
-    if (kind === 'palm') {
-      // Curved trunk rising to the NW, fronds as tapered drooping blades
-      ctx.strokeStyle = '#53341b';
-      ctx.lineWidth = 3;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(2, 4);
-      ctx.quadraticCurveTo(0, -2, -3, -6);
-      ctx.stroke();
-      ctx.translate(-3, -6);
-      ctx.rotate(rot);
-      for (let i = 0; i < 7; i++) {
-        ctx.rotate((Math.PI * 2) / 7);
-        const droop = 3.5 + this.hash01(seed + i * 11) * 3;
-        ctx.fillStyle = i % 2 === 0 ? '#3a5429' : '#2f4722';
-        ctx.beginPath();
-        ctx.moveTo(0, 0);
-        ctx.quadraticCurveTo(9, -3.4, 17, droop);
-        ctx.quadraticCurveTo(9, 1.2, 0, 1.8);
-        ctx.closePath();
-        ctx.fill();
-      }
-      ctx.fillStyle = '#6b4a26';
-      ctx.beginPath();
-      ctx.arc(0, 0, 2.6, 0, Math.PI * 2);
-      ctx.fill();
-    } else {
-      // Trunk stub at the SE foot of the canopy
-      ctx.fillStyle = '#4a3420';
-      ctx.fillRect(1.5, 3, 3.4, 6);
-      // Layered irregular canopy: dark under-mass, mid tone, lit NW crown
-      ctx.fillStyle = '#22331a';
-      this.blobPath(ctx, 3, 4, 14.5, 11.5, seed + 3, 0.36);
-      ctx.fill();
-      ctx.fillStyle = color;
-      this.blobPath(ctx, -1, -1, 13.5, 10.5, seed + 7, 0.36);
-      ctx.fill();
-      ctx.fillStyle = 'rgba(128, 152, 86, 0.4)';
-      this.blobPath(ctx, -5, -5, 7.5, 5.5, seed + 11, 0.4);
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(24, 34, 18, 0.55)';
-      ctx.lineWidth = 1.1;
-      for (let i = 0; i < 4; i++) {
-        const bx = -7 + this.hash01(seed + 20 + i) * 13;
-        const by = -5 + this.hash01(seed + 30 + i) * 10;
-        ctx.beginPath();
-        ctx.moveTo(bx, by);
-        ctx.lineTo(bx + 3.5, by + 2.4);
-        ctx.stroke();
-      }
-    }
-
-    ctx.restore();
+    const variant = kind === 'palm' ? seed % 2 : seed % 4;
+    const rotBucket =
+      kind === 'palm'
+        ? Math.floor((((rot % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2)) / (Math.PI * 2) * 6) % 6
+        : 0;
+    const sprite = this.getTreeSprite(kind, variant, color, rotBucket);
+    const size = 128 * scale;
+    ctx.drawImage(sprite, x - 52 * scale, y - 58 * scale, size, size);
   }
 
   private drawProjectile(ctx: CanvasRenderingContext2D, pr: Projectile, time: number) {
@@ -4763,10 +5383,30 @@ export class RTSRenderer {
     if (nightAlpha > 0.01) {
       ctx.fillStyle = `rgba(30, 44, 76, ${nightAlpha})`;
       ctx.fillRect(cam.x - viewW * 0.5, cam.y - viewH * 0.5, viewW, viewH);
-    } else if (h >= 15.5 && h < 18.5) {
-      // Subtle late-afternoon warm golden tint
-      ctx.fillStyle = 'rgba(218, 152, 68, 0.075)';
-      ctx.fillRect(cam.x - viewW * 0.5, cam.y - viewH * 0.5, viewW, viewH);
+    } else {
+      // Directional late-afternoon light over the whole frame: warm from
+      // the NW corner cooling to blue-grey shade in the SE, strongest in
+      // the golden hours, a whisper of it the rest of the day.
+      const golden = h >= 15.5 && h < 18.5 ? 1 : h >= 6 && h < 15.5 ? 0.45 : 0.7;
+      const x0 = cam.x - viewW * 0.5;
+      const y0 = cam.y - viewH * 0.5;
+      const lightGrad = ctx.createLinearGradient(x0, y0, x0 + viewW, y0 + viewH);
+      lightGrad.addColorStop(0, `rgba(255, 176, 92, ${0.13 * golden})`);
+      lightGrad.addColorStop(0.5, `rgba(255, 176, 92, ${0.035 * golden})`);
+      lightGrad.addColorStop(1, `rgba(30, 40, 64, ${0.11 * golden})`);
+      ctx.fillStyle = lightGrad;
+      ctx.fillRect(x0, y0, viewW, viewH);
+      // Dust motes drifting through the light (deterministic, view-culled)
+      if (engine.config.weather !== 'chuva') {
+        ctx.fillStyle = `rgba(255, 224, 168, ${0.16 * golden})`;
+        for (let i = 0; i < 34; i++) {
+          const mx = x0 + ((this.hash01(i * 37 + 5) * viewW + engine.time * (9 + (i % 5) * 3)) % viewW);
+          const my =
+            y0 +
+            ((this.hash01(i * 53 + 9) * viewH + Math.sin(engine.time * 0.6 + i * 1.7) * 14 + viewH) % viewH);
+          ctx.fillRect(mx, my, 1.8, 1.8);
+        }
+      }
     }
 
     if (engine.config.weather === 'chuva') {
@@ -4803,7 +5443,7 @@ export class RTSRenderer {
         const g = vCtx.createRadialGradient(cx, cy, r * 0.52, cx, cy, r);
         g.addColorStop(0, 'rgba(14, 12, 9, 0)');
         g.addColorStop(0.76, 'rgba(14, 12, 9, 0.12)');
-        g.addColorStop(1, 'rgba(10, 9, 7, 0.22)');
+        g.addColorStop(1, 'rgba(16, 11, 7, 0.26)');
         vCtx.fillStyle = g;
         vCtx.fillRect(0, 0, width, height);
       }
