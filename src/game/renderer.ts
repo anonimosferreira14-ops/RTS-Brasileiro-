@@ -672,6 +672,21 @@ export class RTSRenderer {
         for (const [px, py] of [[x0, y1], [ub.x - 8, y1], [ub.x + 8, y1], [x1, y1], [x1, y0 + 4]] as const) {
           ctx.fillRect(px - 2, py - 2, 4, 4);
         }
+        // Portão de grade brasileiro no vão do muro, entreaberto p/ dentro
+        ctx.strokeStyle = 'rgba(28, 30, 28, 0.9)';
+        ctx.lineWidth = 1.1;
+        for (let gx = ub.x - 7; gx <= ub.x + 1; gx += 2.4) {
+          ctx.beginPath(); ctx.moveTo(gx, y1 - 3.5); ctx.lineTo(gx, y1 + 1); ctx.stroke();
+        }
+        ctx.beginPath();
+        ctx.moveTo(ub.x - 8, y1 - 3.5); ctx.lineTo(ub.x + 2, y1 - 3.5);
+        ctx.moveTo(ub.x - 8, y1 + 1); ctx.lineTo(ub.x + 2, y1 + 1);
+        ctx.stroke();
+        // Caixa de correio no pilar do portão
+        ctx.fillStyle = '#7c2d2a';
+        ctx.fillRect(ub.x + 9, y1 - 3, 5, 4);
+        ctx.fillStyle = 'rgba(240, 235, 220, 0.8)';
+        ctx.fillRect(ub.x + 10, y1 - 2, 3, 1);
       }
       // Bushes in the yard corners + a water barrel / plant pots on the east side
       for (let bIdx = 0; bIdx < 3; bIdx++) {
@@ -716,6 +731,32 @@ export class RTSRenderer {
         ctx.fillRect(lx + 4, ly + 1, 7, 6);
         ctx.fillStyle = 'rgba(122, 140, 158, 0.85)';
         ctx.fillRect(lx + 15, ly + 1.5, 6, 5);
+      }
+    }
+
+    // Poste com fio: catenária entre luminárias alinhadas da mesma rua,
+    // com sombra deslocada no asfalto — fiação brasileira sobre a calçada.
+    {
+      const lamps = engine.props.filter((pr) => pr.kind === 'lamp');
+      ctx.lineWidth = 1;
+      for (let i = 0; i < lamps.length; i++) {
+        for (let k = i + 1; k < lamps.length; k++) {
+          const a = lamps[i], b = lamps[k];
+          const dx = b.x - a.x, dy = b.y - a.y;
+          const d = Math.hypot(dx, dy);
+          if (d < 110 || d > 320) continue;
+          if (Math.abs(dx) > 46 && Math.abs(dy) > 46) continue; // só mesma rua
+          const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2 + 9; // barriga do fio
+          ctx.strokeStyle = 'rgba(12, 12, 10, 0.28)';
+          ctx.beginPath(); ctx.moveTo(a.x + 7, a.y + 10);
+          ctx.quadraticCurveTo(mx + 7, my + 10, b.x + 7, b.y + 10); ctx.stroke();
+          ctx.strokeStyle = 'rgba(24, 24, 22, 0.75)';
+          ctx.beginPath(); ctx.moveTo(a.x, a.y - 14);
+          ctx.quadraticCurveTo(mx, my - 14, b.x, b.y - 14); ctx.stroke();
+          ctx.strokeStyle = 'rgba(24, 24, 22, 0.45)';
+          ctx.beginPath(); ctx.moveTo(a.x, a.y - 11);
+          ctx.quadraticCurveTo(mx, my - 10, b.x, b.y - 11); ctx.stroke();
+        }
       }
     }
 
@@ -2482,6 +2523,38 @@ export class RTSRenderer {
         ctx.arc(lx, ly, 2.6, 0, Math.PI * 2);
         ctx.fill();
       }
+      // Coreto octogonal no canto NW + mastro com bandeira no SE
+      {
+        const cx = -hw * 0.52, cy = -hh * 0.52;
+        ctx.fillStyle = 'rgba(10, 10, 8, 0.35)';
+        ctx.beginPath(); ctx.ellipse(cx + 9, cy + 12, 17, 12, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#8a8478';
+        ctx.beginPath(); ctx.arc(cx, cy, 15, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#6e685c';
+        ctx.beginPath(); ctx.arc(cx, cy, 12, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#7e3b2b';
+        ctx.beginPath(); ctx.arc(cx, cy - 2, 16, Math.PI, 0); ctx.closePath(); ctx.fill();
+        ctx.fillStyle = '#96492f';
+        ctx.beginPath();
+        ctx.moveTo(cx - 16, cy - 2); ctx.lineTo(cx, cy - 19); ctx.lineTo(cx + 16, cy - 2);
+        ctx.closePath(); ctx.fill();
+        ctx.strokeStyle = '#4a3826'; ctx.lineWidth = 1.6;
+        for (const px of [-13, -5, 5, 13]) {
+          ctx.beginPath(); ctx.moveTo(cx + px, cy - 3); ctx.lineTo(cx + px, cy + 8); ctx.stroke();
+        }
+        ctx.fillStyle = '#d8d2c2'; ctx.fillRect(cx - 1.5, cy - 24, 3, 6);
+        const fx = hw * 0.52, fy = hh * 0.52;
+        ctx.strokeStyle = 'rgba(10, 10, 8, 0.35)'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(fx, fy); ctx.lineTo(fx + 14, fy + 17); ctx.stroke();
+        ctx.strokeStyle = '#c9c4b4'; ctx.lineWidth = 1.6;
+        ctx.beginPath(); ctx.moveTo(fx, fy); ctx.lineTo(fx, fy - 30); ctx.stroke();
+        ctx.fillStyle = '#2f6d34'; ctx.fillRect(fx, fy - 30, 13, 8);
+        ctx.fillStyle = '#e8c832';
+        ctx.beginPath();
+        ctx.moveTo(fx + 6.5, fy - 29); ctx.lineTo(fx + 11, fy - 26);
+        ctx.lineTo(fx + 6.5, fy - 23); ctx.lineTo(fx + 2, fy - 26);
+        ctx.closePath(); ctx.fill();
+      }
       ctx.strokeStyle = '#2c2d2a';
       ctx.lineWidth = 1.4;
       ctx.strokeRect(-hw, -hh, ub.width, ub.height);
@@ -2730,18 +2803,53 @@ export class RTSRenderer {
         paintWindow(op.x, op.y, 6.5, 9.5, damaged && h01(70 + op.y) < 0.55);
       }
     }
-    // Sign bands / awnings for services
+    // Placa legível + marquise: loja brasileira se reconhece da rua
     if (ub.kind === 'mercado' || ub.kind === 'escola' || ub.kind === 'posto_saude') {
-      ctx.fillStyle = ub.kind === 'mercado' ? '#7c2d2a' : ub.kind === 'escola' ? '#33526e' : '#d8d8d2';
-      ctx.fillRect(-hw + 3, southY + 1, roofW - 6, 4.5);
+      const sign = ub.kind === 'mercado' ? 'MERCADO' : ub.kind === 'escola' ? 'ESCOLA' : 'POSTO DE SAÚDE';
+      ctx.fillStyle = ub.kind === 'mercado' ? '#7c2d2a' : ub.kind === 'escola' ? '#33526e' : '#e3e3dc';
+      ctx.fillRect(-hw + 3, southY + 1, roofW - 6, 8);
+      ctx.strokeStyle = 'rgba(20, 18, 14, 0.65)'; ctx.lineWidth = 1;
+      ctx.strokeRect(-hw + 3, southY + 1, roofW - 6, 8);
+      ctx.fillStyle = ub.kind === 'posto_saude' ? '#992222' : '#f0e8d4';
+      ctx.font = 'bold 7px "Barlow Condensed", sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(sign, -eastW * 0.5, southY + 5.2);
       if (ub.kind === 'mercado') {
-        ctx.fillStyle = 'rgba(232, 224, 200, 0.75)';
-        for (let sx = -hw + 6; sx < eastX - 8; sx += 9) ctx.fillRect(sx, southY + 1, 4, 4.5);
+        // Marquise listrada projetando sombra sobre a vitrine + caixotes
+        ctx.fillStyle = 'rgba(12, 10, 8, 0.4)';
+        ctx.fillRect(-hw + 5, hh - 3, roofW - 10, 4);
+        for (let sx = -hw + 4, i = 0; sx < eastX - 10; sx += 8, i++) {
+          ctx.fillStyle = i % 2 ? '#e6dcc2' : '#9c3a30';
+          ctx.beginPath();
+          ctx.moveTo(sx, southY + 10); ctx.lineTo(sx + 8, southY + 10);
+          ctx.lineTo(sx + 9.5, southY + 16); ctx.lineTo(sx - 1.5, southY + 16);
+          ctx.closePath(); ctx.fill();
+        }
+        ctx.fillStyle = 'rgba(150, 190, 200, 0.4)';
+        ctx.fillRect(-hw + 6, southY + 17, roofW - 26, facadeH - 22);
+        ctx.fillStyle = '#6f5a38';
+        ctx.fillRect(eastX - 17, hh - 9, 9, 8);
+        ctx.fillStyle = '#7d683f';
+        ctx.fillRect(eastX - 16, hh - 15, 8, 6);
+        ctx.strokeStyle = '#463a24'; ctx.lineWidth = 0.8;
+        ctx.strokeRect(eastX - 17, hh - 9, 9, 8);
+      }
+      if (ub.kind === 'escola') {
+        // Mastro com bandeira + quadra riscada no pátio sul
+        ctx.strokeStyle = '#c9c4b4'; ctx.lineWidth = 1.4;
+        ctx.beginPath(); ctx.moveTo(-hw + 9, hh - 2); ctx.lineTo(-hw + 9, southY - 14); ctx.stroke();
+        ctx.fillStyle = '#2f6d34'; ctx.fillRect(-hw + 9, southY - 14, 11, 7);
+        ctx.fillStyle = '#e8c832'; ctx.fillRect(-hw + 12.5, southY - 12.5, 4, 4);
+        ctx.strokeStyle = 'rgba(232, 226, 208, 0.55)'; ctx.lineWidth = 1.2;
+        ctx.strokeRect(-hw + 16, hh - 1, roofW - 30, 6);
       }
       if (ub.kind === 'posto_saude') {
-        ctx.fillStyle = '#992222';
-        ctx.fillRect(-1.6, southY + 1.4, 3.2, 3.8);
-        ctx.fillRect(-2.8, southY + 2.6, 5.6, 1.4);
+        // Vaga de ambulância pintada na calçada
+        ctx.fillStyle = 'rgba(190, 60, 50, 0.75)';
+        ctx.fillRect(8, hh + 1, 26, 5.5);
+        ctx.fillStyle = '#f2eee2';
+        ctx.font = 'bold 5px "JetBrains Mono", monospace';
+        ctx.fillText('AMBULÂNCIA', 21, hh + 4);
       }
     }
     if (ub.kind === 'igreja') {
@@ -2835,9 +2943,11 @@ export class RTSRenderer {
 
     if (ub.kind === 'casa' || ub.kind === 'igreja') {
       const ridgeY = ry + roofH * 0.46;
-      ctx.fillStyle = ub.kind === 'igreja' ? '#8b4e38' : '#8b4330';
+      const tilePal = [['#8b4330', '#6f3323'], ['#96492f', '#783a26'], ['#7e4a34', '#653a28'], ['#8a5a3a', '#6e452c'], ['#7c3b2e', '#633026']];
+      const tile = ub.kind === 'igreja' ? ['#8b4e38', '#6f3c2a'] : tilePal[Math.floor(h01(77) * tilePal.length) % tilePal.length];
+      ctx.fillStyle = tile[0];
       ctx.fillRect(rx, ry, roofW, ridgeY - ry);
-      ctx.fillStyle = ub.kind === 'igreja' ? '#6f3c2a' : '#6f3323';
+      ctx.fillStyle = tile[1];
       ctx.fillRect(rx, ridgeY, roofW, southY - ridgeY);
       ctx.save();
       ctx.beginPath();
@@ -2986,6 +3096,34 @@ export class RTSRenderer {
           ctx.fillRect(-6.5, ry + roofH * 0.32 + 5, 13, 4);
         }
       }
+    }
+
+    if (ub.kind === 'igreja') {
+      // Torre sineira no canto NW: fuste, arco do sino, pirâmide e cruz
+      const tx = rx + 4, ty = ry + 2, tw = 20;
+      ctx.fillStyle = 'rgba(10, 10, 8, 0.4)';
+      ctx.fillRect(tx + 10, ty + 12, tw, roofH * 0.72);
+      ctx.fillStyle = ub.wallColor;
+      ctx.fillRect(tx, ty, tw, roofH * 0.78);
+      ctx.fillStyle = 'rgba(24, 20, 16, 0.3)';
+      ctx.fillRect(tx + tw - 6, ty, 6, roofH * 0.78);
+      ctx.strokeStyle = '#2c2620'; ctx.lineWidth = 1.2;
+      ctx.strokeRect(tx, ty, tw, roofH * 0.78);
+      ctx.fillStyle = '#241d16';
+      ctx.beginPath();
+      ctx.arc(tx + tw / 2, ty + 13, 5.5, Math.PI, 0);
+      ctx.lineTo(tx + tw / 2 + 5.5, ty + 24);
+      ctx.lineTo(tx + tw / 2 - 5.5, ty + 24);
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#c9a84c';
+      ctx.beginPath(); ctx.arc(tx + tw / 2, ty + 17, 3.4, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#6f3c2a';
+      ctx.beginPath();
+      ctx.moveTo(tx - 3, ty + 2); ctx.lineTo(tx + tw / 2, ty - 15); ctx.lineTo(tx + tw + 3, ty + 2);
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#e8e2d2';
+      ctx.fillRect(tx + tw / 2 - 1.2, ty - 23, 2.4, 9);
+      ctx.fillRect(tx + tw / 2 - 3.6, ty - 20, 7.2, 2.2);
     }
 
     if (damaged) {
