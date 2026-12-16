@@ -30,15 +30,15 @@ export const BUILDING_FOOTPRINT_SCALE = 1.5;
 export const SOLDIER_HEIGHT_M = 1.8;
 
 /** Altura visual do soldado em unidades de mundo (sprite base ~29,7). */
-export const SOLDIER_VISUAL_HEIGHT = 38.5;
+export const SOLDIER_VISUAL_HEIGHT = 46; // prévia semirrealista 16/12: soldado grande e legível
 export const SOLDIER_SPRITE_BASE_HEIGHT = 29.7;
 export const SOLDIER_DRAW_SCALE = SOLDIER_VISUAL_HEIGHT / SOLDIER_SPRITE_BASE_HEIGHT;
 /** Silhueta levemente mais larga que o real, para leitura. */
 export const SOLDIER_WIDTH_FACTOR = 1.08;
 
 /** Compressão visual de veículo: px de mundo por metro real. */
-export const VEHICLE_PX_PER_METER = 8.6;
-export const VEHICLE_WIDTH_PX_PER_METER = 10.4;
+export const VEHICLE_PX_PER_METER = 9.9;
+export const VEHICLE_WIDTH_PX_PER_METER = 11.8;
 
 export interface VehicleRealDims {
   /** Comprimento real aproximado (m), com canhão quando aplicável. */
@@ -81,7 +81,7 @@ export const BUILDING_FACADE_DEFAULT = { facadeH: 43, eastW: 22 };
 
 /** Copa máxima menor que casa (66 de largura). */
 export const TREE_SPRITE_SIZE = 128;
-export const TREE_DRAW_FACTOR = 0.55; // 128 * 0,55 ≈ 70 < 99 (casa rodada P), copa com presença
+export const TREE_DRAW_FACTOR = 0.82; // mangueira da prévia: copa com volume, sem passar da casa
 
 /** Larguras de via (m de mundo): avenida < quarteirão, terra = 1 veículo. */
 export const ROAD_WIDTH = {

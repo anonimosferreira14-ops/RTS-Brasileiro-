@@ -782,6 +782,7 @@ const BASE_BUILDING_SHEETS: Record<string, string> = {
   fabrica_municao: 'fabrica-municao-dano',
   galpao: 'deposito-dano',
   posto_mg: 'guarita-dano',
+  bunker_aa: 'guarita-dano', // sem folha própria: guarita iso provisória, listado
   base_avancada: 'combustivel-dano',
 };
 
@@ -792,7 +793,7 @@ export function getBaseBuildingSprite(
 ): SpriteFrame | null {
   // QG com bandeira do Brasil só p/ Brasil; radar/torre/casa-fazenda
   // ficam guardados (sem kind próprio) — ver getStoredBuildingSprite.
-  const sheet = kind === 'hq' ? (faction === 'brasil' ? 'qg-brasil-dano' : null) : BASE_BUILDING_SHEETS[kind];
+  const sheet = kind === 'hq' ? (faction === 'brasil' ? 'qg-brasil-dano' : 'deposito-dano') : BASE_BUILDING_SHEETS[kind]; // QG outra nação sem folha: depósito iso provisório, listado
   if (!sheet) return null;
   const state = hpRatio >= 0.65 ? 'intacto' : hpRatio >= 0.3 ? 'danificado' : 'destruido';
   return sheetFrame('predios', sheet, ['intacto', 'danificado', 'destruido'], state, Math.PI / 4, 'feet');

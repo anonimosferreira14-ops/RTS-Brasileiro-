@@ -254,7 +254,7 @@ export function GameHUD({
         key={kind}
         onClick={() => handleBuildingCardClick(kind)}
         title={`${spec.name} (${spec.buildTime}s): ${spec.description}${missingReq ? ` (Exige ${BUILDING_SPECS[missingReq].name})` : ''}`}
-        className={`relative h-[86px] flex flex-col justify-between p-1.5 border text-left transition-colors cursor-pointer ${
+        className={`relative min-h-[92px] min-w-0 flex flex-col justify-between gap-0.5 p-1.5 border text-left transition-colors cursor-pointer ${
           isSelected
             ? 'bg-[#2a3826]/95 border-[#84cc16] text-white'
             : missingReq || atMax
@@ -264,7 +264,7 @@ export function GameHUD({
             : 'bg-[#171a16]/88 border-white/15 text-[#eef2ec] hover:border-white/50 hover:bg-[#20261f]/95'
         }`}
       >
-        <div className="flex items-center justify-between text-[11px] font-mono-num leading-none">
+        <div className="flex flex-wrap items-center justify-between gap-x-1 text-[11px] font-mono-num leading-none">
           <span className={econ.supply < spec.costSupply ? 'text-red-400 font-semibold' : 'text-[#f3f4f6] font-semibold'}>
             {spec.costSupply}
           </span>
@@ -279,7 +279,7 @@ export function GameHUD({
           <TacticalCardSilhouette id={kind} className="w-12 h-8" />
         </div>
 
-        <div className="text-[9.5px] font-display font-semibold uppercase tracking-wide leading-tight truncate text-center">
+        <div className="text-[9.5px] font-display font-semibold uppercase tracking-wide leading-[1.05] text-center whitespace-normal break-words">
           {missingReq ? `Req: ${BUILDING_SPECS[missingReq].name.split(' ')[0]}` : spec.name}
         </div>
       </button>
@@ -290,9 +290,9 @@ export function GameHUD({
   const teamLabel = (team: string) =>
     team === 'player' ? 'Sua força' : team === 'enemy' ? 'Inimigo' : team === 'rebel' ? 'Rebeldes' : 'Neutro';
   const sheetRow = (label: string, value: string) => (
-    <div key={label} className="flex items-baseline justify-between gap-3 py-0.5 border-b border-white/5">
+    <div key={label} className="flex flex-wrap items-baseline justify-between gap-x-3 py-0.5 border-b border-white/5">
       <span className="text-[10px] uppercase tracking-wider text-white/50">{label}</span>
-      <span className="text-[11.5px] font-mono-num text-white/90 text-right">{value}</span>
+      <span className="min-w-0 break-words text-[11.5px] font-mono-num text-white/90 text-right">{value}</span>
     </div>
   );
   const renderInspectSheet = () => {
@@ -450,7 +450,7 @@ export function GameHUD({
     }
 
     return (
-      <div className="pointer-events-auto fixed left-16 top-24 z-30 w-[348px] max-w-[92vw] max-h-[72vh] overflow-y-auto bg-[#141713]/95 backdrop-blur-md border border-amber-400/40 shadow-2xl p-3">
+      <div className="pointer-events-auto fixed left-16 top-24 z-30 w-[348px] max-w-[calc(100vw-80px)] max-h-[72vh] overflow-y-auto bg-[#141713]/95 backdrop-blur-md border border-amber-400/40 shadow-2xl p-3">
         <div className="flex items-start justify-between gap-2 border-b border-white/10 pb-1.5">
           <div>
             <div className="font-display font-bold uppercase tracking-wide text-[#f3e9c8] text-[15px] leading-tight">{title}</div>
@@ -498,9 +498,9 @@ export function GameHUD({
       }}
     >
       {/* TOP ROW: Left Menu/Quick-Select · Center Tickets · Right Resources & Minimap */}
-      <div className="flex items-start justify-between gap-2">
+      <div className="flex w-full min-w-0 items-start justify-between gap-2">
         {/* TOP-LEFT: Menu / Tips / Pause + Quick-Select Squad Tiles */}
-        <div className="pointer-events-auto flex flex-col gap-2">
+        <div className="pointer-events-auto flex min-w-0 flex-col gap-2">
           <div className="flex flex-wrap items-center gap-1">
             <button
               onClick={onExitToMenu}
@@ -558,11 +558,11 @@ export function GameHUD({
                 tacticalAudio.unlock();
                 tacticalAudio.setVolume(v / 100);
               }}
-              className="w-16 accent-lime-400 cursor-pointer"
+              className="w-16 min-w-10 shrink accent-lime-400 cursor-pointer"
             />
           </div>
 
-          <div className="text-[11px] font-mono-num text-white/75 drop-shadow">
+          <div className="max-w-full break-words text-[11px] font-mono-num text-white/75 drop-shadow">
             {fac.shortName} · {formatTime(engine.timeOfDay)} · {fps} FPS
             {engine.config.weather === 'chuva' && (
               <>
@@ -651,12 +651,12 @@ export function GameHUD({
         </div>
 
         {/* TOP-CENTER: Tickets & A/B/C Capture Points Bar */}
-        <div className="pointer-events-auto flex flex-col items-center gap-1.5">
+        <div className="pointer-events-auto flex min-w-0 flex-1 flex-col items-center gap-1.5">
           {engine.config.mode === 'fronteira' ? (
-            <div className="bg-[#161916]/88 backdrop-blur-md border border-white/15 px-4 py-1.5 shadow-xl flex items-center gap-5">
+            <div className="flex max-w-full items-center gap-2 border border-white/15 bg-[#161916]/88 px-2.5 py-1.5 shadow-xl backdrop-blur-md min-[1100px]:gap-4 min-[1400px]:gap-5 min-[1400px]:px-4">
               {/* Player Tickets */}
-              <div className="w-32">
-                <div className="flex items-baseline justify-between">
+              <div className="w-[clamp(68px,9vw,128px)] min-w-0">
+                <div className="flex flex-wrap items-baseline justify-between gap-x-1">
                   <span className="font-mono-num text-xl font-bold text-white leading-none">
                     {Math.ceil(engine.playerTickets)}
                   </span>
@@ -678,7 +678,7 @@ export function GameHUD({
               </div>
 
               {/* Capture Diamonds A B C */}
-              <div className="flex items-center gap-3 px-2">
+              <div className="flex shrink-0 items-center gap-2 px-1 min-[1100px]:gap-3 min-[1100px]:px-2">
                 {engine.capturePoints.map((cp) => (
                   <button
                     key={cp.id}
@@ -701,8 +701,8 @@ export function GameHUD({
               </div>
 
               {/* Enemy Tickets */}
-              <div className="w-32 text-right">
-                <div className="flex items-baseline justify-between">
+              <div className="w-[clamp(68px,9vw,128px)] min-w-0 text-right">
+                <div className="flex flex-wrap items-baseline justify-between gap-x-1">
                   <span className="text-[10px] text-white/60 uppercase tracking-wider">
                     {engine.enemyTicketBleedPerMin > 0 && (
                       <span className="mr-1 font-mono-num font-bold normal-case text-amber-300">
@@ -724,7 +724,7 @@ export function GameHUD({
               </div>
             </div>
           ) : (
-            <div className="bg-[#161916]/88 backdrop-blur-md border border-white/15 px-5 py-2 shadow-xl flex items-center gap-4 text-xs">
+            <div className="flex max-w-full flex-wrap items-center justify-center gap-x-4 gap-y-1 border border-white/15 bg-[#161916]/88 px-5 py-2 text-center text-xs shadow-xl backdrop-blur-md">
               <span className="font-display text-base font-bold text-amber-300 uppercase">
                 Defesa · Onda {engine.waveNumber}
               </span>
@@ -735,7 +735,7 @@ export function GameHUD({
           )}
 
           {/* Center City Strategic Bonus + Active Production Queue */}
-          <div className="bg-[#161916]/84 border border-white/15 px-3 py-0.5 text-[11px] font-mono-num text-white/85 flex items-center gap-3">
+          <div className="flex max-w-full flex-wrap items-center justify-center gap-x-3 gap-y-0.5 border border-white/15 bg-[#161916]/84 px-3 py-0.5 text-center text-[11px] font-mono-num text-white/85">
             {centerPoint && (
               <span
                 className={
@@ -791,7 +791,7 @@ export function GameHUD({
             tornWire.length > 0 ||
             shelledSquads.length > 0 ||
             isolatedFobs.length > 0) && (
-            <div className="flex flex-wrap items-center justify-center gap-1.5">
+            <div className="flex max-w-full flex-wrap items-center justify-center gap-1.5 [&>button]:max-w-full [&>button]:whitespace-normal [&>button]:break-words [&>button]:text-center">
               {dryTurrets.length > 0 && (
                 <button
                   onClick={() => onJumpCamera(dryTurrets[0].x, dryTurrets[0].y)}
@@ -880,7 +880,7 @@ export function GameHUD({
           )}
 
           {(activeBuilds.length > 0 || queuedItems.length > 0) && (
-            <div className="bg-[#161916]/88 border border-white/15 px-3 py-1 text-[11px] font-mono-num flex flex-wrap items-center justify-center gap-3">
+            <div className="flex max-w-full flex-wrap items-center justify-center gap-x-3 gap-y-0.5 border border-white/15 bg-[#161916]/88 px-3 py-1 text-center text-[11px] font-mono-num [&>span]:break-words">
               {activeBuilds.map((b) => (
                 <span key={b.id} className="text-sky-300">
                   Obra {b.name} · {Math.floor(b.progress)}%
@@ -908,11 +908,11 @@ export function GameHUD({
         </div>
 
         {/* TOP-RIGHT: Resources Bar + Diamond Minimap + 4-Tab 3-Column Build/Unit Grid */}
-        <div className="pointer-events-auto flex flex-col items-end gap-1.5">
+        <div className="pointer-events-auto flex w-[min(306px,calc(100vw-20px))] shrink-0 flex-col items-end gap-1.5 min-[1400px]:w-auto">
           {/* Resource Summary Header */}
-          <div className="bg-[#161916]/88 backdrop-blur-md border border-white/15 px-3 py-1.5 shadow-xl flex items-center gap-3 text-xs">
+          <div className="flex w-full flex-wrap items-center gap-x-3 gap-y-1.5 border border-white/15 bg-[#161916]/88 px-3 py-1.5 text-xs shadow-xl backdrop-blur-md min-[1400px]:w-auto min-[1400px]:flex-nowrap">
             <div>
-              <div className="flex items-baseline gap-1 font-mono-num">
+              <div className="flex flex-wrap items-baseline gap-x-1 font-mono-num">
                 <span className="text-base font-bold text-white leading-none">{Math.floor(econ.supply)}</span>
                 <span className="text-[10px] text-white/45">/{econ.maxSupply}</span>
                 <span className="text-[10px] text-[#a3e635]">+{econ.supplyIncomePerMin}/MIN</span>
@@ -920,8 +920,8 @@ export function GameHUD({
               <div className="text-[9px] text-white/55 uppercase tracking-wider">Supply</div>
             </div>
 
-            <div className="border-l border-white/15 pl-2.5">
-              <div className="flex items-baseline gap-1 font-mono-num">
+            <div className="min-w-0 min-[1400px]:border-l min-[1400px]:border-white/15 min-[1400px]:pl-2.5">
+              <div className="flex flex-wrap items-baseline gap-x-1 font-mono-num">
                 <span className="text-base font-bold text-[#fbbf24] leading-none">{Math.floor(econ.food)}</span>
                 {econ.foodUpkeepPerMin > 0 && (
                   <span className="text-[10px] text-amber-300/80" title="Consumo de alimento da tropa">
@@ -932,22 +932,22 @@ export function GameHUD({
               <div className="text-[9px] text-white/55 uppercase tracking-wider">Alimento</div>
             </div>
 
-            <div className="border-l border-white/15 pl-2.5">
-              <div className="flex items-baseline gap-1 font-mono-num">
+            <div className="min-w-0 min-[1400px]:border-l min-[1400px]:border-white/15 min-[1400px]:pl-2.5">
+              <div className="flex flex-wrap items-baseline gap-x-1 font-mono-num">
                 <span className="text-base font-bold text-[#38bdf8] leading-none">{Math.floor(econ.fuel)}</span>
                 <span className="text-[10px] text-sky-300/75">+{econ.fuelIncomePerMin}</span>
               </div>
               <div className="text-[9px] text-white/55 uppercase tracking-wider">Comb.</div>
             </div>
 
-            <div className="border-l border-white/15 pl-2.5">
+            <div className="min-w-0 min-[1400px]:border-l min-[1400px]:border-white/15 min-[1400px]:pl-2.5">
               <div className="font-mono-num text-base font-bold text-white leading-none">
                 {squadUsage.total}/{squadUsage.cap}
               </div>
               <div className="text-[9px] text-white/55 uppercase tracking-wider">Pelotões</div>
             </div>
 
-            <div className="border-l border-white/15 pl-2.5">
+            <div className="min-w-0 min-[1400px]:border-l min-[1400px]:border-white/15 min-[1400px]:pl-2.5">
               <div
                 className={`font-mono-num text-base font-bold leading-none ${
                   personnel.total >= personnel.capacity ? 'text-red-300' : 'text-white'
@@ -963,7 +963,7 @@ export function GameHUD({
             <button
               onClick={() => setPanelCollapsed((c) => !c)}
               title={panelCollapsed ? 'Expandir painel lateral' : 'Recolher painel lateral'}
-              className="ml-1 p-1 border border-white/15 hover:border-white/45 text-white/80 cursor-pointer"
+              className="ml-auto shrink-0 cursor-pointer border border-white/15 p-1 text-white/80 hover:border-white/45 min-[1400px]:ml-1"
             >
               {panelCollapsed ? <ChevronLeft className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
             </button>
@@ -972,22 +972,24 @@ export function GameHUD({
           {!panelCollapsed && (
             <>
               {/* Diamond Minimap */}
-              <Minimap
-                engine={engine}
-                cam={cam}
-                viewportW={viewportW}
-                viewportH={viewportH}
-                onJumpCamera={onJumpCamera}
-              />
+              <div className="w-full min-[1400px]:w-[306px]">
+                <Minimap
+                  engine={engine}
+                  cam={cam}
+                  viewportW={viewportW}
+                  viewportH={viewportH}
+                  onJumpCamera={onJumpCamera}
+                />
+              </div>
 
               {/* Compact Diplomacy + Stress Test Strip */}
-              <div className="w-[306px] flex items-center gap-1.5">
+              <div className="w-full min-[1400px]:w-[306px] flex items-center gap-1.5">
                 <button
                   onClick={() => {
                     engine.negotiateRebels();
                     onTickRefresh();
                   }}
-                  className={`flex-1 py-1 px-2 border text-[10px] font-display font-semibold uppercase tracking-wider flex items-center justify-center gap-1 cursor-pointer ${
+                  className={`min-w-0 flex-1 py-1 px-2 border text-[10px] leading-tight font-display font-semibold uppercase tracking-wider flex items-center justify-center gap-1 cursor-pointer ${
                     engine.rebelDiplomacy.relation === 'allied'
                       ? 'bg-emerald-900/70 border-emerald-400 text-emerald-100'
                       : engine.rebelDiplomacy.relation === 'truce'
@@ -1019,7 +1021,7 @@ export function GameHUD({
               </div>
 
               {/* 4-Tab Icon Strip */}
-              <div className="w-[306px] grid grid-cols-4 gap-1">
+              <div className="w-full min-[1400px]:w-[306px] grid grid-cols-4 gap-1">
                 <button
                   onClick={() => setTab('obras')}
                   title="Obras & Logística"
@@ -1067,7 +1069,7 @@ export function GameHUD({
               </div>
 
               {/* Tab Header Title */}
-              <div className="w-[306px] text-right text-[10px] font-display font-bold tracking-widest text-white/75 uppercase">
+              <div className="w-full min-[1400px]:w-[306px] break-words text-right text-[10px] font-display font-bold uppercase leading-tight tracking-widest text-white/75">
                 {tab === 'obras'
                   ? 'Instalações & Logística'
                   : tab === 'defesas'
@@ -1078,7 +1080,7 @@ export function GameHUD({
               </div>
 
               {/* 3-Column Tactical Card Grid */}
-              <div className="w-[306px] grid grid-cols-3 gap-1 max-h-[300px] overflow-y-auto">
+              <div className="w-full min-[1400px]:w-[306px] grid max-h-[320px] grid-cols-3 gap-1 overflow-y-auto">
                 {tab === 'obras' && obrasList.map(renderBuildingTile)}
 
                 {tab === 'defesas' && (
@@ -1087,33 +1089,33 @@ export function GameHUD({
                     <button
                       onClick={onToggleTrenchDraw}
                       title="Arraste com o botão esquerdo no mapa para traçar uma linha de trincheira e conectar a ninhos MG/AA"
-                      className={`relative h-[86px] flex flex-col justify-between p-1.5 border text-left transition-colors cursor-pointer ${
+                      className={`relative min-h-[92px] min-w-0 flex flex-col justify-between gap-0.5 p-1.5 border text-left transition-colors cursor-pointer ${
                         trenchDrawMode
                           ? 'bg-[#2a3826]/95 border-[#84cc16] text-white'
                           : 'bg-[#171a16]/88 border-white/15 hover:border-white/50 text-[#eef2ec]'
                       }`}
                     >
-                      <div className="flex items-center justify-between text-[11px] font-mono-num leading-none">
+                      <div className="flex flex-wrap items-center justify-between gap-x-1 text-[11px] font-mono-num leading-none">
                         <span className="font-semibold text-[#f3f4f6]">45-95</span>
                         <span className="text-[10px] text-white/50">Arraste</span>
                       </div>
                       <div className="flex items-center justify-center my-auto text-white/90">
                         <TacticalCardSilhouette id="draw_trench" className="w-12 h-8" />
                       </div>
-                      <div className="text-[9.5px] font-display font-semibold uppercase tracking-wide text-center truncate">
+                      <div className="text-[9.5px] font-display font-semibold uppercase tracking-wide leading-[1.05] text-center whitespace-normal break-words">
                         {trenchDrawMode ? 'Traçando...' : 'Traçar Vala'}
                       </div>
                     </button>
                     <button
                       onClick={onToggleWireDraw}
                       title="Arraste no mapa para estender arame farpado — ideal à frente da trincheira: atacante enrosca lento e exposto. Engenheiros constroem e cortam (botão direito no arame)."
-                      className={`relative h-[86px] flex flex-col justify-between p-1.5 border text-left transition-colors cursor-pointer ${
+                      className={`relative min-h-[92px] min-w-0 flex flex-col justify-between gap-0.5 p-1.5 border text-left transition-colors cursor-pointer ${
                         wireDrawMode
                           ? 'bg-[#2a3826]/95 border-[#84cc16] text-white'
                           : 'bg-[#171a16]/88 border-white/15 hover:border-white/50 text-[#eef2ec]'
                       }`}
                     >
-                      <div className="flex items-center justify-between text-[11px] font-mono-num leading-none">
+                      <div className="flex flex-wrap items-center justify-between gap-x-1 text-[11px] font-mono-num leading-none">
                         <span className="font-semibold text-[#f3f4f6]">22-54</span>
                         <span className="text-[10px] text-white/50">Arraste</span>
                       </div>
@@ -1125,7 +1127,7 @@ export function GameHUD({
                           <path d="M4 26 L44 6 M4 6 L44 26" strokeWidth="1" opacity="0.6" />
                         </svg>
                       </div>
-                      <div className="text-[9.5px] font-display font-semibold uppercase tracking-wide text-center truncate">
+                      <div className="text-[9.5px] font-display font-semibold uppercase tracking-wide leading-[1.05] text-center whitespace-normal break-words">
                         {wireDrawMode ? 'Estendendo...' : 'Arame Farpado'}
                       </div>
                     </button>
@@ -1135,9 +1137,9 @@ export function GameHUD({
                         onTickRefresh();
                       }}
                       title="Requisitar carga nacional de emergência (60 Alimento → +120 Supply, recarga 90s, máx. 3)"
-                      className="relative h-[86px] flex flex-col justify-between p-1.5 border bg-[#171a16]/88 border-white/15 hover:border-amber-400 text-[#eef2ec] cursor-pointer"
+                      className="relative min-h-[92px] min-w-0 flex flex-col justify-between gap-0.5 p-1.5 border bg-[#171a16]/88 border-white/15 hover:border-amber-400 text-[#eef2ec] cursor-pointer"
                     >
-                      <div className="flex items-center justify-between text-[11px] font-mono-num">
+                      <div className="flex flex-wrap items-center justify-between gap-x-1 text-[11px] font-mono-num">
                         <span className="text-[#fbbf24] font-semibold">60a</span>
                         <span className="text-[10px] text-white/60">
                           {econ.nationDropsUsed}/{econ.nationDropMax}
@@ -1146,7 +1148,7 @@ export function GameHUD({
                       <div className="flex items-center justify-center my-auto text-amber-300">
                         <TacticalCardSilhouette id="nation_drop" className="w-12 h-8" />
                       </div>
-                      <div className="text-[9.5px] font-display font-semibold uppercase text-center truncate">
+                      <div className="text-[9.5px] font-display font-semibold uppercase leading-[1.05] text-center whitespace-normal break-words">
                         {econ.nationDropCooldown > 0
                           ? `${Math.ceil(econ.nationDropCooldown)}s`
                           : 'Carga Nação'}
@@ -1173,7 +1175,7 @@ export function GameHUD({
                           onTickRefresh();
                         }}
                         title={`${tpl.name} (${tpl.costSupply} Sup / ${tpl.costFood} Alim · ${tpl.buildTime}s · ${tpl.roles.length} homens do Quartel ${personnel.total}/${personnel.capacity}) — ${tpl.shortDesc}`}
-                        className={`relative h-[86px] flex flex-col justify-between p-1.5 border text-left transition-colors cursor-pointer ${
+                        className={`relative min-h-[92px] min-w-0 flex flex-col justify-between gap-0.5 p-1.5 border text-left transition-colors cursor-pointer ${
                           !hasQuartel || atCap
                             ? 'bg-[#121512]/85 border-white/10 text-white/40'
                             : cantAfford
@@ -1181,7 +1183,7 @@ export function GameHUD({
                             : 'bg-[#171a16]/88 border-white/15 text-[#eef2ec] hover:border-white/50 hover:bg-[#20261f]/95'
                         }`}
                       >
-                        <div className="flex items-center justify-between text-[11px] font-mono-num leading-none">
+                        <div className="flex flex-wrap items-center justify-between gap-x-1 text-[11px] font-mono-num leading-none">
                           <span className={econ.supply < tpl.costSupply ? 'text-red-400 font-semibold' : 'font-semibold'}>
                             {tpl.costSupply}
                           </span>
@@ -1196,7 +1198,7 @@ export function GameHUD({
                             />
                           )}
                         </div>
-                        <div className="text-[9.5px] font-display font-semibold uppercase tracking-wide truncate text-center">
+                        <div className="text-[9.5px] font-display font-semibold uppercase tracking-wide leading-[1.05] text-center whitespace-normal break-words">
                           {!hasQuartel
                             ? 'Req: Quartel'
                             : atPersonnelCap
@@ -1226,7 +1228,7 @@ export function GameHUD({
                             onTickRefresh();
                           }}
                           title={`${v.name} — ${v.roleLabel} · Tripulação: ${crewNeeded} homens do Quartel (efetivo ${personnel.total}/${personnel.capacity}); sem tripulação não sai da Oficina`}
-                          className={`relative h-[86px] flex flex-col justify-between p-1.5 border text-left transition-colors cursor-pointer ${
+                          className={`relative min-h-[92px] min-w-0 flex flex-col justify-between gap-0.5 p-1.5 border text-left transition-colors cursor-pointer ${
                             !hasOficina
                               ? 'bg-[#121512]/85 border-white/10 text-white/40'
                               : cantAfford
@@ -1234,7 +1236,7 @@ export function GameHUD({
                               : 'bg-[#171a16]/88 border-white/15 text-[#eef2ec] hover:border-white/50 hover:bg-[#20261f]/95'
                           }`}
                         >
-                          <div className="flex items-center justify-between text-[11px] font-mono-num leading-none">
+                          <div className="flex flex-wrap items-center justify-between gap-x-1 text-[11px] font-mono-num leading-none">
                             <span className="font-semibold">{v.costSupply}</span>
                             <span className={`text-[10px] ${noCrew ? 'font-bold text-red-300' : 'text-white/60'}`} title="Tripulantes do Quartel">
                               {crewNeeded} trip.
@@ -1244,7 +1246,7 @@ export function GameHUD({
                           <div className="flex items-center justify-center my-auto text-white/85">
                             <TacticalCardSilhouette id={v.id} className="w-12 h-8" />
                           </div>
-                          <div className="text-[9.5px] font-display font-semibold uppercase tracking-wide truncate text-center">
+                          <div className="text-[9.5px] font-display font-semibold uppercase tracking-wide leading-[1.05] text-center whitespace-normal break-words">
                             {!hasOficina ? 'Req: Oficina' : noCrew ? 'Sem tripulação' : v.name}
                           </div>
                         </button>
@@ -1260,7 +1262,7 @@ export function GameHUD({
                           key={a.id}
                           onClick={() => onSelectAir(active ? null : a.id)}
                           title={`${a.name} — ${a.description}`}
-                          className={`relative h-[86px] flex flex-col justify-between p-1.5 border text-left transition-colors cursor-pointer ${
+                          className={`relative min-h-[92px] min-w-0 flex flex-col justify-between gap-0.5 p-1.5 border text-left transition-colors cursor-pointer ${
                             active
                               ? 'bg-sky-900/75 border-sky-400 text-white'
                               : !hasAir || cd > 0
@@ -1268,14 +1270,14 @@ export function GameHUD({
                               : 'bg-[#171d20]/88 border-sky-400/25 text-amber-200 hover:border-sky-400'
                           }`}
                         >
-                          <div className="flex items-center justify-between text-[11px] font-mono-num leading-none">
+                          <div className="flex flex-wrap items-center justify-between gap-x-1 text-[11px] font-mono-num leading-none">
                             <span className="font-semibold text-amber-300">{a.costSupply}</span>
                             <span className="text-[10px] text-sky-300">{a.costFuel}c</span>
                           </div>
                           <div className="flex items-center justify-center my-auto text-amber-200/85">
                             <TacticalCardSilhouette id={a.id} className="w-12 h-8" />
                           </div>
-                          <div className="text-[9.5px] font-display font-semibold uppercase tracking-wide truncate text-center">
+                          <div className="text-[9.5px] font-display font-semibold uppercase tracking-wide leading-[1.05] text-center whitespace-normal break-words">
                             {!hasAir ? 'Req: Helip.' : cd > 0 ? `${Math.ceil(cd)}s` : a.name}
                           </div>
                         </button>
@@ -1294,11 +1296,11 @@ export function GameHUD({
       {/* BOTTOM ROW: Left Selected Status Bar + Center Notifications/Placement Hint */}
       <div className="flex flex-wrap items-end justify-between gap-2">
         {/* Bottom-Left: Squad Roster Sheet + Selected Unit / Squad Bar */}
-        <div className="pointer-events-auto flex flex-col items-start gap-1.5">
+        <div className="pointer-events-auto flex min-w-0 max-w-full flex-col items-start gap-1.5">
           {selectedSquads.length === 1 && showRoster && (
-            <div className="bg-[#161916]/92 backdrop-blur-md border border-white/15 p-2 w-[430px] max-w-[92vw] shadow-xl">
+            <div className="w-[430px] max-w-[calc(100vw-20px)] border border-white/15 bg-[#161916]/92 p-2 shadow-xl backdrop-blur-md">
               <div className="flex items-center justify-between border-b border-white/10 pb-1 mb-1.5 text-[10px] font-display uppercase tracking-wider">
-                <span className="text-[#e7dec0] font-bold">
+                <span className="min-w-0 break-words text-[#e7dec0] font-bold">
                   Ficha do Pelotão · {selectedSquads[0].name}
                 </span>
                 <button
@@ -1330,14 +1332,14 @@ export function GameHUD({
                         onTickRefresh();
                       }}
                       title={`${sol.bio.fullName}, ${sol.bio.age} anos, de ${sol.bio.hometown} — clique para a ficha completa`}
-                      className={`w-full py-0.5 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-white/5 ${
+                      className={`w-full py-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-left cursor-pointer hover:bg-white/5 ${
                         sol.state === 'dead' ? 'opacity-40 line-through' : ''
                       }`}
                     >
-                      <span className="text-white/90 truncate w-24">{sol.name}</span>
-                      <span className="text-white/65 truncate w-24">{ROLE_STATS[sol.role].label}</span>
-                      <span className={`w-18 truncate ${rankColor}`}>{VETERANCY_RANK_LABELS[sol.rank]}</span>
-                      <span className="text-white/55 truncate w-24">{SOLDIER_TRAIT_LABELS[sol.trait]}</span>
+                      <span className="min-w-0 flex-1 basis-20 break-words leading-tight text-white/90">{sol.name}</span>
+                      <span className="min-w-0 flex-1 basis-20 break-words leading-tight text-white/65">{ROLE_STATS[sol.role].label}</span>
+                      <span className={`min-w-0 flex-1 basis-14 break-words leading-tight ${rankColor}`}>{VETERANCY_RANK_LABELS[sol.rank]}</span>
+                      <span className="min-w-0 flex-1 basis-20 break-words leading-tight text-white/55">{SOLDIER_TRAIT_LABELS[sol.trait]}</span>
                       <span
                         className={`w-9 text-right ${
                           sol.moral < 35 ? 'text-[#e07b72]' : 'text-[#a8c47a]'
@@ -1345,7 +1347,7 @@ export function GameHUD({
                       >
                         {Math.round(sol.moral)}%
                       </span>
-                      <span className="text-white/75 w-20 text-right truncate">{statusText}</span>
+                      <span className="min-w-0 flex-1 basis-16 break-words text-right leading-tight text-white/75">{statusText}</span>
                     </button>
                   );
                 })}
@@ -1354,7 +1356,7 @@ export function GameHUD({
           )}
 
           {selectedSquads.length > 0 ? (
-            <div className="bg-[#161916]/88 backdrop-blur-md border border-white/15 px-3 py-1.5 flex flex-wrap items-center gap-3 text-xs">
+            <div className="flex max-w-[calc(100vw-20px)] flex-wrap items-center gap-x-3 gap-y-1.5 border border-white/15 bg-[#161916]/88 px-3 py-1.5 text-xs backdrop-blur-md">
               <div className="flex items-center gap-2 font-mono-num">
                 <Users className="w-3.5 h-3.5 text-white/75" />
                 <span className="text-white/60 uppercase text-[10px]">Homens</span>
@@ -1470,7 +1472,7 @@ export function GameHUD({
               </div>
             </div>
           ) : selectedVehicles.length > 0 ? (
-            <div className="bg-[#161916]/88 backdrop-blur-md border border-white/15 px-3 py-1.5 flex items-center gap-3 text-xs">
+            <div className="flex max-w-[calc(100vw-20px)] flex-wrap items-center gap-x-3 gap-y-1.5 border border-white/15 bg-[#161916]/88 px-3 py-1.5 text-xs backdrop-blur-md [&>span]:min-w-0 [&>span]:break-words">
               <span className="font-display font-bold uppercase text-white">
                 {selectedVehicles.length === 1 ? selectedVehicles[0].spec.name : `${selectedVehicles.length} Blindados`}
               </span>
@@ -1509,7 +1511,7 @@ export function GameHUD({
               )}
             </div>
           ) : selectedBuildings.length > 0 ? (
-            <div className="bg-[#161916]/88 backdrop-blur-md border border-white/15 px-3 py-1.5 flex items-center gap-3 text-xs">
+            <div className="flex max-w-[calc(100vw-20px)] flex-wrap items-center gap-x-3 gap-y-1.5 border border-white/15 bg-[#161916]/88 px-3 py-1.5 text-xs backdrop-blur-md [&>span]:min-w-0 [&>span]:break-words">
               <span className="font-display font-bold uppercase text-white">{selectedBuildings[0].name}</span>
               <span className="font-mono-num text-[11px] text-white/75">
                 HP {Math.round(selectedBuildings[0].hp)}/{selectedBuildings[0].maxHp}
@@ -1562,7 +1564,7 @@ export function GameHUD({
               )}
             </div>
           ) : (
-            <div className="bg-[#161916]/82 border border-white/15 px-3 py-1.5 text-[11px] font-mono-num text-white/75 flex items-center gap-3">
+            <div className="flex max-w-[calc(100vw-20px)] flex-wrap items-center gap-x-3 gap-y-1 border border-white/15 bg-[#161916]/82 px-3 py-1.5 text-[11px] font-mono-num text-white/75">
               <span>HOMENS {soldiersCount.player}</span>
               <span className="text-white/35">|</span>
               <span>TOTAL TEATRO {soldiersCount.total}</span>
@@ -1571,9 +1573,9 @@ export function GameHUD({
         </div>
 
         {/* Bottom-Center: Placement / Trench / Air Hint or Quiet Event Toast */}
-        <div className="pointer-events-auto flex flex-col items-center gap-1.5 max-w-md mx-auto">
+        <div className="pointer-events-auto mx-auto flex min-w-0 max-w-[min(28rem,calc(100vw-20px))] flex-col items-center gap-1.5">
           {(activePlacement || activeAirId || attackMoveArmed || trenchDrawMode || wireDrawMode) && (
-            <div className="bg-[#161916]/95 border border-[#84cc16] px-3 py-1 text-xs flex items-center gap-3 shadow-lg">
+            <div className="flex max-w-full flex-wrap items-center justify-center gap-x-3 gap-y-1 border border-[#84cc16] bg-[#161916]/95 px-3 py-1 text-center text-xs shadow-lg">
               <span className="text-[#d9f99d]">
                 {wireDrawMode
                   ? 'Arame Farpado · Arraste à frente da trincheira · Dir. cancela'
@@ -1597,7 +1599,7 @@ export function GameHUD({
           {engine.notifications.slice(0, 2).map((n) => (
             <div
               key={n.id}
-              className={`px-3 py-1 text-[11px] border backdrop-blur-sm ${
+              className={`max-w-full break-words px-3 py-1 text-center text-[11px] border backdrop-blur-sm ${
                 n.tone === 'danger'
                   ? 'bg-red-950/85 border-red-400/50 text-red-100'
                   : n.tone === 'warn'
@@ -1612,12 +1614,12 @@ export function GameHUD({
           ))}
         </div>
 
-        <div className="hidden md:block w-[306px]" />
+        <div className="hidden w-[306px] shrink-0 min-[1400px]:block" />
       </div>
 
       {/* Collapsible DICAS (Tips) Overlay */}
       {showTips && (
-        <div className="pointer-events-auto fixed top-14 left-3 z-40 w-80 bg-[#161916]/95 backdrop-blur-md border border-white/20 p-4 shadow-2xl text-xs space-y-2.5">
+        <div className="pointer-events-auto fixed left-3 top-14 z-40 max-h-[calc(100vh-70px)] w-80 max-w-[calc(100vw-24px)] space-y-2.5 overflow-y-auto border border-white/20 bg-[#161916]/95 p-4 text-xs shadow-2xl backdrop-blur-md">
           <div className="flex items-center justify-between border-b border-white/15 pb-2">
             <span className="font-display text-sm font-bold uppercase tracking-wider text-white">
               Guia Tático Rápido

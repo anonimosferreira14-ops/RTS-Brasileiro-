@@ -286,7 +286,7 @@ export function Minimap({ engine, cam, viewportW, viewportH, onJumpCamera }: Min
   };
 
   return (
-    <div className="w-[306px] bg-[#161916]/90 backdrop-blur-md border border-white/15 p-1.5 shadow-xl">
+    <div className="w-full bg-[#161916]/90 backdrop-blur-md border border-white/15 p-1.5 shadow-xl">
       <div className="flex items-center justify-between text-[9px] font-mono-num text-white/55 uppercase tracking-wider px-0.5 pb-1">
         <span>Mapa Tático</span>
         <span>O · · · · L</span>

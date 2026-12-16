@@ -151,6 +151,25 @@ export class RTSRenderer {
     ctx.closePath();
   }
 
+  /** Losango isométrico 2:1 no chão (footprint sem vista de cima). */
+  private isoDiamond(ctx: CanvasRenderingContext2D, cx: number, cy: number, w: number, h: number) {
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - h * 0.5);
+    ctx.lineTo(cx + w * 0.5, cy);
+    ctx.lineTo(cx, cy + h * 0.5);
+    ctx.lineTo(cx - w * 0.5, cy);
+    ctx.closePath();
+  }
+
+  private groundEllipse(ctx: CanvasRenderingContext2D, x: number, y: number, rx: number, alpha = 0.18) {
+    ctx.save();
+    ctx.fillStyle = `rgba(18, 20, 14, ${alpha})`;
+    ctx.beginPath();
+    ctx.ellipse(x, y, rx, rx * 0.32, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
   /** Extruded cast shadow of an axis-aligned rect, stepped for a soft edge.
    *  `angle` is the object's own rotation: the shadow offset is rotated into
    *  local space so it always falls SE in world space, whatever the heading
@@ -161,22 +180,17 @@ export class RTSRenderer {
     y: number,
     w: number,
     h: number,
-    height: number,
-    angle = 0,
-    alpha = 0.34
+    _height: number,
+    _angle = 0,
+    alpha = 0.2
   ) {
-    const wx = height * SHADOW_DX;
-    const wy = height * SHADOW_DY;
-    const cos = Math.cos(-angle);
-    const sin = Math.sin(-angle);
-    const ox = wx * cos - wy * sin;
-    const oy = wx * sin + wy * cos;
-    const steps = 4;
-    ctx.fillStyle = `rgba(12, 11, 8, ${alpha / steps})`;
-    for (let i = 1; i <= steps; i++) {
-      const t = i / steps;
-      ctx.fillRect(x + ox * t, y + oy * t, w, h);
-    }
+    // Item 5: só elipse pequena e transparente na base, sem sombra longa.
+    ctx.save();
+    ctx.fillStyle = `rgba(18, 20, 14, ${Math.min(0.22, alpha * 0.55)})`;
+    ctx.beginPath();
+    ctx.ellipse(x + w * 0.5, y + h * 0.96, Math.max(5, w * 0.42), Math.max(2.5, Math.min(13, h * 0.2)), 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
   }
 
   /** Same extrusion for an irregular blob silhouette (canopies, turrets). */
@@ -186,32 +200,17 @@ export class RTSRenderer {
     cy: number,
     rx: number,
     ry: number,
-    height: number,
-    seed: number,
-    alpha = 0.3,
-    angle = 0
+    _height: number,
+    _seed: number,
+    alpha = 0.2,
+    _angle = 0
   ) {
-    const wx = height * SHADOW_DX;
-    const wy = height * SHADOW_DY;
-    const cos = Math.cos(-angle);
-    const sin = Math.sin(-angle);
-    const ox = wx * cos - wy * sin;
-    const oy = wx * sin + wy * cos;
-    const steps = 4;
-    ctx.fillStyle = `rgba(12, 11, 8, ${alpha / steps})`;
-    for (let i = 1; i <= steps; i++) {
-      const t = i / steps;
-      this.blobPath(
-        ctx,
-        cx + ox * t,
-        cy + oy * t,
-        rx * (1 - t * 0.12),
-        ry * (1 - t * 0.12),
-        seed,
-        0.3
-      );
-      ctx.fill();
-    }
+    ctx.save();
+    ctx.fillStyle = `rgba(18, 20, 14, ${Math.min(0.22, alpha * 0.55)})`;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy + ry * 0.9, Math.max(4, rx * 0.72), Math.max(2, ry * 0.34), 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
   }
 
   constructor(engine: RTSGameEngine) {
@@ -363,18 +362,18 @@ export class RTSRenderer {
           const nFine = valueNoise(px * 0.68, py * 0.68, 93);
 
           // Base olive grass palette
-          let r = 84 + (nGrass - 0.5) * 30 + (nFine - 0.5) * 14;
-          let g = 94 + (nGrass - 0.5) * 28 + (nFine - 0.5) * 12;
-          let b = 58 + (nGrass - 0.5) * 16 + (nFine - 0.5) * 8;
+          let r = 88 + (nGrass - 0.5) * 15 + (nFine - 0.5) * 7;
+          let g = 98 + (nGrass - 0.5) * 14 + (nFine - 0.5) * 6;
+          let b = 62 + (nGrass - 0.5) * 8 + (nFine - 0.5) * 4;
 
           // Patchy earth & mud blend using smooth thresholded noise
-          if (nMud > 0.57) {
-            const m = Math.min(1, (nMud - 0.57) * 3.1);
+          if (nMud > 0.64) {
+            const m = Math.min(0.55, (nMud - 0.64) * 2.2);
             r = r * (1 - m) + (106 + (nFine - 0.5) * 16) * m;
             g = g * (1 - m) + (84 + (nFine - 0.5) * 12) * m;
             b = b * (1 - m) + (56 + (nFine - 0.5) * 10) * m;
-          } else if (nMud < 0.36) {
-            const d = Math.min(1, (0.36 - nMud) * 2.5);
+          } else if (nMud < 0.3) {
+            const d = Math.min(0.45, (0.3 - nMud) * 1.8);
             r = r * (1 - d) + 70 * d;
             g = g * (1 - d) + 78 * d;
             b = b * (1 - d) + 50 * d;
@@ -409,20 +408,20 @@ export class RTSRenderer {
           // Unit vector toward the NW sun; flat ground shades at ~0.54.
           const shade = (nx * -0.5 + ny * -0.64 + 0.54) * invLen;
           const alt = hC - 0.46;
-          let light = 0.98 + (shade - 0.54) * 1.45 + alt * 0.3;
-          light = Math.max(0.62, Math.min(1.5, light));
+          let light = 0.99 + (shade - 0.54) * 0.42 + alt * 0.1;
+          light = Math.max(0.86, Math.min(1.14, light));
           r *= light;
           g *= light;
           b *= light;
           if (shade > 0.54) {
             // Warm late-afternoon catch-light on NW slopes and high ground
-            r += (shade - 0.54) * 44 + Math.max(0, alt) * 26;
-            g += (shade - 0.54) * 22 + Math.max(0, alt) * 13;
+            r += (shade - 0.54) * 14 + Math.max(0, alt) * 8;
+            g += (shade - 0.54) * 7 + Math.max(0, alt) * 4;
             b -= Math.max(0, alt) * 8;
           } else {
             // Cool ambient fill in SE shade and the river valley
-            b += (0.54 - shade) * 20;
-            r -= (0.54 - shade) * 10;
+            b += (0.54 - shade) * 6;
+            r -= (0.54 - shade) * 3;
           }
 
           const idx = (py * nw + px) * 4;
@@ -441,8 +440,7 @@ export class RTSRenderer {
     const grassPattern = isoGroundPattern(ctx, 'grama', 300);
     if (grassPattern) {
       ctx.save();
-      ctx.globalAlpha = 0.5;
-      ctx.globalCompositeOperation = 'overlay';
+      ctx.globalAlpha = 0.72;
       ctx.fillStyle = grassPattern;
       ctx.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
       ctx.restore();
@@ -453,8 +451,7 @@ export class RTSRenderer {
     const dryPattern = isoGroundPattern(ctx, 'grama-seca', 340);
     if (dryPattern) {
       ctx.save();
-      ctx.globalAlpha = 0.16;
-      ctx.globalCompositeOperation = 'overlay';
+      ctx.globalAlpha = 0.08;
       ctx.fillStyle = dryPattern;
       ctx.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
       ctx.restore();
@@ -462,7 +459,7 @@ export class RTSRenderer {
     const mudPattern = isoGroundPattern(ctx, 'lama', 170);
     if (mudPattern) {
       ctx.save();
-      ctx.globalAlpha = 0.34;
+      ctx.globalAlpha = 0.18;
       ctx.strokeStyle = mudPattern;
       ctx.lineWidth = 46;
       ctx.lineCap = 'round';
@@ -478,16 +475,16 @@ export class RTSRenderer {
     }
 
     // Fine painted soil & pebble grain
-    for (let i = 0; i < 12000; i++) {
+    for (let i = 0; i < 4500; i++) {
       const gx = rand() * WORLD_WIDTH;
       const gy = rand() * WORLD_HEIGHT;
       const p = rand();
       ctx.fillStyle =
         p < 0.45
-          ? 'rgba(22, 20, 15, 0.16)'
+          ? 'rgba(22, 20, 15, 0.07)'
           : p < 0.78
-          ? 'rgba(132, 124, 92, 0.11)'
-          : 'rgba(84, 64, 43, 0.15)';
+          ? 'rgba(132, 124, 92, 0.06)'
+          : 'rgba(84, 64, 43, 0.07)';
       ctx.fillRect(gx, gy, 1.8 + rand() * 3.8, 1.4 + rand() * 2.8);
     }
 
@@ -673,25 +670,6 @@ export class RTSRenderer {
         ctx.stroke();
       }
     }
-
-    // Central city concrete / worn cobble foundation
-    ctx.fillStyle = 'rgba(58, 59, 55, 0.44)';
-    ctx.fillRect(1950, 560, 1060, 1600);
-    ctx.strokeStyle = 'rgba(28, 29, 27, 0.22)';
-    ctx.lineWidth = 1.5;
-    for (let cx = 1950; cx <= 3010; cx += 65) {
-      ctx.beginPath();
-      ctx.moveTo(cx, 560);
-      ctx.lineTo(cx, 2160);
-      ctx.stroke();
-    }
-    for (let cy = 560; cy <= 2160; cy += 65) {
-      ctx.beginPath();
-      ctx.moveTo(1950, cy);
-      ctx.lineTo(3010, cy);
-      ctx.stroke();
-    }
-
 
     // --- Round D: lived-in ground, all baked once into the terrain canvas ---
     // Quintais + muros around every urban building (drawn before the roads so
@@ -958,7 +936,14 @@ export class RTSRenderer {
     // shade, and the bed carries crown, ruts, patches and edge crumbling.
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    for (const r of MAIN_ROADS) {
+    for (const rawRoad of MAIN_ROADS) {
+      // Estrada não termina no meio do campo: o desenho continua até
+      // encontrar outra via/base/borda (só visual; rota segue a mesma).
+      const rdx = rawRoad.x2 - rawRoad.x1;
+      const rdy = rawRoad.y2 - rawRoad.y1;
+      const rlen = Math.max(1, Math.hypot(rdx, rdy));
+      const ext = rawRoad.paved ? 230 : 170;
+      const r = { ...rawRoad, x1: rawRoad.x1 - (rdx / rlen) * ext, y1: rawRoad.y1 - (rdy / rlen) * ext, x2: rawRoad.x2 + (rdx / rlen) * ext, y2: rawRoad.y2 + (rdy / rlen) * ext };
       const dx = r.x2 - r.x1;
       const dy = r.y2 - r.y1;
       const len = Math.max(1, Math.hypot(dx, dy));
@@ -978,12 +963,12 @@ export class RTSRenderer {
       };
 
       // Embankment cast shadow, two soft steps toward the SE
-      ctx.strokeStyle = 'rgba(12, 11, 8, 0.2)';
-      ctx.lineWidth = r.width + 20;
-      roadLine(0, 13, 16);
-      ctx.strokeStyle = 'rgba(12, 11, 8, 0.24)';
-      ctx.lineWidth = r.width + 15;
-      roadLine(0, 7, 9);
+      ctx.strokeStyle = 'rgba(12, 11, 8, 0.05)';
+      ctx.lineWidth = r.width + 8;
+      roadLine(0, 3, 4);
+      ctx.strokeStyle = 'rgba(12, 11, 8, 0.06)';
+      ctx.lineWidth = r.width + 6;
+      roadLine(0, 2, 3);
 
       // Gravel/dirt shoulder (the raised bed's skirt)
       ctx.strokeStyle = r.paved ? '#5c574d' : '#5e432d';
@@ -1033,7 +1018,7 @@ export class RTSRenderer {
       ctx.strokeStyle = roadPattern ?? (r.paved ? '#414446' : '#734d32');
       ctx.lineWidth = r.width;
       roadLine(0);
-      ctx.strokeStyle = r.paved ? 'rgba(150, 152, 148, 0.13)' : 'rgba(172, 132, 90, 0.2)';
+      ctx.strokeStyle = r.paved ? 'rgba(150, 152, 148, 0.05)' : 'rgba(172, 132, 90, 0.08)';
       ctx.lineWidth = r.width * 0.52;
       roadLine(0);
 
@@ -1191,19 +1176,6 @@ export class RTSRenderer {
       }
     }
 
-    // Baked atmosphere: pale morning sun wash from the NW, barely cooling
-    // toward the SE, so terrain, roads and river share one clear daylight.
-    const sunWash = ctx.createLinearGradient(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
-    sunWash.addColorStop(0, 'rgba(255, 222, 164, 0.07)');
-    sunWash.addColorStop(0.45, 'rgba(255, 222, 164, 0.015)');
-    sunWash.addColorStop(1, 'rgba(74, 88, 74, 0.035)');
-    ctx.fillStyle = sunWash;
-    ctx.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
-    const sunGlow = ctx.createRadialGradient(0, 0, 0, 0, 0, 2700);
-    sunGlow.addColorStop(0, 'rgba(255, 226, 170, 0.05)');
-    sunGlow.addColorStop(1, 'rgba(255, 196, 118, 0)');
-    ctx.fillStyle = sunGlow;
-    ctx.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
     ctx.restore();
   }
 
@@ -1347,20 +1319,20 @@ export class RTSRenderer {
           ? 'rgba(128, 52, 48, 0.07)'
           : 'rgba(138, 120, 76, 0.05)';
       ctx.beginPath();
-      ctx.arc(cp.x, cp.y, cp.radius, 0, Math.PI * 2);
+      ctx.ellipse(cp.x, cp.y, cp.radius, cp.radius * 0.52, 0, 0, Math.PI * 2);
       ctx.fill();
 
       ctx.strokeStyle = 'rgba(16, 18, 14, 0.45)';
       ctx.lineWidth = 3.2;
       ctx.setLineDash([10, 10]);
       ctx.beginPath();
-      ctx.arc(cp.x, cp.y, cp.radius, 0, Math.PI * 2);
+      ctx.ellipse(cp.x, cp.y, cp.radius, cp.radius * 0.52, 0, 0, Math.PI * 2);
       ctx.stroke();
 
       ctx.strokeStyle = borderColor;
       ctx.lineWidth = 1.8;
       ctx.beginPath();
-      ctx.arc(cp.x, cp.y, cp.radius, 0, Math.PI * 2);
+      ctx.ellipse(cp.x, cp.y, cp.radius, cp.radius * 0.52, 0, 0, Math.PI * 2);
       ctx.stroke();
       ctx.setLineDash([]);
 
@@ -1534,10 +1506,15 @@ export class RTSRenderer {
       }
     }
 
+    // Camada isométrica única: tudo que tem volume entra na fila e
+    // desenha ordenado pela base (y sul), como na prévia semirrealista.
+    const depthJobs: Array<{ y: number; draw: () => void }> = [];
+
     // 6. Props (barricades, street lamps, supply crates, fences, civilian cars & wrecks)
     for (const p of engine.props) {
-      if (p.kind === 'tree' || p.kind === 'palm') continue;
-      if (!inView(p.x, p.y, 70)) continue;
+      depthJobs.push({ y: p.y + 8, draw: () => {
+      if (p.kind === 'tree' || p.kind === 'palm') return;
+      if (!inView(p.x, p.y, 70)) return;
       if (p.kind === 'barricade') {
         this.drawBarricade(ctx, p.x, p.y, p.rotation);
       } else if (p.kind === 'car' || p.kind === 'car_wreck') {
@@ -1560,27 +1537,33 @@ export class RTSRenderer {
           drawSpriteFrame(ctx, fenceSprite, p.x, p.y + 10, { width: 76 * p.scale });
         } else if (!this.houseFenceIds.has(p.id)) this.drawFence(ctx, p.x, p.y, p.rotation, p.scale);
       }
+          }});
     }
 
     // Pontes do Flow sobre o deck procedural (destruida guardada:
     // ponte ainda nao tem HP proprio).
     for (const b of BRIDGES) {
+      depthJobs.push({ y: b.y + b.height * 0.42, draw: () => {
       const bx = getRiverCenterX(b.y);
-      if (!inView(bx, b.y, 220)) continue;
+      if (!inView(bx, b.y, 220)) return;
       const bridgeSprite = getPropSprite('ponte');
       if (bridgeSprite) drawSpriteFrame(ctx, bridgeSprite, bx, b.y + b.height * 0.42, { width: b.width * 1.12 });
+          }});
     }
 
     // 7. Urban Buildings
     for (const ub of engine.urbanBuildings) {
-      if (!inView(ub.x, ub.y, 120)) continue;
+      depthJobs.push({ y: ub.y + ub.height * 0.5, draw: () => {
+      if (!inView(ub.x, ub.y, 120)) return;
       this.drawUrbanBuilding(ctx, ub, engine);
+          }});
     }
 
     // 8. Military Bases & Defenses
     for (const b of engine.buildings) {
-      if (!inView(b.x, b.y, 160)) continue;
-      if (b.team !== 'player' && !engine.isVisibleTo('player', b.x, b.y)) continue;
+      depthJobs.push({ y: b.y + b.height * 0.5, draw: () => {
+      if (!inView(b.x, b.y, 160)) return;
+      if (b.team !== 'player' && !engine.isVisibleTo('player', b.x, b.y)) return;
       this.drawMilitaryBuilding(ctx, b, engine.time, b.team === 'player' ? engine.config.playerFaction : engine.config.enemyFaction, engine);
       if (b.progress >= 100 && b.hp < b.maxHp * 0.68 && b.kind !== 'trincheira') {
         ctx.save();
@@ -1595,40 +1578,48 @@ export class RTSRenderer {
         );
         ctx.restore();
       }
+          }});
     }
 
     // 9. Civilians (patrolling, working, fleeing)
     for (const c of engine.civilians) {
-      if (!inView(c.x, c.y, 30)) continue;
-      if (!engine.isVisibleTo('player', c.x, c.y)) continue;
+      depthJobs.push({ y: c.y, draw: () => {
+      if (!inView(c.x, c.y, 30)) return;
+      if (!engine.isVisibleTo('player', c.x, c.y)) return;
       this.drawCivilian(ctx, c, engine.time);
+          }});
     }
 
     // 9b. Item 6: vida ambiente — tráfego civil na via, animais pastando.
     for (const car of engine.ambient.cars) {
-      if (!inView(car.x, car.y, 70)) continue;
-      if (!engine.isVisibleTo('player', car.x, car.y)) continue;
+      depthJobs.push({ y: car.y, draw: () => {
+      if (!inView(car.x, car.y, 70)) return;
+      if (!engine.isVisibleTo('player', car.x, car.y)) return;
       this.drawAmbientCar(ctx, car, nightFactor);
+          }});
     }
     for (const a of engine.ambient.animals) {
-      if (!inView(a.x, a.y, 50)) continue;
-      if (!engine.isVisibleTo('player', a.x, a.y)) continue;
+      depthJobs.push({ y: a.y, draw: () => {
+      if (!inView(a.x, a.y, 50)) return;
+      if (!engine.isVisibleTo('player', a.x, a.y)) return;
       this.drawAmbientAnimal(ctx, a);
+          }});
     }
 
     // 10. Squads & Soldiers
     for (const sq of engine.squads) {
-      if (sq.embarkedVehicleId !== null) continue;
+      depthJobs.push({ y: sq.y + 6, draw: () => {
+      if (sq.embarkedVehicleId !== null) return;
       // Garrisoned squads are drawn by their building (figures in the
       // openings + occupation badge), not standing on the roof.
-      if (sq.garrisonId !== null) continue;
-      if (!inView(sq.x, sq.y, 150)) continue;
+      if (sq.garrisonId !== null) return;
+      if (!inView(sq.x, sq.y, 150)) return;
 
       const visible =
         sq.team === 'player' ||
         (sq.team === 'rebel' && engine.rebelDiplomacy.relation === 'allied') ||
         engine.isVisibleTo('player', sq.x, sq.y);
-      if (!visible) continue;
+      if (!visible) return;
 
       if (sq.selected && sq.team === 'player' && sq.order !== 'idle') {
         ctx.save();
@@ -1644,18 +1635,22 @@ export class RTSRenderer {
       }
 
       this.drawSquad(ctx, sq, engine.time);
+          }});
     }
 
     // 11. Vehicle wrecks (burnt hulls left on the field), then live vehicles
     for (const wreck of engine.vehicleWrecks) {
-      if (!inView(wreck.x, wreck.y, 90)) continue;
-      if (wreck.team !== 'player' && !engine.isVisibleTo('player', wreck.x, wreck.y)) continue;
+      depthJobs.push({ y: wreck.y + 8, draw: () => {
+      if (!inView(wreck.x, wreck.y, 90)) return;
+      if (wreck.team !== 'player' && !engine.isVisibleTo('player', wreck.x, wreck.y)) return;
       this.drawVehicleWreck(ctx, wreck, engine.time);
+          }});
     }
     for (const v of engine.vehicles) {
-      if (!inView(v.x, v.y, 80)) continue;
+      depthJobs.push({ y: v.y + 10, draw: () => {
+      if (!inView(v.x, v.y, 80)) return;
       const visible = v.team === 'player' || engine.isVisibleTo('player', v.x, v.y);
-      if (!visible) continue;
+      if (!visible) return;
 
       if (v.selected && v.team === 'player' && v.isMoving) {
         ctx.save();
@@ -1671,6 +1666,7 @@ export class RTSRenderer {
       }
 
       this.drawVehicle(ctx, v, engine.time, vehicleEnv);
+          }});
     }
 
     // 11.5 Inspected entity ring (item 1 click-to-inspect)
@@ -1707,16 +1703,22 @@ export class RTSRenderer {
 
     // 12. Trees & Palms
     for (const p of engine.props) {
-      if (p.kind !== 'tree' && p.kind !== 'palm') continue;
-      if (!inView(p.x, p.y, 70)) continue;
+      depthJobs.push({ y: p.y + 10, draw: () => {
+      if (p.kind !== 'tree' && p.kind !== 'palm') return;
+      if (!inView(p.x, p.y, 70)) return;
       const sway = Math.sin(engine.time * 1.15 + p.x * 0.013 + p.y * 0.017) * (1.1 + engine.rainIntensity * 2.2);
       const treeSprite = p.kind === 'tree' ? getPropSprite(p.id % 3 === 0 ? 'pinheiro' : 'arvore') : null;
       if (treeSprite) {
-        drawSpriteFrame(ctx, treeSprite, p.x + sway, p.y + 10, { height: 104 * p.scale });
+        ctx.save(); ctx.fillStyle = 'rgba(18,20,14,0.18)'; ctx.beginPath(); ctx.ellipse(p.x, p.y + 10, 42 * p.scale, 11 * p.scale, 0, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+        drawSpriteFrame(ctx, treeSprite, p.x + sway, p.y + 10, { height: 132 * p.scale });
       } else {
         this.drawTree(ctx, p.x + sway, p.y + sway * 0.35, p.kind, p.scale, p.color, p.rotation);
       }
+          }});
     }
+
+    depthJobs.sort((a, b) => a.y - b.y);
+    for (const job of depthJobs) job.draw();
 
     // 13. Smokes, Projectiles & Particles (Round I layered effects)
     for (const pr of engine.projectiles) {
@@ -1896,136 +1898,47 @@ export class RTSRenderer {
   }
 
   private drawBarricade(ctx: CanvasRenderingContext2D, x: number, y: number, rotation: number) {
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.rotate(rotation);
-
-    // Cast shadow falls SE in world space, not along the barricade
-    this.castShadowRect(ctx, -27, -8, 54, 16, 11, rotation, 0.42);
-
-    // Subtle barbed wire coil in front
-    ctx.strokeStyle = 'rgba(176, 182, 180, 0.42)';
-    ctx.lineWidth = 0.9;
-    for (let wx = -22; wx <= 22; wx += 7) {
-      ctx.beginPath();
-      ctx.arc(wx, -8, 3.2, 0, Math.PI * 2);
-      ctx.stroke();
+    ctx.save(); ctx.translate(x, y);
+    this.groundEllipse(ctx, 0, 10, 34, 0.18);
+    const flip = Math.cos(rotation) < 0 ? -1 : 1; ctx.scale(flip, 1);
+    // Sacos de areia em 3/4: duas fileiras com face sul e topo.
+    for (let row = 0; row < 2; row++) {
+      for (let i = 0; i < 5; i++) {
+        const bx = -28 + i * 13 + row * 6, by = 4 - row * 8;
+        ctx.fillStyle = row ? '#97835f' : '#847252';
+        ctx.strokeStyle = '#463a28'; ctx.lineWidth = 0.9;
+        ctx.beginPath(); ctx.roundRect(bx, by - 7, 14, 9, 3); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = 'rgba(238,220,180,0.35)'; ctx.fillRect(bx + 2, by - 6, 10, 2);
+      }
     }
-
-    // Staggered sandbags
-    ctx.fillStyle = '#8b7b5f';
-    ctx.strokeStyle = '#383024';
-    ctx.lineWidth = 1.0;
-    ctx.fillRect(-26, -6, 13, 9);
-    ctx.fillStyle = 'rgba(226, 208, 170, 0.5)';
-    ctx.fillRect(-26, -6, 13, 2.2);
-    ctx.fillRect(11, -5, 14, 2.2);
-    ctx.fillRect(-13, 2, 12, 2);
-    ctx.fillStyle = '#8b7b5f';
-    ctx.strokeRect(-26, -6, 13, 9);
-    ctx.fillRect(11, -5, 14, 9);
-    ctx.strokeRect(11, -5, 14, 9);
-    ctx.fillRect(-13, 2, 12, 8);
-    ctx.strokeRect(-13, 2, 12, 8);
-
-    // Olive & rusty steel oil drums
-    ctx.fillStyle = '#475237';
-    ctx.strokeStyle = '#181a14';
-    ctx.beginPath();
-    ctx.arc(-16, 2, 5.2, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = '#7c3627';
-    ctx.beginPath();
-    ctx.arc(19, 2, 4.8, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-
-    // Stacked rubber tires (dark ring + rim hole)
-    for (const [tx, ty, tr] of [
-      [-2, -1, 6.2],
-      [6, 1, 5.6],
-      [1, 3, 5.4],
-    ]) {
-      ctx.fillStyle = '#1f2120';
-      ctx.strokeStyle = '#0d0e0d';
-      ctx.beginPath();
-      ctx.arc(tx, ty, tr, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = '#383a36';
-      ctx.beginPath();
-      ctx.arc(tx, ty, tr * 0.4, 0, Math.PI * 2);
-      ctx.fill();
+    // Tambores e pneus ao lado, com altura.
+    for (const [dx, col] of [[-34, '#475237'], [31, '#7c3627']] as const) {
+      ctx.fillStyle = col; ctx.strokeStyle = '#181a14';
+      ctx.fillRect(dx - 5, -8, 10, 16); ctx.strokeRect(dx - 5, -8, 10, 16);
+      ctx.beginPath(); ctx.ellipse(dx, -8, 5, 2, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
     }
-
+    ctx.strokeStyle = 'rgba(190,196,194,0.55)'; ctx.lineWidth = 1;
+    for (let wx = -24; wx <= 24; wx += 8) { ctx.beginPath(); ctx.arc(wx, -16, 3.4, 0, Math.PI * 2); ctx.stroke(); }
     ctx.restore();
   }
 
-  private drawPropCar(
-    ctx: CanvasRenderingContext2D,
-    x: number,
-    y: number,
-    rotation: number,
-    wreck: boolean,
-    color: string
-  ) {
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.rotate(rotation);
-    // Item 6: car was 28x16, smaller than a soldier (~50 tall). Now ~44x22
-    // so it reads as a car next to infantry; the wreck shares this scale.
-    ctx.scale(1.58, 1.38);
-    // Long SE cast shadow in world space, whatever the parked heading
-    this.castShadowRect(ctx, -14, -8, 28, 16, 9, rotation, 0.44);
-
-    // Tires
-    ctx.fillStyle = '#171717';
-    ctx.fillRect(-11, -9, 6, 18);
-    ctx.fillRect(5, -9, 6, 18);
-
-    // Body with shaded south flank (same NW sun as the buildings)
-    ctx.fillStyle = wreck ? '#45413c' : color;
-    ctx.strokeStyle = '#171815';
-    ctx.lineWidth = 1.1;
-    ctx.fillRect(-14, -8, 28, 16);
-    ctx.strokeRect(-14, -8, 28, 16);
-    ctx.fillStyle = 'rgba(14, 13, 11, 0.34)';
-    ctx.fillRect(-14, 4.5, 28, 3.5);
-    ctx.fillStyle = 'rgba(255, 250, 235, 0.16)';
-    ctx.fillRect(-14, -8, 28, 2);
-    // Headlights / taillights
-    ctx.fillStyle = wreck ? '#3a3630' : '#e8dfae';
-    ctx.fillRect(12.6, -6.4, 1.8, 3.2);
-    ctx.fillRect(12.6, 3.2, 1.8, 3.2);
-    ctx.fillStyle = wreck ? '#33251f' : '#8c3226';
-    ctx.fillRect(-14.4, -6.4, 1.6, 3.2);
-    ctx.fillRect(-14.4, 3.2, 1.6, 3.2);
-
-    // Windshield + Cabin roof
-    ctx.fillStyle = wreck ? '#181818' : '#35404a';
-    ctx.fillRect(-6, -6, 14, 12);
+  private drawPropCar(ctx: CanvasRenderingContext2D, x: number, y: number, rotation: number, wreck: boolean, color: string) {
+    ctx.save(); ctx.translate(x, y);
+    this.groundEllipse(ctx, 0, 12, 34, 0.2);
+    const flip = Math.cos(rotation) < 0 ? -1 : 1; ctx.scale(flip, 1);
+    // Carro civil 3/4 semirrealista (sem folha própria, listado).
+    ctx.fillStyle = '#151515';
+    for (const wx of [-20, 17]) { ctx.beginPath(); ctx.ellipse(wx, 9, 7, 7, 0, 0, Math.PI * 2); ctx.fill(); ctx.fillStyle = '#4a4d4a'; ctx.beginPath(); ctx.arc(wx, 9, 3, 0, Math.PI * 2); ctx.fill(); ctx.fillStyle = '#151515'; }
+    ctx.fillStyle = wreck ? '#45413c' : color; ctx.strokeStyle = '#171815'; ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.moveTo(-32, 8); ctx.lineTo(-30, -3); ctx.lineTo(-14, -6); ctx.lineTo(18, -6); ctx.lineTo(31, 0); ctx.lineTo(32, 8); ctx.closePath(); ctx.fill(); ctx.stroke();
     ctx.fillStyle = wreck ? '#2c2926' : color;
-    ctx.fillRect(-4, -5, 8, 10);
-
-    if (wreck) {
-      ctx.fillStyle = 'rgba(15, 14, 12, 0.6)';
-      this.blobPath(ctx, 4, 0, 7.5, 6, Math.abs(Math.floor(x + y)), 0.42);
-      ctx.fill();
-      ctx.fillStyle = 'rgba(122, 72, 40, 0.65)';
-      this.blobPath(ctx, -8, 3, 5, 3.4, Math.abs(Math.floor(x * 2 + y)), 0.42);
-      ctx.fill();
-      // Sprung-open door
-      ctx.strokeStyle = '#2c2926';
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.moveTo(-2, 8);
-      ctx.lineTo(-7, 13.5);
-      ctx.stroke();
-    } else {
-      ctx.fillStyle = 'rgba(190, 212, 220, 0.4)';
-      ctx.fillRect(-5, -5.4, 5, 3);
-    }
+    ctx.beginPath(); ctx.moveTo(-16, -6); ctx.lineTo(-9, -17); ctx.lineTo(10, -17); ctx.lineTo(18, -6); ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = wreck ? '#181818' : '#35404a';
+    ctx.beginPath(); ctx.moveTo(-12, -7); ctx.lineTo(-7, -15); ctx.lineTo(1, -15); ctx.lineTo(1, -7); ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(4, -7); ctx.lineTo(4, -15); ctx.lineTo(9, -15); ctx.lineTo(14, -7); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = wreck ? '#3a3630' : '#e8dfae'; ctx.fillRect(28, -1, 4, 4);
+    ctx.fillStyle = wreck ? '#33251f' : '#8c3226'; ctx.fillRect(-32, -1, 3, 4);
+    if (wreck) { ctx.fillStyle = 'rgba(15,14,12,0.55)'; this.blobPath(ctx, 4, -8, 12, 6, Math.abs(Math.floor(x + y)), 0.42); ctx.fill(); }
     ctx.restore();
   }
 
@@ -2078,34 +1991,17 @@ export class RTSRenderer {
     ctx.restore();
   }
 
-  private drawCrates(ctx: CanvasRenderingContext2D, x: number, y: number, rotation: number) {
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.rotate(rotation);
-    this.castShadowRect(ctx, -11, -7, 23, 15, 8, rotation, 0.42);
-
-    ctx.fillStyle = '#6b5336';
-    ctx.strokeStyle = '#261d12';
-    ctx.lineWidth = 1;
-    ctx.fillRect(-11, -7, 11, 9);
-    ctx.strokeRect(-11, -7, 11, 9);
-
-    ctx.fillStyle = '#485437';
-    ctx.fillRect(1, -6, 10, 9);
-    ctx.strokeRect(1, -6, 10, 9);
-
-    ctx.fillStyle = '#7d623f';
-    ctx.fillRect(-6, -2, 10, 8);
-    ctx.strokeRect(-6, -2, 10, 8);
-    // Lit top edges + shaded SE faces sell the stack's height
-    ctx.fillStyle = 'rgba(230, 212, 172, 0.45)';
-    ctx.fillRect(-11, -7, 11, 1.8);
-    ctx.fillRect(1, -6, 10, 1.8);
-    ctx.fillRect(-6, -2, 10, 1.8);
-    ctx.fillStyle = 'rgba(16, 13, 9, 0.34)';
-    ctx.fillRect(-11, 0.4, 11, 1.6);
-    ctx.fillRect(9.4, -6, 1.6, 9);
-    ctx.fillRect(2.4, -2, 1.6, 8);
+  private drawCrates(ctx: CanvasRenderingContext2D, x: number, y: number, _rotation: number) {
+    ctx.save(); ctx.translate(x, y);
+    this.groundEllipse(ctx, 0, 10, 24, 0.18);
+    const cube = (cx: number, cy: number, w: number, col: string) => {
+      const h = w * 0.52, d = w * 0.34;
+      ctx.fillStyle = col; ctx.strokeStyle = '#261d12'; ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(cx - w/2, cy); ctx.lineTo(cx, cy - h/2); ctx.lineTo(cx + w/2, cy); ctx.lineTo(cx, cy + h/2); ctx.closePath(); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = 'rgba(0,0,0,0.22)'; ctx.beginPath(); ctx.moveTo(cx - w/2, cy); ctx.lineTo(cx, cy + h/2); ctx.lineTo(cx, cy + h/2 + d); ctx.lineTo(cx - w/2, cy + d); ctx.closePath(); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = 'rgba(0,0,0,0.38)'; ctx.beginPath(); ctx.moveTo(cx + w/2, cy); ctx.lineTo(cx, cy + h/2); ctx.lineTo(cx, cy + h/2 + d); ctx.lineTo(cx + w/2, cy + d); ctx.closePath(); ctx.fill(); ctx.stroke();
+    };
+    cube(-13, -2, 24, '#6b5336'); cube(12, -4, 22, '#485437'); cube(0, -15, 20, '#7d623f');
     ctx.restore();
   }
 
@@ -2321,205 +2217,55 @@ export class RTSRenderer {
     env: { moving: boolean; wet: number; night: number; time: number; ownerColor: string; alert?: 'attack' | 'held' | null; fuelRatio?: number }
   ) {
     const detail = this.currentZoom >= 0.42;
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.rotate(angle);
-    ctx.scale(1.24, 1.24); // item 6: ~58 long, above car/infantry scale
-    this.castShadowRect(ctx, -23, -12, 47, 24, 12, angle, 0.45);
-    // Dust / mud behind the wheels by soil wetness
+    ctx.save(); ctx.translate(x, y);
+    this.groundEllipse(ctx, 0, 16, 42, 0.2);
+    const flip = Math.cos(angle) < 0 ? -1 : 1;
+    ctx.scale(flip * 1.18, 1.18);
     if (env.moving) {
-      const wet = env.wet > 0.3;
-      for (let i = 0; i < 4; i++) {
-        const phase = (env.time * 2.2 + i * 0.25 + x * 0.01) % 1;
-        const side = i % 2 === 0 ? -1 : 1;
-        if (wet) {
-          ctx.fillStyle = `rgba(58, 42, 26, ${(1 - phase) * 0.7})`;
-          ctx.beginPath();
-          ctx.ellipse(-22 - phase * 17, side * (10 + phase * 6), 2.4 - phase * 0.8, 1.6, 0.5, 0, Math.PI * 2);
-          ctx.fill();
-        } else {
-          ctx.fillStyle = `rgba(140, 118, 86, ${(1 - phase) * 0.27})`;
-          ctx.beginPath();
-          ctx.arc(-22 - phase * 24, side * 8.5, 3 + phase * 5.6, 0, Math.PI * 2);
-          ctx.fill();
-        }
+      for (let i = 0; i < 3; i++) {
+        const phase = (env.time * 2.2 + i * 0.33) % 1;
+        ctx.fillStyle = env.wet > 0.3 ? `rgba(58,42,26,${(1-phase)*0.5})` : `rgba(150,128,92,${(1-phase)*0.25})`;
+        ctx.beginPath(); ctx.ellipse(-34 - phase * 18, 12 - phase * 4, 4 + phase * 6, 2 + phase * 3, 0, 0, Math.PI * 2); ctx.fill();
       }
     }
-    // Headlight beams at night
     if (env.night > 0.05) {
-      for (const side of [-1, 1]) {
-        const ly = side * 8;
-        const grad = ctx.createLinearGradient(23, ly, 23 + 58, ly);
-        grad.addColorStop(0, `rgba(255, 232, 160, ${0.28 * env.night})`);
-        grad.addColorStop(1, 'rgba(255, 232, 160, 0)');
-        ctx.fillStyle = grad;
-        ctx.beginPath();
-        ctx.moveTo(22, ly - 1.8);
-        ctx.lineTo(81, ly - 12);
-        ctx.lineTo(81, ly + 12);
-        ctx.lineTo(22, ly + 1.8);
-        ctx.closePath();
-        ctx.fill();
-      }
+      const grad = ctx.createLinearGradient(34, 2, 92, 2);
+      grad.addColorStop(0, `rgba(255,232,160,${0.25 * env.night})`); grad.addColorStop(1, 'rgba(255,232,160,0)');
+      ctx.fillStyle = grad; ctx.beginPath(); ctx.moveTo(34, -2); ctx.lineTo(92, -14); ctx.lineTo(92, 18); ctx.lineTo(34, 8); ctx.closePath(); ctx.fill();
     }
-    // Wheels with scrolling treads (front pair steers a touch in turns)
-    const wheel = (wx: number, wy: number) => {
-      ctx.fillStyle = '#161716';
-      ctx.strokeStyle = '#0a0b0a';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.roundRect(wx - 6.4, wy - 3.1, 12.8, 6.2, 2.6);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = '#33352f';
-      const off = env.moving ? (env.time * 34) % 4.2 : 0;
-      for (let tx = wx - 6.4 - 4.2 + off; tx < wx + 6.4; tx += 4.2) ctx.fillRect(tx, wy - 3.1, 1.9, 6.2);
-      ctx.fillStyle = '#55584c';
-      ctx.beginPath();
-      ctx.arc(wx, wy, 2.2, 0, Math.PI * 2);
-      ctx.fill();
-    };
-    wheel(-15, -11.6);
-    wheel(-15, 11.6);
-    wheel(-6, -11.6);
-    wheel(-6, 11.6);
-    wheel(15, -11.6);
-    wheel(15, 11.6);
-
-    // Cargo bed: plank walls, crates and sacks stacked by load level
-    ctx.fillStyle = '#4e4a41';
-    ctx.strokeStyle = '#141613';
-    ctx.lineWidth = 1.2;
-    ctx.fillRect(-23, -11, 29, 22);
-    ctx.strokeRect(-23, -11, 29, 22);
-    ctx.fillStyle = '#3a372f';
-    ctx.fillRect(-21.4, -9.4, 25.8, 18.8);
+    // Rodas com altura (vista 3/4, sem folha própria — listado).
+    ctx.fillStyle = '#151515';
+    for (const wx of [-24, -12, 22]) { ctx.beginPath(); ctx.ellipse(wx, 12, 7, 7, 0, 0, Math.PI * 2); ctx.fill(); ctx.fillStyle = '#55584c'; ctx.beginPath(); ctx.arc(wx, 12, 3, 0, Math.PI * 2); ctx.fill(); ctx.fillStyle = '#151515'; }
+    // Carroceria e carga visível por nível.
+    ctx.fillStyle = '#4e4a41'; ctx.strokeStyle = '#141613'; ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.moveTo(-36, 10); ctx.lineTo(-36, -12); ctx.lineTo(6, -12); ctx.lineTo(6, 10); ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = env.ownerColor; ctx.fillRect(-36, -12, 42, 4);
     const fillRatio = Math.max(0, Math.min(1, cargo / Math.max(1, maxCargo)));
-    if (fillRatio > 0.04) {
-      const cols = Math.max(1, Math.round(fillRatio * 4));
-      for (let c = 0; c < cols; c++) {
-        for (let rI = 0; rI < 2; rI++) {
-          const cx = -20 + c * 6.6;
-          const cy = -8.6 + rI * 9.2;
-          ctx.fillStyle = (c + rI) % 2 === 0 ? '#8a6f3c' : '#75643e';
-          ctx.fillRect(cx, cy, 6, 8.4);
-          ctx.strokeStyle = 'rgba(20, 17, 12, 0.6)';
-          ctx.lineWidth = 0.8;
-          ctx.strokeRect(cx, cy, 6, 8.4);
-          ctx.beginPath();
-          ctx.moveTo(cx, cy);
-          ctx.lineTo(cx + 6, cy + 8.4);
-          ctx.moveTo(cx + 6, cy);
-          ctx.lineTo(cx, cy + 8.4);
-          ctx.stroke();
-        }
-      }
-      // Tarp strap over the load
-      ctx.fillStyle = 'rgba(62, 68, 50, 0.85)';
-      ctx.fillRect(-21.4, -2.2, 25.8 * fillRatio, 4.4);
-      // Fuel drums read differently from ammo crates (Rodada 2 cargo split)
-      const drums = Math.round((env.fuelRatio ?? 0) * 4);
-      for (let dI = 0; dI < drums; dI++) {
-        const ddx = -17.5 + dI * 6.6;
-        const ddy = dI % 2 === 0 ? -4.6 : 4.6;
-        ctx.fillStyle = '#3f5a66';
-        ctx.strokeStyle = 'rgba(10,14,16,0.75)';
-        ctx.lineWidth = 0.9;
-        ctx.beginPath();
-        ctx.arc(ddx, ddy, 3.1, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-        ctx.fillStyle = '#7fa3b0';
-        ctx.beginPath();
-        ctx.arc(ddx - 0.8, ddy - 0.8, 1.1, 0, Math.PI * 2);
-        ctx.fill();
-      }
+    const cols = Math.round(fillRatio * 4);
+    for (let c = 0; c < cols; c++) {
+      ctx.fillStyle = c % 2 ? '#75643e' : '#8a6f3c'; ctx.strokeStyle = 'rgba(20,17,12,0.6)';
+      ctx.fillRect(-34 + c * 10, -22, 9, 10); ctx.strokeRect(-34 + c * 10, -22, 9, 10);
     }
-    // Owner stripe along the bed + tailgate lights
-    ctx.fillStyle = env.ownerColor;
-    ctx.fillRect(-23, -11, 29, 2.6);
-    ctx.fillStyle = '#8c2f28';
-    ctx.fillRect(-23.6, -9, 1.8, 3.4);
-    ctx.fillRect(-23.6, 5.6, 1.8, 3.4);
-
-    // Cab: hood, windshield, roof, mirrors, grille, bumper
-    ctx.fillStyle = '#4c573f';
-    ctx.strokeStyle = '#141613';
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.moveTo(6, -10);
-    ctx.lineTo(19, -10);
-    ctx.lineTo(23.5, -6.4);
-    ctx.lineTo(23.5, 6.4);
-    ctx.lineTo(19, 10);
-    ctx.lineTo(6, 10);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = 'rgba(238, 222, 182, 0.18)';
-    ctx.fillRect(6, -10, 15, 2.6);
-    ctx.fillStyle = 'rgba(12, 13, 10, 0.28)';
-    ctx.fillRect(6, 7.4, 15, 2.6);
-    ctx.fillStyle = '#27323b';
-    ctx.fillRect(13.4, -8.2, 4.8, 16.4);
-    ctx.fillStyle = 'rgba(190, 220, 232, 0.38)';
-    ctx.fillRect(14.4, -8.2, 1.5, 16.4);
-    ctx.fillStyle = '#222a30';
-    ctx.fillRect(7.4, -8.2, 4.4, 3.6);
-    ctx.fillRect(7.4, 4.6, 4.4, 3.6);
-    ctx.fillStyle = '#39412f';
-    ctx.fillRect(18.6, -6.8, 4.2, 13.6);
-    ctx.strokeStyle = 'rgba(14, 15, 12, 0.5)';
-    ctx.lineWidth = 0.8;
-    for (let ly = -5; ly <= 5; ly += 2.6) {
-      ctx.beginPath();
-      ctx.moveTo(19, ly);
-      ctx.lineTo(22.4, ly);
-      ctx.stroke();
-    }
-    ctx.fillStyle = '#e8dfae';
-    ctx.fillRect(22.4, -8.8, 1.8, 3.2);
-    ctx.fillRect(22.4, 5.6, 1.8, 3.2);
-    ctx.fillStyle = '#24261f';
-    ctx.fillRect(23.2, -7, 2, 14);
-    ctx.fillRect(12, -12.6, 3.2, 2);
-    ctx.fillRect(12, 10.6, 3.2, 2);
-    // Exhaust stack behind the cab
-    ctx.fillStyle = '#26281f';
-    ctx.fillRect(4.6, 9.2, 2.6, 2.6);
+    const drums = Math.round((env.fuelRatio ?? 0) * 3);
+    for (let d = 0; d < drums; d++) { ctx.fillStyle = '#3f5a66'; ctx.fillRect(-32 + d * 11, -30, 7, 8); }
+    // Cabine 3/4.
+    ctx.fillStyle = '#4c573f'; ctx.strokeStyle = '#141613';
+    ctx.beginPath(); ctx.moveTo(6, 10); ctx.lineTo(6, -10); ctx.lineTo(20, -14); ctx.lineTo(34, -4); ctx.lineTo(36, 10); ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#27323b'; ctx.beginPath(); ctx.moveTo(12, -9); ctx.lineTo(20, -12); ctx.lineTo(29, -5); ctx.lineTo(12, -3); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#e8dfae'; ctx.fillRect(33, 0, 4, 5);
+    ctx.fillStyle = '#8c2f28'; ctx.fillRect(-38, -2, 3, 6);
     ctx.restore();
-
     const hpRatio = hp / Math.max(1, maxHp);
-    if (hpRatio < 0.62) {
-      ctx.save();
-      ctx.translate(x, y - 4);
-      this.drawDamageSmokeFire(ctx, env.time, Math.floor(x * 0.7 + y * 1.3), (0.62 - hpRatio) / 0.62, 0.9, detail);
-      ctx.restore();
-    }
-    if (hp < maxHp) this.drawMiniBar(ctx, x, y - 24, 36, hpRatio, '#d4af45');
+    if (hpRatio < 0.62) { ctx.save(); ctx.translate(x, y - 8); this.drawDamageSmokeFire(ctx, env.time, Math.floor(x * 0.7 + y * 1.3), (0.62 - hpRatio) / 0.62, 0.9, detail); ctx.restore(); }
+    if (hp < maxHp) this.drawMiniBar(ctx, x, y - 42, 40, hpRatio, '#d4af45');
     if (env.alert) {
-      const bob = Math.sin(env.time * 6) * 2;
-      const ay = y - 44 + bob;
-      ctx.save();
-      ctx.fillStyle = env.alert === 'attack' ? 'rgba(160,42,32,0.95)' : 'rgba(150,110,20,0.95)';
-      ctx.strokeStyle = 'rgba(255,240,210,0.9)';
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      ctx.moveTo(x, ay - 9);
-      ctx.lineTo(x + 9, ay + 7);
-      ctx.lineTo(x - 9, ay + 7);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = '#fff4dc';
-      ctx.font = 'bold 11px "JetBrains Mono", monospace';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('!', x, ay + 2.5);
-      ctx.restore();
+      const ay = y - 58 + Math.sin(env.time * 6) * 2;
+      ctx.save(); ctx.fillStyle = env.alert === 'attack' ? 'rgba(160,42,32,0.95)' : 'rgba(150,110,20,0.95)';
+      ctx.strokeStyle = 'rgba(255,240,210,0.9)'; ctx.lineWidth = 1.4;
+      ctx.beginPath(); ctx.moveTo(x, ay - 9); ctx.lineTo(x + 9, ay + 7); ctx.lineTo(x - 9, ay + 7); ctx.closePath(); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#fff4dc'; ctx.font = 'bold 11px "JetBrains Mono", monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('!', x, ay + 2.5); ctx.restore();
     }
   }
-
 
   // --- Round D: consistent high-camera perspective for urban buildings ---
   // Sun from the NW: the roof sits on the NW of the footprint, the south and
@@ -2611,7 +2357,7 @@ export class RTSRenderer {
     // (roofAlpha < 1) segue procedural, que tem interior e soldado na
     // abertura; praça/apartamento sem folha também.
     const buildingSprite =
-      roofAlpha === 1 && ub.kind !== 'praca' && ub.kind !== 'apartamento'
+      roofAlpha === 1
         ? (() => {
             const hpRatioB = ub.hp / Math.max(1, ub.maxHp);
             return ub.kind === 'casa' && ub.id % 2 === 0
@@ -2620,14 +2366,18 @@ export class RTSRenderer {
               ? getHouseDamageSprite(
                   ub.damageState === 'ruina' ? 'ruina' : hpRatioB < 0.35 ? 'fogo' : 'danificado'
                 )
+              : ub.kind === 'apartamento'
+              ? getBuildingSprite('predios', 'mercado') // sem folha própria: iso provisório, listado
+              : ub.kind === 'praca'
+              ? getPropSprite('arvore')
               : ub.damageState === 'inteiro'
               ? getBuildingSprite('predios', ub.kind)
-              : null;
+              : getHouseDamageSprite(ub.damageState === 'ruina' ? 'ruina' : hpRatioB < 0.35 ? 'fogo' : 'danificado');
           })()
         : null;
     if (buildingSprite) {
       drawSpriteFrame(ctx, buildingSprite, ub.x, ub.y + hh + 8, {
-        height: ub.height * 1.62,
+        height: ub.kind === 'praca' ? ub.height * 1.15 : ub.height * 1.78,
       });
     } else {
       const sprite = this.getUrbanSprite(ub, roofAlpha);
@@ -2731,7 +2481,7 @@ export class RTSRenderer {
         ctx.fillStyle = 'rgba(0,0,0,0.35)';
         ctx.fillRect(op.x - 3.35, op.y - 3.45, 6.7, 0.85);
         if (sol.role === 'medico') {
-          ctx.fillStyle = '#b01e1e';
+          ctx.fillStyle = '#1e7a34';
           ctx.fillRect(op.x - 0.55, op.y - 6.9, 1.1, 2.4);
           ctx.fillRect(op.x - 1.2, op.y - 6.25, 2.4, 1.1);
         } else if (sol.role === 'fpv') {
@@ -3024,7 +2774,7 @@ export class RTSRenderer {
       for (let i = 0; i < 3; i++)
         bed(x0 + iw * (0.08 + i * 0.3), y0 + 6, iw * 0.22, ih * 0.4, '#7a9aa8');
       box(x0 + iw * 0.08, y0 + ih * 0.62, iw * 0.3, 10, '#c8ccc8');
-      ctx.fillStyle = '#b01e1e';
+      ctx.fillStyle = '#1e7a34';
       ctx.fillRect(x0 + iw * 0.2, y0 + ih * 0.62 + 2, 6, 2); ctx.fillRect(x0 + iw * 0.2 + 2, y0 + ih * 0.62 + 0.5, 2, 5);
       table(x0 + iw * 0.58, y0 + ih * 0.66, iw * 0.26, 10);
       box(x0 + iw * 0.88, y0 + ih * 0.55, iw * 0.1, ih * 0.36, '#9aa8a8'); // armário
@@ -3455,7 +3205,7 @@ export class RTSRenderer {
       ctx.fillRect(-hw + 3, southY + 1, roofW - 6, 8);
       ctx.strokeStyle = 'rgba(20, 18, 14, 0.65)'; ctx.lineWidth = 1;
       ctx.strokeRect(-hw + 3, southY + 1, roofW - 6, 8);
-      ctx.fillStyle = ub.kind === 'posto_saude' ? '#992222' : '#f0e8d4';
+      ctx.fillStyle = ub.kind === 'posto_saude' ? '#1e7a34' : '#f0e8d4';
       ctx.font = 'bold 7px "Barlow Condensed", sans-serif';
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       ctx.fillText(sign, -eastW * 0.5, southY + 5.2);
@@ -3736,7 +3486,7 @@ export class RTSRenderer {
         if (ub.kind === 'posto_saude') {
           ctx.fillStyle = '#e3e3dc';
           ctx.fillRect(-13, ry + roofH * 0.32, 26, 15);
-          ctx.fillStyle = '#992222';
+          ctx.fillStyle = '#1e7a34';
           ctx.fillRect(-2.5, ry + roofH * 0.32 + 2, 5, 11);
           ctx.fillRect(-6.5, ry + roofH * 0.32 + 5, 13, 4);
         }
@@ -4115,7 +3865,7 @@ export class RTSRenderer {
 
     } else {
       drawSpriteFrame(ctx, barracksSprite, 0, hh + 10, {
-        height: b.height * 1.58,
+        height: b.height * 1.72,
       });
     }
 
@@ -4472,8 +4222,9 @@ export class RTSRenderer {
     }
 
     // Compacted mud/gravel pad
-    ctx.fillStyle = '#4d4b42';
-    ctx.fillRect(-b.width * 0.5 - 8, -b.height * 0.5 - 8, b.width + 16, b.height + 16);
+    ctx.fillStyle = 'rgba(77, 75, 66, 0.55)';
+    this.isoDiamond(ctx, 0, 4, b.width + 34, b.height + 22);
+    ctx.fill();
 
     const doorDir = b.rallyX >= b.x ? 1 : -1;
     ctx.fillStyle = '#b48b36';
@@ -4491,8 +4242,9 @@ export class RTSRenderer {
       const fy = hh * 0.76;
 
       // Cleared dirt site with wheel ruts, survey stakes + string line
-      ctx.fillStyle = '#534535';
-      ctx.fillRect(-hw, -hh, b.width, b.height);
+      ctx.fillStyle = 'rgba(83, 69, 53, 0.8)';
+      this.isoDiamond(ctx, 0, 3, b.width + 22, b.height + 16);
+      ctx.fill();
       ctx.strokeStyle = 'rgba(38, 30, 20, 0.5)';
       ctx.lineWidth = 2.4;
       ctx.beginPath();
@@ -4735,7 +4487,7 @@ export class RTSRenderer {
         ctx.strokeRect(-3, -18, 9, 4);
         ctx.fillRect(8, -18, 9, 4);
         ctx.strokeRect(8, -18, 9, 4);
-      } else if (b.kind === 'bunker_aa') {
+      } else if (!baseSprite && b.kind === 'bunker_aa') {
         // Octagonal concrete AA bunker with firing slit & twin missile/gun rack
         ctx.fillStyle = '#5c4b37';
         ctx.beginPath();
@@ -4768,7 +4520,7 @@ export class RTSRenderer {
         ctx.moveTo(-3, 8);
         ctx.lineTo(14, -4);
         ctx.stroke();
-      } else if (b.kind === 'heliponto') {
+      } else if (!baseSprite && b.kind === 'heliponto') {
         ctx.fillStyle = '#363a3c';
         ctx.fillRect(-b.width * 0.5, -b.height * 0.5, b.width, b.height);
         this.drawHescoWall(ctx, b.width, b.height);
@@ -4782,7 +4534,7 @@ export class RTSRenderer {
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText('H', 0, 2);
-      } else if (b.kind === 'pista') {
+      } else if (!baseSprite && b.kind === 'pista') {
         ctx.fillStyle = '#292c2e';
         ctx.fillRect(-b.width * 0.5, -b.height * 0.5, b.width, b.height);
         ctx.strokeStyle = '#aba89c';
@@ -4793,7 +4545,7 @@ export class RTSRenderer {
         ctx.lineTo(b.width * 0.44, 0);
         ctx.stroke();
         ctx.setLineDash([]);
-      } else if (b.kind === 'hq') {
+      } else if (!baseSprite && b.kind === 'hq') {
         ctx.fillStyle = '#47433b';
         ctx.fillRect(-b.width * 0.5, -b.height * 0.5, b.width, b.height);
         this.drawHescoWall(ctx, b.width, b.height);
@@ -4828,9 +4580,9 @@ export class RTSRenderer {
         ctx.beginPath();
         ctx.arc(-34, -22, 4.5, 0, Math.PI * 2);
         ctx.fill();
-      } else if (b.kind === 'quartel') {
+      } else if (!baseSprite && b.kind === 'quartel') {
         this.drawBarracks(ctx, b, faction, time, engine);
-      } else {
+      } else if (!baseSprite) {
         ctx.fillStyle = '#3d4236';
         ctx.fillRect(-b.width * 0.5, -b.height * 0.5, b.width, b.height);
         this.drawHescoWall(ctx, b.width, b.height);
@@ -4855,7 +4607,7 @@ export class RTSRenderer {
         } else if (b.kind === 'estacao_medica') {
           ctx.fillStyle = '#c8c4ba';
           ctx.fillRect(-b.width * 0.36, -b.height * 0.36, b.width * 0.72, b.height * 0.72);
-          ctx.fillStyle = '#992222';
+          ctx.fillStyle = '#1e7a34';
           ctx.fillRect(-3, -10, 6, 20);
           ctx.fillRect(-10, -3, 20, 6);
         } else if (b.kind === 'galpao') {
@@ -5270,7 +5022,7 @@ export class RTSRenderer {
       ctx.fillRect(-6.4, packY - 2.1, 0.8, 2.0);
     }
     if (sol.role === 'medico') {
-      ctx.fillStyle = '#b01e1e';
+      ctx.fillStyle = '#1e7a34';
       ctx.fillRect(-6.55, packY + 1.6, 1.7, 5.2);
       ctx.fillRect(-7.85, packY + 3.35, 4.3, 1.7);
     } else if (sol.role === 'fpv') {
@@ -5460,7 +5212,7 @@ export class RTSRenderer {
     } else if (sol.role === 'medico') {
       ctx.fillStyle = '#e8ebea';
       ctx.fillRect(-3.35, -15.0, 3.0, 2.1);
-      ctx.fillStyle = '#b01e1e';
+      ctx.fillStyle = '#1e7a34';
       ctx.fillRect(-2.15, -14.85, 0.65, 1.8);
       ctx.fillRect(-2.75, -14.28, 1.85, 0.65);
     } else if (pal.isRebel) {
@@ -5646,7 +5398,7 @@ export class RTSRenderer {
         ctx.fillStyle = 'rgba(255,240,200,0.25)';
         ctx.fillRect(-0.55, -21.55, 1.1, 2.2); // centre ridge
       } else if (sol.role === 'medico') {
-        ctx.fillStyle = '#b01e1e';
+        ctx.fillStyle = '#1e7a34';
         ctx.fillRect(-0.35, -21.3, 1.05, 2.5);
         ctx.fillRect(-1.05, -20.6, 2.45, 1.05);
       } else {
@@ -6177,7 +5929,7 @@ export class RTSRenderer {
         const pulse = 0.82 + 0.18 * Math.sin(time * 5 + sol.id);
         ctx.save();
         ctx.translate(sol.x, sol.y - 20);
-        ctx.fillStyle = `rgba(127, 35, 35, ${pulse})`;
+        ctx.fillStyle = `rgba(22, 101, 52, ${pulse})`;
         ctx.strokeStyle = '#181412';
         ctx.lineWidth = 1.1;
         ctx.beginPath();
@@ -6255,17 +6007,7 @@ export class RTSRenderer {
         ctx.ellipse(1.5, 2.6, 7 * scale, 3 * scale, 0, 0, Math.PI * 2);
         ctx.fill();
       }
-      // Cast shadow to the SE, elongated by the taller figure (clipped
-      // short inside a trench: the wall swallows most of it)
-      const shadowLen = inTrench ? 0.38 : 1;
-      ctx.fillStyle = 'rgba(10, 11, 8, 0.36)';
-      ctx.beginPath();
-      ctx.moveTo(-3.4, 0.6);
-      ctx.lineTo(3.4, 0.6);
-      ctx.lineTo(23 * scale * 0.72 * shadowLen, 15.5 * scale * 0.72 * shadowLen);
-      ctx.lineTo(15.5 * scale * 0.72 * shadowLen, 18 * scale * 0.72 * shadowLen);
-      ctx.closePath();
-      ctx.fill();
+      this.groundEllipse(ctx, 1.5, 3, 11 * scale, 0.16);
 
       // Near earth wall of the ditch, in front of the sunk soldier: dark
       // cut-earth face with revetment stakes and a lit lip at chest
@@ -6473,6 +6215,16 @@ export class RTSRenderer {
         }
         ctx.restore();
         // Faixa de time no ombro + flash de boca (a arma já vem na folha)
+        if (sol.role === 'medico') {
+          // Cruz verde sobre a folha (a imagem traz vermelha).
+          ctx.save();
+          ctx.fillStyle = '#f2f4ef';
+          ctx.beginPath(); ctx.arc(0, -34, 6.5, 0, Math.PI * 2); ctx.fill();
+          ctx.fillStyle = '#1e7a34';
+          ctx.fillRect(-1.6, -38.5, 3.2, 9);
+          ctx.fillRect(-4.5, -35.6, 9, 3.2);
+          ctx.restore();
+        }
         ctx.fillStyle = teamBandColor;
         ctx.beginPath();
         ctx.arc(2.55 * facing * scale, trenchSink - targetH * 0.72, 1.02 * scale, 0, Math.PI * 2);
@@ -6844,7 +6596,7 @@ export class RTSRenderer {
         ctx.roundRect(kitX - 2.6, -2.1 - crouchShift + bob, 5.2, 2.6, 0.6);
         ctx.fill();
         ctx.stroke();
-        ctx.fillStyle = '#b01e1e';
+        ctx.fillStyle = '#1e7a34';
         ctx.fillRect(kitX - 0.45, -1.85 - crouchShift + bob, 0.9, 2.1);
         ctx.fillRect(kitX - 1.05, -1.25 - crouchShift + bob, 2.1, 0.9);
         const work = Math.sin(time * 6.5 + sol.id * 2.1) * 1.15;
@@ -6930,7 +6682,7 @@ export class RTSRenderer {
         ctx.roundRect(bagX - 2.3, bagY - 1.5, 4.6, 3.7, 0.8);
         ctx.fill();
         ctx.stroke();
-        ctx.fillStyle = '#b01e1e';
+        ctx.fillStyle = '#1e7a34';
         ctx.fillRect(bagX - 0.45, bagY - 1.05, 0.9, 2.8);
         ctx.fillRect(bagX - 1.4, bagY - 0.1, 2.8, 0.9);
         this.drawArm(ctx, 1.9 * facing, -13.5, 3.0 * facing - swing * 0.5, -11.0,
@@ -7962,11 +7714,11 @@ export class RTSRenderer {
       // Sombra de contato + projeção longa para SE (sol de noroeste)
       ctx.fillStyle = 'rgba(10, 11, 8, 0.34)';
       ctx.beginPath();
-      ctx.ellipse(len * 0.16, wid * 0.34, len * 0.58, wid * 0.52, 0, 0, Math.PI * 2);
+      ctx.ellipse(0, wid * 0.42, len * 0.42, wid * 0.3, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = 'rgba(10, 11, 8, 0.28)';
       ctx.beginPath();
-      ctx.ellipse(0, wid * 0.3, len * 0.52, wid * 0.44, 0, 0, Math.PI * 2);
+      ctx.ellipse(0, wid * 0.42, len * 0.4, wid * 0.28, 0, 0, Math.PI * 2);
       ctx.fill();
       drawSpriteFrame(ctx, vehicleSprite, 0, bobY, {
         width: (len + wid) * SPRITE_CONFIG.vehicleWidthFactor,
@@ -9655,10 +9407,11 @@ export class RTSRenderer {
 
     for (let i = 0; i < total; i++) {
       const state = fog[i];
-      bufA[i] = state === 2 ? 0 : state === 1 ? 62 : 146;
+      bufA[i] = state === 2 ? 0 : state === 1 ? 34 : 108;
     }
 
-    // Fast 2-pass separable box blur (radius = 1) for soft painted fog edges with zero GC
+    // Névoa uniforme, borda bem suave: blur separável repetido.
+    for (let pass = 0; pass < 3; pass++) {
     for (let y = 0; y < FOG_ROWS; y++) {
       const rowOff = y * FOG_COLS;
       for (let x = 0; x < FOG_COLS; x++) {
@@ -9675,6 +9428,7 @@ export class RTSRenderer {
       for (let x = 0; x < FOG_COLS; x++) {
         bufA[yc + x] = (bufB[ym + x] + bufB[yc + x] + bufB[yp + x]) / 3;
       }
+    }
     }
 
     const data = this.fogImageData.data;
@@ -9909,17 +9663,9 @@ export class RTSRenderer {
 
     ctx.save();
     ctx.translate(c.x, c.y);
-    ctx.scale(1.28, 1.28); // item 6: civilian at the new soldier scale
+    ctx.scale(1.55, 1.55); // civil na escala semirrealista do soldado
 
-    // Cast shadow SE, same sun as the soldiers
-    ctx.fillStyle = 'rgba(10, 11, 8, 0.38)';
-    ctx.beginPath();
-    ctx.moveTo(-2.6, 0.4);
-    ctx.lineTo(2.6, 0.4);
-    ctx.lineTo(11.5, 7.6);
-    ctx.lineTo(7.6, 9.2);
-    ctx.closePath();
-    ctx.fill();
+    this.groundEllipse(ctx, 0, 1.5, 7, 0.16);
 
     // Two-segment legs with shoes
     const hipY = -7.6 - bob * 0.4 + (working ? 1.1 : 0);
@@ -11016,21 +10762,7 @@ export class RTSRenderer {
       const morning = h >= 6 && h < 11.5 ? 1 : 0;
       const x0 = cam.x - viewW * 0.5;
       const y0 = cam.y - viewH * 0.5;
-      const lightGrad = ctx.createLinearGradient(x0, y0, x0 + viewW, y0 + viewH);
-      if (golden) {
-        lightGrad.addColorStop(0, 'rgba(255, 176, 92, 0.12)');
-        lightGrad.addColorStop(0.5, 'rgba(255, 176, 92, 0.03)');
-        lightGrad.addColorStop(1, 'rgba(44, 52, 72,  0.07)');
-      } else if (morning) {
-        lightGrad.addColorStop(0, 'rgba(255, 228, 170, 0.09)');
-        lightGrad.addColorStop(0.55, 'rgba(255, 240, 205, 0.03)');
-        lightGrad.addColorStop(1, 'rgba(120, 140, 130, 0.025)');
-      } else {
-        lightGrad.addColorStop(0, 'rgba(255, 240, 205, 0.045)');
-        lightGrad.addColorStop(0.55, 'rgba(255, 240, 205, 0.012)');
-        lightGrad.addColorStop(1, 'rgba(110, 128, 122, 0.02)');
-      }
-      ctx.fillStyle = lightGrad;
+      ctx.fillStyle = golden ? 'rgba(255, 190, 110, 0.05)' : morning ? 'rgba(255, 232, 180, 0.035)' : 'rgba(255, 240, 205, 0.02)';
       ctx.fillRect(x0, y0, viewW, viewH);
       // Dust motes drifting through the light (deterministic, view-culled);
       // they vanish once the rain actually starts falling.

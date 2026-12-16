@@ -393,3 +393,10 @@ direções geradas; as outras 3 saem do espelho).
   arco de ~11 unidades sobre a linha dos pés no renderer.
 - Duplicatas jpg de cobertura deste lote ficaram fora. Rebelde sem
   essas folhas (fallback atual).
+
+## Isométrico semirrealista (16/12/2026, itens 2–7)
+- Camada única ordenada pela base sul (y): props, ponte, prédios urbanos/militares, civis, tráfego, animais, esquadrões, destroços, veículos e árvores desenham na mesma profundidade.
+- Escala: soldado visual 46, veículo e árvore maiores, câmera inicial 0,8 (perto p/ combate; afastar p/ planejar).
+- Chão sem manchas/faixas diagonais fortes; névoa uniforme com borda suave; estrada com textura iso estendida até ligar, sem terminar no campo.
+- Sombra só elipse pequena transparente na base. Cruz do médico verde (procedural, badge e selo sobre a folha).
+- Sem imagem própria: apartamento (mercado iso provisório), praça (árvore iso), QG de EUA/Rússia/China/rebelde (depósito iso), bunker AA (guarita iso), carro civil/moto, caminhão de suprimento, barricada/caixas/poste/palmeira/civil/animal/ave (procedural 3/4), interior guarnecido/obra, C-17/Il-76/Y-20/AWACS/A-50/KJ-500, lançador chinês PHL e direções/animações faltantes já listadas acima.

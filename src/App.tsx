@@ -24,7 +24,7 @@ export default function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<RTSGameEngine | null>(null);
   const rendererRef = useRef<RTSRenderer | null>(null);
-  const camRef = useRef<CameraState>({ x: WEST_BASE.x + 140, y: WEST_BASE.y, zoom: 0.62 });
+  const camRef = useRef<CameraState>({ x: WEST_BASE.x + 140, y: WEST_BASE.y, zoom: 0.8 });
   const dragBoxRef = useRef<DragBox>({ active: false, startX: 0, startY: 0, endX: 0, endY: 0 });
   const trenchDragRef = useRef<{ active: boolean; startX: number; startY: number }>({
     active: false,
@@ -54,7 +54,7 @@ export default function App() {
     const renderer = new RTSRenderer(engine);
     engineRef.current = engine;
     rendererRef.current = renderer;
-    camRef.current = { x: engine.cameraInit.x, y: engine.cameraInit.y, zoom: 0.62 };
+    camRef.current = { x: engine.cameraInit.x, y: engine.cameraInit.y, zoom: 0.8 };
     setActivePlacement(null);
     setActiveAirId(null);
     setAttackMoveArmed(false);

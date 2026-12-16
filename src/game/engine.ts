@@ -31,6 +31,7 @@ import {
   WORLD_WIDTH,
 } from './mapGen';
 import { AmbientLife, createAmbientLife, updateAmbientLife } from './ambient';
+import { SOLDIER_VISUAL_HEIGHT, vehicleVisualDims } from './scale';
 import { createSoldierBio, crewDuties, emptyRecord, vehicleCallsign, vehicleCrewSize } from './lore';
 import {
   AircraftSortie,
@@ -2795,6 +2796,7 @@ export class RTSGameEngine {
     this.updateWeatherAndFlooding(dt);
     this.updateSquads(dt);
     this.updateVehicles(dt);
+    this.applyUnitSeparation(dt);
     this.updateAircraft(dt);
     this.updateFpvDrones(dt);
     this.updateProjectiles(dt);
@@ -5626,30 +5628,11 @@ export class RTSGameEngine {
         }
       }
 
-      // Intra-squad pairwise separation so soldiers never stack on one pixel
-      for (let a = 0; a < sq.soldiers.length; a++) {
-        const sa = sq.soldiers[a];
-        if (sa.state !== 'alive') continue;
-        for (let b = a + 1; b < sq.soldiers.length; b++) {
-          const sb = sq.soldiers[b];
-          if (sb.state !== 'alive') continue;
-          const dx = sb.x - sa.x;
-          const dy = sb.y - sa.y;
-          const d = Math.hypot(dx, dy);
-          const minDist = 15;
-          if (d < minDist) {
-            const nx = d > 0.01 ? dx / d : Math.cos(a * 1.7);
-            const ny = d > 0.01 ? dy / d : Math.sin(a * 1.7);
-            const push = (minDist - d) * 0.5;
-            sa.x -= nx * push;
-            sa.y -= ny * push;
-            sb.x += nx * push;
-            sb.y += ny * push;
-          }
-        }
-      }
-      // Separation can shove a man back onto a roof: final push-out for
-      // everyone (also covers medic/dragger paths that `continue` early),
+      // Soldier-vs-soldier separation (intra- and inter-squad) and
+      // soldier-vs-vehicle hull push-out run once per tick for the whole
+      // field in applyUnitSeparation(), after squads and vehicles moved.
+      // Final building push-out for everyone (also covers medic/dragger
+      // paths that `continue` early),
       // and while the squad is marching every living man reads as marching
       // (trench exit used to show only 2 of 10 moving).
       for (const sol of sq.soldiers) {
@@ -5659,6 +5642,203 @@ export class RTSGameEngine {
           sol.action = sq.isRetreating || sq.order === 'move' ? 'running' : 'walking';
         }
       }
+    }
+  }
+
+  /** Minimum ground spacing between units, so the bigger semi-realistic
+   *  soldier (~46 visual height, scale.ts) does not draw stacked on top of
+   *  the man beside him. The sprite height is mostly vertical screen
+   *  extent; the ground footprint (shoulders/pack/weapon) is ~0.565 of it,
+   *  hence a ~26 centre-to-centre floor at the current scale instead of
+   *  the old intra-squad-only 15. Purely positional: no order, target,
+   *  damage or range rule reads this — squad centres never move here, so
+   *  embark/garrison arrival checks (centre-based) cannot be trapped.
+   *
+   *  Soldier-vs-soldier uses a spatial hash (cell = minDist, 3x3
+   *  neighbourhood), so the pass stays O(n) at 300+ men instead of the old
+   *  per-squad O(n^2) that also missed other squads entirely. Corrections
+   *  are accumulated Jacobi-style and applied once, capped per tick, so a
+   *  deep stack parts smoothly over a few ticks instead of popping.
+   *
+   *  Protected states keep their exact behaviour:
+   *  - embarked, garrisoned, entering/exiting the door file and
+   *    surrendered squads are excluded outright (interior/door/prisoner
+   *    layouts are deliberately tight and must never jam);
+   *  - a man dragging/treating a casualty is an immovable anchor — the
+   *    other man steps aside, the drag is never broken;
+   *  - men in a trench, in cover, working (dig/build/carry) or a medic
+   *    with a claimed patient only yield a fraction (mobility), so
+   *    separation slides them along their post instead of evicting them;
+   *  - vehicles never move here: only the soldier is pushed out of the
+   *    oriented hull rect (visual dims from scale.ts, same class mapping
+   *    as the renderer), never the vehicle off its order/path. A squad
+   *    embarking on that vehicle and men sunk in a trench are exempt
+   *    from the hull push, so boarding and trench occupancy hold. */
+  private applyUnitSeparation(dt: number) {
+    const minDist = Math.max(22, Math.min(30, SOLDIER_VISUAL_HEIGHT * 0.565));
+    const soldierRadius = minDist * 0.5;
+
+    type SepEntry = { sol: Soldier; sq: Squad; mobility: number; dx: number; dy: number };
+    const entries: SepEntry[] = [];
+    for (const sq of this.squads) {
+      if (
+        sq.embarkedVehicleId !== null ||
+        sq.garrisonId !== null ||
+        sq.garrisonTransition !== 'none' ||
+        sq.surrendered
+      ) {
+        continue;
+      }
+      for (const sol of sq.soldiers) {
+        if (sol.state !== 'alive') continue;
+        let mobility = 1;
+        if (sol.action === 'dragging' || sol.dragTargetId !== null) {
+          mobility = 0; // anchor: never break a drag/treatment
+        } else {
+          if (sol.inTrench) mobility = Math.min(mobility, 0.3);
+          else if (sol.inCover) mobility = Math.min(mobility, 0.5);
+          if (sol.action === 'digging' || sol.action === 'building' || sol.action === 'carrying') {
+            mobility = Math.min(mobility, 0.35);
+          }
+          if (sol.healingTargetId !== null) mobility = Math.min(mobility, 0.25);
+        }
+        entries.push({ sol, sq, mobility, dx: 0, dy: 0 });
+      }
+    }
+    if (entries.length === 0) return;
+
+    // --- Soldier vs soldier (intra- and inter-squad, all teams) --------
+    const cell = minDist;
+    const buckets = new Map<number, number[]>();
+    const keyOf = (cx: number, cy: number) => (cx + 512) * 4096 + (cy + 512);
+    for (let idx = 0; idx < entries.length; idx++) {
+      const e = entries[idx];
+      const k = keyOf(Math.floor(e.sol.x / cell), Math.floor(e.sol.y / cell));
+      const bucket = buckets.get(k);
+      if (bucket) bucket.push(idx);
+      else buckets.set(k, [idx]);
+    }
+    const minDistSq = minDist * minDist;
+    for (let i = 0; i < entries.length; i++) {
+      const a = entries[i];
+      const cx = Math.floor(a.sol.x / cell);
+      const cy = Math.floor(a.sol.y / cell);
+      for (let gx = cx - 1; gx <= cx + 1; gx++) {
+        for (let gy = cy - 1; gy <= cy + 1; gy++) {
+          const bucket = buckets.get(keyOf(gx, gy));
+          if (!bucket) continue;
+          for (const j of bucket) {
+            if (j <= i) continue; // each pair once
+            const b = entries[j];
+            const totalMobility = a.mobility + b.mobility;
+            if (totalMobility <= 0) continue;
+            const dx = b.sol.x - a.sol.x;
+            const dy = b.sol.y - a.sol.y;
+            const dSq = dx * dx + dy * dy;
+            if (dSq >= minDistSq) continue;
+            const d = Math.sqrt(dSq);
+            let nx: number;
+            let ny: number;
+            if (d > 0.01) {
+              nx = dx / d;
+              ny = dy / d;
+            } else {
+              // Exact stack: deterministic split direction from the ids,
+              // stable across ticks (no random jitter while parting).
+              const ang = (((a.sol.id * 31 + b.sol.id * 17) % 360) * Math.PI) / 180;
+              nx = Math.cos(ang);
+              ny = Math.sin(ang);
+            }
+            // Soft correction: most of the overlap per tick, split by
+            // mobility (the anchored/covered man yields least). Stiff
+            // enough to hold ~minDist even when two squads share one
+            // rally and their formation slots coincide; the per-tick cap
+            // below is what prevents popping in a deep stack.
+            const correction = (minDist - d) * 0.8;
+            const aShare = (correction * a.mobility) / totalMobility;
+            const bShare = (correction * b.mobility) / totalMobility;
+            a.dx -= nx * aShare;
+            a.dy -= ny * aShare;
+            b.dx += nx * bShare;
+            b.dy += ny * bShare;
+          }
+        }
+      }
+    }
+
+    // --- Soldier vs vehicle hull (soldier yields, vehicle never does) --
+    for (const v of this.vehicles) {
+      if (v.hp <= 0) continue;
+      // Same spec->visual class mapping as renderer.vehicleClass().
+      const cls =
+        v.spec.id === 'rebel_technical'
+          ? 'pickup'
+          : v.spec.id === 'centauro2'
+          ? 'centauro'
+          : v.spec.turretStyle === 'artillery'
+          ? 'artillery'
+          : v.spec.wheels === 0
+          ? v.spec.turretStyle === 'tank'
+            ? 'mbt'
+            : 'ifv'
+          : v.spec.wheels === 4
+          ? 'recon'
+          : v.spec.wheels === 6
+          ? 'apc6'
+          : 'apc8';
+      const { len, wid } = vehicleVisualDims(cls);
+      const halfLen = len * 0.5;
+      const halfWid = wid * 0.5;
+      const broadRadius = Math.hypot(halfLen, halfWid) + soldierRadius;
+      const cosA = Math.cos(v.angle);
+      const sinA = Math.sin(v.angle);
+      for (const e of entries) {
+        if (e.mobility <= 0 || e.sol.inTrench) continue;
+        // Boarding this vehicle: let them reach the hull and embark.
+        if (e.sq.order === 'embark' && e.sq.targetVehicleId === v.id) continue;
+        const rx = e.sol.x - v.x;
+        const ry = e.sol.y - v.y;
+        if (rx * rx + ry * ry > broadRadius * broadRadius) continue;
+        // World -> vehicle local frame (x = hull forward).
+        const lx = rx * cosA + ry * sinA;
+        const ly = -rx * sinA + ry * cosA;
+        const clampedX = Math.max(-halfLen, Math.min(halfLen, lx));
+        const clampedY = Math.max(-halfWid, Math.min(halfWid, ly));
+        let pushLocalX = 0;
+        let pushLocalY = 0;
+        if (clampedX === lx && clampedY === ly) {
+          // Centre inside the hull (disembark drop, vehicle drove over
+          // him): exit through the nearest face, plus his radius. The
+          // per-tick cap below spreads the exit over a few ticks.
+          const penX = halfLen - Math.abs(lx);
+          const penY = halfWid - Math.abs(ly);
+          if (penX < penY) pushLocalX = (lx >= 0 ? 1 : -1) * (penX + soldierRadius);
+          else pushLocalY = (ly >= 0 ? 1 : -1) * (penY + soldierRadius);
+        } else {
+          const ox = lx - clampedX;
+          const oy = ly - clampedY;
+          const od = Math.hypot(ox, oy);
+          if (od >= soldierRadius || od < 0.001) continue;
+          const push = (soldierRadius - od) * 0.8;
+          pushLocalX = (ox / od) * push;
+          pushLocalY = (oy / od) * push;
+        }
+        // A hull parts even covered/working men, just a touch slower.
+        const factor = Math.max(0.6, e.mobility);
+        e.dx += (pushLocalX * cosA - pushLocalY * sinA) * factor;
+        e.dy += (pushLocalX * sinA + pushLocalY * cosA) * factor;
+      }
+    }
+
+    // --- Apply once, capped, never onto a rooftop or off the map -------
+    const maxStep = Math.max(1.1, 160 * dt);
+    for (const e of entries) {
+      if (e.dx === 0 && e.dy === 0) continue;
+      const d = Math.hypot(e.dx, e.dy);
+      const scale = d > maxStep ? maxStep / d : 1;
+      e.sol.x = Math.max(16, Math.min(WORLD_WIDTH - 16, e.sol.x + e.dx * scale));
+      e.sol.y = Math.max(16, Math.min(WORLD_HEIGHT - 16, e.sol.y + e.dy * scale));
+      this.pushOutOfBuildings(e.sol);
     }
   }
 
