@@ -288,7 +288,7 @@ export class RTSRenderer {
           [500, 1400],
           [4260, 1400],
         ] as const) {
-          flat = Math.max(flat, 1 - smoothstep(380, 780, Math.hypot(wx - base[0], wy - base[1])));
+          flat = Math.max(flat, 1 - smoothstep(240, 640, Math.hypot(wx - base[0], wy - base[1])));
         }
         for (const farm of engine.farms) {
           const fdx = Math.max(Math.abs(wx - farm.x) - farm.width * 0.62, 0);
@@ -300,7 +300,7 @@ export class RTSRenderer {
         const riverDist = Math.abs(wx - getRiverCenterX(wy));
         const valley = 1 - smoothstep(RIVER_WIDTH * 0.5, RIVER_WIDTH * 0.5 + 330, riverDist);
         flat = Math.max(flat, valley * 0.8);
-        h = h * (1 - flat * 0.88) + 0.46 * flat * 0.88;
+        h = h * (1 - flat * 0.76) + 0.46 * flat * 0.76;
         h -= valley * 0.3; // incised river valley below the plain
         heights[gy * HG_W + gx] = h;
       }
@@ -801,6 +801,29 @@ export class RTSRenderer {
       }
     }
 
+    // Textura fina de grama/terra assada: tufos e pedrinhas fora das vias,
+    // para o terreno não ler liso no zoom do print (22:38).
+    for (let i = 0; i < 2600; i++) {
+      const mx = 60 + rand() * (WORLD_WIDTH - 120);
+      const my = 60 + rand() * (WORLD_HEIGHT - 120);
+      if (isPointInRiver(mx, my) || isOnRoad(mx, my, 30)) continue;
+      if (engine.urbanBuildings.some((ub) => Math.abs(mx - ub.x) < ub.width * 0.5 + 12 && Math.abs(my - ub.y) < ub.height * 0.5 + 12)) continue;
+      const dry = rand() < 0.34;
+      ctx.strokeStyle = dry ? 'rgba(168, 156, 96, 0.5)' : 'rgba(46, 64, 32, 0.55)';
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      for (let tIdx = 0; tIdx < 3; tIdx++) {
+        const tx = mx + (rand() - 0.5) * 7;
+        ctx.moveTo(tx, my);
+        ctx.lineTo(tx + (rand() - 0.5) * 4, my - 3.5 - rand() * 3.5);
+      }
+      ctx.stroke();
+      if (rand() < 0.3) {
+        ctx.fillStyle = 'rgba(122, 112, 96, 0.5)';
+        ctx.fillRect(mx + 3, my + 1, 2.6, 1.8);
+      }
+    }
+
     // Roads: raised causeway beds. Each road casts a soft shadow SE off its
     // embankment, the NW shoulder lip catches warm light, the SE slope is in
     // shade, and the bed carries crown, ruts, patches and edge crumbling.
@@ -844,6 +867,35 @@ export class RTSRenderer {
       ctx.strokeStyle = 'rgba(216, 188, 130, 0.4)';
       ctx.lineWidth = 3;
       roadLine(-seSign * (r.width * 0.5 + 4));
+
+      if (r.paved) {
+        // Calçada de concreto dos dois lados + meio-fio: a via lê urbana e
+        // proporcional, não uma faixa gigante de asfalto (print 22:38).
+        ctx.strokeStyle = '#7b7d74';
+        ctx.lineWidth = 7;
+        for (const side of [-1, 1]) roadLine(side * (r.width * 0.5 + 4.5));
+        ctx.strokeStyle = 'rgba(30, 30, 26, 0.5)';
+        ctx.lineWidth = 1.6;
+        for (const side of [-1, 1]) roadLine(side * (r.width * 0.5 + 1.2));
+        ctx.strokeStyle = 'rgba(226, 214, 182, 0.35)';
+        ctx.lineWidth = 1.4;
+        roadLine(-seSign * (r.width * 0.5 + 8));
+        // Juntas da calçada
+        ctx.strokeStyle = 'rgba(34, 34, 30, 0.4)';
+        ctx.lineWidth = 1.2;
+        const joints = Math.floor(len / 46);
+        for (let k = 1; k < joints; k++) {
+          const t = k / joints;
+          for (const side of [-1, 1]) {
+            const cxp = r.x1 + dx * t + nx * side * (r.width * 0.5 + 4.5);
+            const cyp = r.y1 + dy * t + ny * side * (r.width * 0.5 + 4.5);
+            ctx.beginPath();
+            ctx.moveTo(cxp - nx * 3.5, cyp - ny * 3.5);
+            ctx.lineTo(cxp + nx * 3.5, cyp + ny * 3.5);
+            ctx.stroke();
+          }
+        }
+      }
 
       // Road bed + lighter crown where traffic polishes the centre
       ctx.strokeStyle = r.paved ? '#414446' : '#734d32';
@@ -4787,26 +4839,18 @@ export class RTSRenderer {
       // Selection: dark under-ring + cream ring + corner ticks, sized to the
       // bigger silhouette so it never hides under the boots.
       if (sq.selected) {
-        const pulse = 0.78 + 0.22 * Math.sin(time * 4 + sq.id * 1.7);
-        ctx.strokeStyle = 'rgba(16, 15, 10, 0.85)';
-        ctx.lineWidth = 3.6;
+        // Anel fino e discreto (print 22:38: anel grosso + cantos por
+        // soldado poluíam o pelotão); leitura fica no anel + badge x10.
+        const pulse = 0.62 + 0.18 * Math.sin(time * 4 + sq.id * 1.7);
+        ctx.strokeStyle = 'rgba(16, 15, 10, 0.55)';
+        ctx.lineWidth = 2.4;
         ctx.beginPath();
-        ctx.ellipse(0, 2.2, 13.8, 8.2, 0, 0, Math.PI * 2);
+        ctx.ellipse(0, 2.2, 12.6, 7.4, 0, 0, Math.PI * 2);
         ctx.stroke();
         ctx.strokeStyle = `rgba(240, 217, 140, ${pulse})`;
-        ctx.lineWidth = 2.0;
+        ctx.lineWidth = 1.3;
         ctx.beginPath();
-        ctx.ellipse(0, 2.2, 13.8, 8.2, 0, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.lineWidth = 2.3;
-        ctx.beginPath();
-        for (const sx of [-1, 1]) {
-          for (const sy of [-1, 1]) {
-            ctx.moveTo(sx * 17.2, 2.2 + sy * 6.4);
-            ctx.lineTo(sx * 17.2, 2.2 + sy * 10.6);
-            ctx.lineTo(sx * 13.0, 2.2 + sy * 10.6);
-          }
-        }
+        ctx.ellipse(0, 2.2, 12.6, 7.4, 0, 0, Math.PI * 2);
         ctx.stroke();
       }
 

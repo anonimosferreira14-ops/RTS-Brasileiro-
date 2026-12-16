@@ -76,15 +76,17 @@ export const BUILDING_FACADE_DEFAULT = { facadeH: 32, eastW: 16 };
 
 /** Copa máxima menor que casa (66 de largura). */
 export const TREE_SPRITE_SIZE = 128;
-export const TREE_DRAW_FACTOR = 0.42; // 128 * 0,42 ≈ 54 < 66
+export const TREE_DRAW_FACTOR = 0.47; // 128 * 0,47 ≈ 60 < 66 (casa), copa com presença
 
 /** Larguras de via (m de mundo): avenida < quarteirão, terra = 1 veículo. */
 export const ROAD_WIDTH = {
-  avenue: 54,
-  centralAvenue: 58,
-  crossAvenue: 52,
-  localStreet: 42,
-  dirt: 36,
+  // Print 15/12 22:38: avenida diagonal dominava a tela. Via = 2 faixas +
+  // calçada desenhada fora do leito; MBT (38 de largura) ainda cabe folgado.
+  avenue: 46,
+  centralAvenue: 50,
+  crossAvenue: 46,
+  localStreet: 38,
+  dirt: 32,
 } as const;
 
 /** Trincheira: vala de ~1,2 m reais, desenhada para soldado até o peito. */
