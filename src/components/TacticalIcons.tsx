@@ -202,6 +202,9 @@ export function TacticalCardSilhouette({ id, className = 'w-14 h-9' }: IconProps
     case 'btr82':
     case 'zbl08':
     case 'bradley':
+    case 'gepard':
+    case 'pantsir':
+    case 'hq17':
       return (
         <svg viewBox="0 0 64 40" className={className} fill="none" stroke="currentColor" strokeWidth="1.5">
           <polygon points="10,25 14,16 46,16 54,23 50,27 12,27" fill="currentColor" fillOpacity="0.28" />
@@ -217,6 +220,8 @@ export function TacticalCardSilhouette({ id, className = 'w-14 h-9' }: IconProps
     case 'humvee':
     case 'tigr':
     case 'dongfeng':
+    case 'avenger':
+    case 'rebel_aa_vehicle':
       return (
         <svg viewBox="0 0 64 40" className={className} fill="none" stroke="currentColor" strokeWidth="1.5">
           <polygon points="12,26 15,17 42,17 50,22 50,26" fill="currentColor" fillOpacity="0.28" />
@@ -232,6 +237,9 @@ export function TacticalCardSilhouette({ id, className = 'w-14 h-9' }: IconProps
     case 'type99':
     case 'msta':
     case 'plz05':
+    case 'astros':
+    case 'himars':
+    case 'grad':
       return (
         <svg viewBox="0 0 64 40" className={className} fill="none" stroke="currentColor" strokeWidth="1.5">
           <polygon points="10,25 15,18 47,18 52,25" fill="currentColor" fillOpacity="0.3" />

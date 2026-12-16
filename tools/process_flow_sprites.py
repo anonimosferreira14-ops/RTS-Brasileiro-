@@ -131,7 +131,7 @@ def components(img):
                     if 0 <= nx < w and 0 <= ny < h and not seen[ny*w+nx] and ap[nx, ny] > 12:
                         seen[ny*w+nx] = 1
                         q.append((nx, ny))
-            comps.append({'bbox': (minx, miny, maxx+1, maxy+1), 'area': area})
+            comps.append({'bbox': (minx, miny, maxx+1, maxy+1), 'area': area, 'seed': (x, y)})
     return comps
 
 
@@ -189,7 +189,8 @@ def extract_cells(img, n):
     return cells
 
 
-def make_sheet(cells, cell_w, cell_h, target_h=None, common_scale=False):
+def make_sheet(cells, cell_w, cell_h, target_h=None, common_scale=False,
+               valign='bottom'):
     """Folha em grade uniforme, base alinhada no fundo da celula.
     target_h: normaliza a altura de cada figura (infantaria).
     common_scale: mesma escala p/ todas (veiculo/animacao, preserva
@@ -211,9 +212,246 @@ def make_sheet(cells, cell_w, cell_h, target_h=None, common_scale=False):
         nh = max(1, round(cell.size[1] * s))
         resized = cell.resize((nw, nh), Image.LANCZOS)
         x = i * cell_w + (cell_w - nw) // 2
-        y = cell_h - nh
+        # 'center' p/ quem voa (drone/aviao ancora no centro do bbox)
+        y = (cell_h - nh) // 2 if valign == 'center' else cell_h - nh
         sheet.alpha_composite(resized, (x, y))
     return sheet
+
+
+def extract_grid(img, cols, rows):
+    """Grade cols x rows (folhas 2x2): agrupa componentes pelo centro
+    da celula mais proximo e mascara pelo mesmo criterio."""
+    comps = [c for c in components(img) if c['area'] >= 25]
+    W, H = img.size
+    centers = [((c + 0.5) * W / cols, (r + 0.5) * H / rows)
+               for r in range(rows) for c in range(cols)]
+    def nearest(x, y):
+        return min(range(len(centers)),
+                   key=lambda i: ((centers[i][0]-x)/(W/cols))**2 + ((centers[i][1]-y)/(H/rows))**2)
+    groups = [[] for _ in centers]
+    for c in comps:
+        cx = (c['bbox'][0] + c['bbox'][2]) / 2
+        cy = (c['bbox'][1] + c['bbox'][3]) / 2
+        groups[nearest(cx, cy)].append(c)
+    cells = []
+    src_px = img.load()
+    for idx, grp in enumerate(groups):
+        if not grp:
+            raise ValueError(f'celula {idx} vazia')
+        x0 = min(c['bbox'][0] for c in grp); y0 = min(c['bbox'][1] for c in grp)
+        x1 = max(c['bbox'][2] for c in grp); y1 = max(c['bbox'][3] for c in grp)
+        cell = Image.new('RGBA', (x1-x0, y1-y0), (0,0,0,0))
+        dst = cell.load()
+        for y in range(y0, y1):
+            for x in range(x0, x1):
+                if src_px[x, y][3] > 12 and nearest(x, y) == idx:
+                    dst[x-x0, y-y0] = src_px[x, y]
+        bbox = cell.getchannel('A').getbbox()
+        if bbox: cell = cell.crop(bbox)
+        cells.append(cell)
+    return cells
+
+
+def extract_crop_grid(img, cols, rows):
+    """Recorte retangular por celula + trim do alfa. Para folhas cujas
+    figuras se tocam (rotor de heli, asa de aviao): componente conexo
+    funde vizinhos, entao vale a grade geometrica."""
+    W, H = img.size
+    cells = []
+    for r in range(rows):
+        for c in range(cols):
+            crop = img.crop((int(c*W/cols), int(r*H/rows),
+                             int((c+1)*W/cols), int((r+1)*H/rows)))
+            bbox = crop.getchannel('A').getbbox()
+            if not bbox:
+                raise ValueError(f'celula {r*cols+c} vazia')
+            cells.append(drop_fragments(crop.crop(bbox)))
+    return cells
+
+
+def drop_fragments(cell):
+    """Mantem o componente maior e os >=6% dele; fragmento de asa/cauda
+    do vizinho que caiu na celula sai."""
+    comps = [c for c in components(cell) if c['area'] >= 25]
+    if len(comps) <= 1:
+        return cell
+    biggest = max(c['area'] for c in comps)
+    keep_boxes = [c['bbox'] for c in comps if c['area'] >= biggest * 0.06]
+    # Mascara por flood fill a partir dos componentes mantidos: aproxima
+    # por bbox + distancia; fragmento solto nao encosta no corpo.
+    out = Image.new('RGBA', cell.size, (0,0,0,0))
+    src = cell.load(); dst = out.load()
+    # Reconstroi componentes com pixels via BFS nos mantidos
+    from collections import deque as _dq
+    W, H = cell.size
+    seen = bytearray(W*H)
+    for c in comps:
+        if c['area'] < biggest * 0.06:
+            continue
+        seed = c.get('seed')
+        if not seed or seen[seed[1]*W+seed[0]]: continue
+        q = _dq([seed]); seen[seed[1]*W+seed[0]] = 1
+        while q:
+            cx,cy = q.popleft()
+            dst[cx,cy] = src[cx,cy]
+            for nx,ny in ((cx-1,cy),(cx+1,cy),(cx,cy-1),(cx,cy+1)):
+                if 0<=nx<W and 0<=ny<H and not seen[ny*W+nx] and src[nx,ny][3]>12:
+                    seen[ny*W+nx]=1; q.append((nx,ny))
+    bbox = out.getchannel('A').getbbox()
+    return out.crop(bbox) if bbox else cell
+
+
+def extract_voronoi(img, centers):
+    """Mascara por pixel ao centro de figura mais proximo (centros
+    normalizados, medidos na folha). Para figura que invade a celula
+    do vizinho (asa/rotor): a parte invasora volta p/ o dono."""
+    W, H = img.size
+    pts = [(cx * W, cy * H) for cx, cy in centers]
+    src = img.load()
+    boxes = [[W, H, 0, 0] for _ in pts]
+    owner = bytearray(W * H)
+    for y in range(H):
+        for x in range(W):
+            if src[x, y][3] <= 12:
+                continue
+            best = min(range(len(pts)),
+                       key=lambda i: ((pts[i][0]-x)/W)**2 + ((pts[i][1]-y)/H)**2 * 0.35)
+            owner[y*W+x] = best + 1
+            b = boxes[best]
+            b[0] = min(b[0], x); b[1] = min(b[1], y)
+            b[2] = max(b[2], x+1); b[3] = max(b[3], y+1)
+    cells = []
+    for i, (x0, y0, x1, y1) in enumerate(boxes):
+        cell = Image.new('RGBA', (x1-x0, y1-y0), (0,0,0,0))
+        dst = cell.load()
+        for y in range(y0, y1):
+            for x in range(x0, x1):
+                if owner[y*W+x] == i + 1:
+                    dst[x-x0, y-y0] = src[x, y]
+        cells.append(drop_fragments(cell))
+    return cells
+
+
+# Centros medidos: drones fpv/recon/hermes/suprimento/rebelde;
+# heli caracal/esquilo/blackhawk; avioes tucano/gripen/kc390/e99.
+VORONOI = {
+    'aereo/drones_sudoeste.png': [(0.07,0.45),(0.25,0.45),(0.48,0.45),(0.70,0.45),(0.92,0.45)],
+    'aereo/helicopteros_sudoeste.png': [(0.20,0.45),(0.50,0.55),(0.83,0.45)],
+    'brasil/avioes_sudoeste.png': [(0.23,0.27),(0.76,0.27),(0.27,0.72),(0.77,0.72)],
+    # EUA a10/f35/apache/reaper; RU su25/su57/mi8/ka52/lancet;
+    # CN j10/j20/z10/z20/wingloong (variantes fa48/3726/2c46 escolhidas)
+    'eua/avioes_sudoeste.png': [(0.23,0.27),(0.76,0.27),(0.23,0.72),(0.76,0.72)],
+    'russia/avioes_sudoeste.png': [(0.20,0.27),(0.51,0.27),(0.81,0.27),(0.25,0.72),(0.75,0.72)],
+    'china/avioes_sudoeste.png': [(0.18,0.27),(0.49,0.27),(0.82,0.27),(0.25,0.72),(0.76,0.72)],
+    'china/veiculos_sudoeste.png': [(0.19,0.25),(0.50,0.25),(0.82,0.25),(0.22,0.72),(0.81,0.72)],
+}
+BATCH2_AIRCRAFT = [
+    ('US_military_aircraft_in_grid_fa48a1a6.png', 'eua/avioes_sudoeste.png', 380, 280),
+    ('Russian_military_aircraft_isomet__3726ad90__1.png', 'russia/avioes_sudoeste.png', 340, 280),
+    ('Five_Chinese_military_aircraft_m__2c46c77c.png', 'china/avioes_sudoeste.png', 340, 280),
+    # China veiculos zbl08/zbd04/type99/dongfeng/hq17 (variante e8e8 reserva)
+    ('Chinese_military_vehicles_arrang__c25f076b.png', 'china/veiculos_sudoeste.png', 330, 240),
+]
+
+
+# Lote 2 Flow 16/12: drones, avioes BR, helicopteros, dano Guarani/casa,
+# explosao, caido/medico. Variantes escolhidas: avioes 37ce (FAB/bandeira),
+# heli f66d (pixel), dano f676, casa cd56 (pixel), explosao 40e4 (cartoon),
+# medico 31c7 (sem linhas de painel). As outras ficam de reserva.
+BATCH2_ROWS = [
+    ('Five_isometric_drones_displayed___a835904c.png', 'aereo/drones_sudoeste.png', 5, 280, 210),
+    ('Tr_s_helic_pteros_isometricos_la__f66db283.png', 'aereo/helicopteros_sudoeste.png', 3, 400, 280),
+    ('Explosion_animation_in_four_frames_40e47683.jpg', 'efeitos/explosao_sudeste.png', 4, 300, 300),
+]
+BATCH2_GRIDS = [
+    ('Four_Brazilian_Air_Force_planes_37ce8706.png', 'brasil/avioes_sudoeste.png', 380, 280),
+    ('Armored_vehicle_damage_states_grid_f6765a09.png', 'brasil/guarani-dano_sudoeste.png', 360, 280),
+    ('Brazilian_house_in_four_states_cd563113.jpg', 'predios/casa-dano_sudeste.png', 340, 300),
+    ('Soldier_sequences_with_medic_31c780d3.jpg', 'brasil/anim-medico_sudeste.png', 340, 260),
+]
+
+
+# Lote 3 Flow 16/12 (autorizado 00:56): lancadores/AA, cavar,
+# infantaria-b/c e rebelde RPG/MANPADS. Variantes escolhidas por
+# legibilidade; as demais ficam de reserva fora do jogo.
+def figure_cells(src, centers, min_area=5000):
+    """Extrai figuras pelos centros aproximados (normalizados).
+
+    As folhas b/c sao grades irregulares de poses; componente conexo
+    separa cada soldado limpo, entao o centro medido escolhe a pose
+    sem depender da ordem de leitura.
+    """
+    img = chroma_key(Image.open(os.path.join(SRC, src)))
+    W, H = img.size
+    comps = [c for c in components(img) if c['area'] >= min_area]
+    cells = []
+    used = set()
+    for cx, cy in centers:
+        cand = [c for c in comps if id(c) not in used]
+        c = min(cand, key=lambda c: (((c['bbox'][0]+c['bbox'][2])/2/W)-cx)**2 + (((c['bbox'][1]+c['bbox'][3])/2/H)-cy)**2)
+        used.add(id(c))
+        x0, y0, x1, y1 = c['bbox']
+        cell = Image.new('RGBA', (x1-x0, y1-y0), (0, 0, 0, 0))
+        src_px = img.load(); dst_px = cell.load()
+        # Flood fill do componente escolhido (vizinho nao entra).
+        q = deque([c['seed']]); seen = {c['seed']}
+        while q:
+            x, y = q.popleft()
+            dst_px[x-x0, y-y0] = src_px[x, y]
+            for nx, ny in ((x-1,y),(x+1,y),(x,y-1),(x,y+1)):
+                if x0 <= nx < x1 and y0 <= ny < y1 and (nx,ny) not in seen and src_px[nx,ny][3] > 12:
+                    seen.add((nx,ny)); q.append((nx,ny))
+        bbox = cell.getchannel('A').getbbox()
+        cells.append(cell.crop(bbox) if bbox else cell)
+    return cells
+
+
+def grid_cells(src):
+    img = chroma_key(Image.open(os.path.join(SRC, src)))
+    return extract_grid(img, 2, 2)
+
+
+# infantaria-b: rocket, granadeiro, morteiro, manpads. Rocket/MANPADS
+# vem da folha de poses AT/AA; granadeiro/morteiro da folha b.
+BATCH3_INFANTRY_B = {
+    'brasil': [
+        ('Sprite_soldado_com_armas_8926e9a4.jpg', (0.34, 0.25)),
+        ('Sprite_sheet_of_soldiers_7a89fb8d.jpg', (0.33, 0.25)),
+        ('Sprite_sheet_of_soldiers_7a89fb8d.jpg', (0.78, 0.77)),
+        ('Sprite_soldado_com_armas_8926e9a4.jpg', (0.37, 0.76)),
+    ],
+    'eua': [
+        ('Soldier_2D_sprite_poses_883231ff.jpg', (0.11, 0.49)),
+        ('Soldier_sprite_sheet_2D_grid_59d57e3c.jpg', (0.27, 0.25)),
+        ('Soldier_sprite_sheet_2D_grid_59d57e3c.jpg', (0.77, 0.77)),
+        ('Soldier_2D_sprite_poses_883231ff.jpg', (0.68, 0.49)),
+    ],
+    'russia': [
+        ('Criar_sprites_2D_de_soldado_3fa6d250.jpg', (0.11, 0.50)),
+        ('Soldados_russos_sprite_2D_324d5565.jpg', (0.28, 0.26)),
+        ('Soldados_russos_sprite_2D_324d5565.jpg', (0.76, 0.77)),
+        ('Criar_sprites_2D_de_soldado_3fa6d250.jpg', (0.35, 0.76)),
+    ],
+    'china': [
+        ('Soldier_sprite_poses_grid_bc0f0b94.jpg', (0.20, 0.26)),
+        ('Soldados_chineses_sprite_2D_4e7cafa5.jpg', (0.29, 0.27)),
+        ('Soldados_chineses_sprite_2D_4e7cafa5.jpg', (0.72, 0.73)),
+        ('Soldier_sprite_poses_grid_bc0f0b94.jpg', (0.17, 0.75)),
+    ],
+}
+
+# infantaria-c: comandante (radio/apontando), operador FPV (oculos),
+# suprimento (caixa). Centros medidos nas grades c de cada nacao.
+BATCH3_INFANTRY_C = {
+    'brasil': ('Soldiers_2D_sprite_grid_actions_80f12422.png',
+               [(0.35, 0.29), (0.25, 0.77), (0.55, 0.74)]),
+    'eua': ('Soldiers_2D_sprite_grid_generation_4d749df4.png',
+            [(0.33, 0.29), (0.70, 0.30), (0.55, 0.75)]),
+    'russia': ('Soldados_criando_sprite_sheet_em__c1350281.png',
+               [(0.38, 0.29), (0.23, 0.77), (0.50, 0.74)]),
+    'china': ('Soldados_em_grade_3x2_28451d00.png',
+              [(0.36, 0.29), (0.15, 0.76), (0.34, 0.74)]),
+}
 
 
 def save(img, rel):
@@ -258,7 +496,70 @@ def main():
         crop = crop.resize((340, max(1, round(crop.size[1] * s))), Image.LANCZOS)
         keys.append(save(crop, rel))
 
-    # spriteData.ts com WebP base64 de todas as folhas.
+    for src, rel, n, cw, ch in BATCH2_ROWS:
+        img = chroma_key(Image.open(os.path.join(SRC, src)))
+        cells = extract_voronoi(img, VORONOI[rel]) if rel in VORONOI else extract_crop_grid(img, n, 1)
+        keys.append(save(make_sheet(cells, cw, ch, common_scale=True), rel))
+    for src, rel, cw, ch in BATCH2_AIRCRAFT:
+        img = chroma_key(Image.open(os.path.join(SRC, src)))
+        cells = extract_voronoi(img, VORONOI[rel])
+        keys.append(save(make_sheet(cells, cw, ch, common_scale=True), rel))
+    for src, rel, cw, ch in BATCH2_GRIDS:
+        img = chroma_key(Image.open(os.path.join(SRC, src)))
+        cells = extract_voronoi(img, VORONOI[rel]) if rel in VORONOI else extract_crop_grid(img, 2, 2)
+        keys.append(save(make_sheet(cells, cw, ch, common_scale=True), rel))
+
+
+    # --- Lote 3 -----------------------------------------------------
+    # Lancadores/AA em grade 2x2: lancador fechado, lancador erguido,
+    # AA abaixada, AA erguida. Russia: Grad (topo da folha mista) +
+    # Pantsir (baixo da variante BR); rebeldes: picape foguete + ZU-23.
+    for src, rel in [
+        ('ASTROS_II_and_Gepard_sprites_fe7296c4.png', 'brasil/lancadores_sudoeste.png'),
+        ('Criar_sprites_2D_de_ve_culos_3ef64407.jpg', 'eua/lancadores_sudoeste.png'),
+    ]:
+        keys.append(save(make_sheet(grid_cells(src), 360, 280, common_scale=True), rel))
+    grad = grid_cells('Sprite_style_military_vehicle_de__bd0c6d30.png')[:2]
+    pantsir = grid_cells('Vehicles_sprite_sheet_design_1ce9091b.jpg')[2:]
+    keys.append(save(make_sheet(grad + pantsir, 360, 280, common_scale=True),
+                     'russia/lancadores_sudoeste.png'))
+    rebel_launch = grid_cells('Sprite_style_military_vehicle_de__bd0c6d30.png')[2:]
+    keys.append(save(make_sheet(rebel_launch, 360, 280, common_scale=True),
+                     'rebeldes/lancadores_sudoeste.png'))
+
+    # Cavar: 4 quadros do soldado brasileiro (terra incluida).
+    img = chroma_key(Image.open(os.path.join(SRC, 'Soldier_digging_sprite_sheet_38eb6fd0.png')))
+    keys.append(save(make_sheet(extract_cells(img, 4), 280, 240, common_scale=True),
+                     'brasil/anim-cavar_sudeste.png'))
+
+    for nation, picks in BATCH3_INFANTRY_B.items():
+        cells = [figure_cells(src, [center])[0] for src, center in picks]
+        keys.append(save(make_sheet(cells, 260, 220, target_h=200),
+                         f'{nation}/infantaria-b_sudeste.png'))
+    for nation, (src, centers) in BATCH3_INFANTRY_C.items():
+        cells = figure_cells(src, centers)
+        keys.append(save(make_sheet(cells, 250, 220, target_h=200),
+                         f'{nation}/infantaria-c_sudeste.png'))
+
+    # Rebelde proprio: AK andando, RPG mirando, MANPADS erguido,
+    # milicia mirando; operador FPV mantem a celula da folha anterior
+    # (nao veio folha rebelde de FPV neste lote).
+    rebel = figure_cells('Sprite_2D_de_rebelde_armado_2e0aa6d6.png',
+                         [(0.12, 0.50), (0.51, 0.50), (0.89, 0.49), (0.33, 0.50)])
+    old_rebel = Image.open(os.path.join(OUT, 'rebeldes/infantaria-a_sudeste.png'))
+    old_cells = extract_crop_grid(old_rebel, 5, 1)
+    rebel.append(old_cells[4])
+    keys.append(save(make_sheet(rebel, 260, 220, target_h=200),
+                     'rebeldes/infantaria-a_sudeste.png'))
+
+    # spriteData.ts com WebP base64 de TODAS as folhas em public/sprites
+    # (scan, nao so as desta rodada: folha antiga nao pode sumir do embutido).
+    keys = []
+    for dirpath, _dirs, files in os.walk(OUT):
+        for f in sorted(files):
+            if f.endswith('.png'):
+                keys.append(os.path.relpath(os.path.join(dirpath, f), OUT)[:-4])
+    keys.sort()
     lines = [
         '/**',
         ' * Folhas embutidas (bootstrap): o push via conector GitHub e so texto',

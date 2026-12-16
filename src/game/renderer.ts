@@ -2,20 +2,30 @@ import { BUILDING_SPECS } from './buildings';
 import { FOG_CELL, FOG_COLS, FOG_ROWS, RTSGameEngine } from './engine';
 import { FACTIONS } from './factions';
 import {
+  AIRCRAFT_SPRITE_WIDTH_FACTOR,
   BUILDING_FACADE,
   BUILDING_FACADE_DEFAULT,
+  DRONE_SPRITE_WIDTH,
   SOLDIER_DRAW_SCALE,
   SOLDIER_VISUAL_HEIGHT,
   TREE_DRAW_FACTOR,
   TREE_SPRITE_SIZE,
+  aircraftVisualDims,
   vehicleVisualDims,
 } from './scale';
 import {
   SPRITE_CONFIG,
   drawSpriteFrame,
+  getAircraftSheetSprite,
   getAnimSprite,
   getBuildingSprite,
+  getDroneSprite,
+  getExplosionSprite,
+  getGuaraniDamageSprite,
+  getHouseDamageSprite,
+  getMedicSprite,
   getSoldierSprite,
+  getLauncherSprite,
   getVehicleSprite,
 } from './sprites';
 import {
@@ -2501,8 +2511,16 @@ export class RTSRenderer {
     // Prédio isométrico do Flow por cima do procedural — só inteiro e
     // sem guarnição: guarnecido volta o procedural, que tem interior,
     // janela e soldado na abertura. Danificado/ruína idem.
-    if (roofAlpha === 1 && ub.damageState === 'inteiro' && ub.kind !== 'praca' && ub.kind !== 'apartamento') {
-      const buildingSprite = getBuildingSprite('predios', ub.kind);
+    if (roofAlpha === 1 && ub.kind !== 'praca' && ub.kind !== 'apartamento') {
+      const hpRatioB = ub.hp / Math.max(1, ub.maxHp);
+      const buildingSprite =
+        ub.kind === 'casa' && ub.damageState !== 'inteiro'
+          ? getHouseDamageSprite(
+              ub.damageState === 'ruina' ? 'ruina' : hpRatioB < 0.35 ? 'fogo' : 'danificado'
+            )
+          : ub.damageState === 'inteiro'
+          ? getBuildingSprite('predios', ub.kind)
+          : null;
       if (buildingSprite) {
         drawSpriteFrame(ctx, buildingSprite, ub.x, ub.y + hh + 8, {
           height: ub.height * 1.62,
@@ -5893,6 +5911,33 @@ export class RTSRenderer {
 
       // --- Incapacitated: prone body, dropped weapon, pulsing cross badge ---
       if (sol.state === 'downed') {
+        // Caído brasileiro da folha Flow (outras nações: procedural)
+        const downedSprite =
+          sq.faction === 'brasil' ? getMedicSprite('caido', sol.angle) : null;
+        if (downedSprite) {
+          ctx.save();
+          ctx.translate(sol.x, sol.y + (sol.inTrench ? 7 : 0));
+          ctx.fillStyle = 'rgba(10,11,8,0.4)';
+          ctx.beginPath();
+          ctx.ellipse(2, 3, 17, 5, 0, 0, Math.PI * 2);
+          ctx.fill();
+          drawSpriteFrame(ctx, downedSprite, 0, 4, { width: 54 });
+          ctx.restore();
+          const pulseD = 0.82 + 0.18 * Math.sin(time * 5 + sol.id);
+          ctx.save();
+          ctx.translate(sol.x, sol.y - 20);
+          ctx.fillStyle = `rgba(127,35,35,${pulseD})`;
+          ctx.strokeStyle = '#181412';
+          ctx.lineWidth = 1.1;
+          ctx.beginPath(); ctx.arc(0, 0, 5.4, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+          ctx.strokeStyle = '#f0ead8'; ctx.lineWidth = 1.7;
+          ctx.beginPath();
+          ctx.moveTo(-3, 0); ctx.lineTo(3, 0);
+          ctx.moveTo(0, -3); ctx.lineTo(0, 3);
+          ctx.stroke();
+          ctx.restore();
+          continue;
+        }
         ctx.save();
         ctx.translate(sol.x, sol.y + (sol.inTrench ? 7 : 0));
         ctx.scale(scale, scale);
@@ -6150,6 +6195,8 @@ export class RTSRenderer {
       if (sq.faction === 'brasil' && sol.role === 'fuzileiro' && aimY > -0.35 && !inTrench) {
         if (isSurrendered) {
           animSprite = getAnimSprite('render', 3 + (Math.floor(time * 1.1 + sol.id) % 2), sol.angle);
+        } else if (isDigging) {
+          animSprite = getAnimSprite('cavar', Math.floor(time * 2.4 + sol.id) % 4, sol.angle);
         } else if (isMoving && !isCarrying) {
           const ph = ((sol.walkPhase % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
           animSprite = getAnimSprite('andar', Math.floor(ph / (Math.PI / 2)) % 4, sol.angle);
@@ -6163,8 +6210,13 @@ export class RTSRenderer {
           animSprite = getAnimSprite('agachar', 2, sol.angle);
         }
       }
+      const medicSprite =
+        sq.faction === 'brasil' && sol.role === 'medico' && (isTreating || isDragging)
+          ? getMedicSprite(isTreating ? 'tratando' : 'arrastando', sol.angle)
+          : null;
       const soldierSprite =
         animSprite ??
+        medicSprite ??
         (spriteUsable ? getSoldierSprite(sq.faction, sol.role, sol.angle) : null);
       if (soldierSprite) {
         const bob = animSprite
@@ -7662,7 +7714,17 @@ export class RTSRenderer {
     // (a torre da folha é fixa no casco; o giro fino da torre só existe no
     // desenho procedural). Seleção, água, fumaça de dano, passageiros e
     // barra de HP continuam os mesmos. Sem folha: null e nada muda.
-    const vehicleSprite = getVehicleSprite(v.faction, spec.id, v.angle);
+    const vehicleSprite =
+      getLauncherSprite(
+        v.faction,
+        spec.id,
+        v.angle,
+        v.fireCooldown > 0.35 / Math.max(0.05, spec.fireRate)
+      ) ??
+      (spec.id === 'guarani' && hpRatio < 0.62
+        ? getGuaraniDamageSprite(hpRatio < 0.35 ? 'fogo' : 'fumaca', v.angle) ??
+          getVehicleSprite(v.faction, spec.id, v.angle)
+        : getVehicleSprite(v.faction, spec.id, v.angle));
     if (vehicleSprite) {
       const bobY =
         v.isMoving && !v.inWater ? Math.sin(anim.phase * 0.55 + v.id) * 0.55 : 0;
@@ -7994,6 +8056,28 @@ export class RTSRenderer {
   ) {
     const { len, wid, turretX, cls } = this.vehicleDims(wreck.spec);
     const fade = Math.min(1, Math.max(0, (wreck.maxAge - wreck.age) / 12));
+    if (wreck.spec.id === 'guarani') {
+      const wreckSprite = getGuaraniDamageSprite('destruido', wreck.angle);
+      if (wreckSprite) {
+        ctx.save();
+        ctx.globalAlpha = fade;
+        ctx.translate(wreck.x, wreck.y);
+        ctx.fillStyle = 'rgba(22,18,14,0.55)';
+        this.blobPath(ctx, 3, 4, len * 0.54, wid * 0.62, wreck.id * 17 + 3, 0.4);
+        ctx.fill();
+        drawSpriteFrame(ctx, wreckSprite, 0, 0, {
+          width: (len + wid) * SPRITE_CONFIG.vehicleWidthFactor,
+        });
+        ctx.restore();
+        const intensityW = wreck.age < 9 ? 0.95 : Math.max(0.16, 0.6 - wreck.age / 90);
+        ctx.save();
+        ctx.globalAlpha = fade;
+        ctx.translate(wreck.x, wreck.y - 4);
+        this.drawDamageSmokeFire(ctx, time, wreck.id * 149 + 11, intensityW, 0.95, this.currentZoom >= 0.42);
+        ctx.restore();
+        return;
+      }
+    }
     ctx.save();
     ctx.globalAlpha = fade;
     ctx.translate(wreck.x, wreck.y);
@@ -8284,7 +8368,20 @@ export class RTSRenderer {
     ctx.save();
     const angle = Math.atan2(pr.vy, pr.vx);
     if (pr.kind === 'fpv') {
-      this.drawFpvBody(ctx, pr.x, pr.y, angle, time, pr.id, pr.team === 'player' ? '#4b729c' : pr.team === 'enemy' ? '#9c413d' : '#a87028', '#3b4232');
+      const droneSprite = getDroneSprite(pr.team === 'rebel' ? 'rebel' : 'brasil', angle);
+      if (droneSprite) {
+        ctx.fillStyle = 'rgba(10,11,8,0.30)';
+        ctx.beginPath();
+        ctx.ellipse(pr.x + 7, pr.y + 13, 13, 5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        drawSpriteFrame(ctx, droneSprite, pr.x, pr.y + 8, { width: 34 });
+        ctx.fillStyle = pr.team === 'player' ? '#4b729c' : pr.team === 'enemy' ? '#9c413d' : '#a87028';
+        ctx.beginPath();
+        ctx.arc(pr.x, pr.y - 9, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        this.drawFpvBody(ctx, pr.x, pr.y, angle, time, pr.id, pr.team === 'player' ? '#4b729c' : pr.team === 'enemy' ? '#9c413d' : '#a87028', '#3b4232');
+      }
       ctx.restore();
       return;
     }
@@ -8564,7 +8661,23 @@ export class RTSRenderer {
     }
     // Unstable airframe wobbles; a diving drone pitches into the target
     const wobble = drone.unstable ? Math.sin(time * 19 + drone.id * 3) * 0.16 : Math.sin(time * 6 + drone.id) * 0.03;
-    this.drawFpvBody(ctx, drone.x, drone.y, angle + wobble, time, drone.id, drone.accentColor, drone.color);
+    // Sprite externo (folha de drones do Flow): nação = célula fpv,
+    // rebelde = fpv_rebelde. Sombra no chão deslocada p/ SE como no
+    // procedural; sem folha, o corpo procedural assume.
+    const droneSprite = getDroneSprite(drone.faction, angle);
+    if (droneSprite) {
+      ctx.save();
+      ctx.fillStyle = 'rgba(10, 10, 8, 0.30)';
+      ctx.beginPath();
+      ctx.ellipse(drone.x + 13, drone.y + 16, DRONE_SPRITE_WIDTH * 0.42, DRONE_SPRITE_WIDTH * 0.26, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.translate(drone.x, drone.y);
+      ctx.rotate(wobble);
+      drawSpriteFrame(ctx, droneSprite, 0, 0, { width: DRONE_SPRITE_WIDTH });
+      ctx.restore();
+    } else {
+      this.drawFpvBody(ctx, drone.x, drone.y, angle + wobble, time, drone.id, drone.accentColor, drone.color);
+    }
     if (drone.hp < drone.maxHp) {
       this.drawMiniBar(ctx, drone.x, drone.y - 17, 24, drone.hp / drone.maxHp, '#b8a056');
     }
@@ -8581,20 +8694,7 @@ export class RTSRenderer {
 
   private aircraftDims(spec: RTSGameEngine['aircraft'][number]['spec']): { len: number; span: number; cls: string } {
     const cls = this.aircraftClass(spec);
-    switch (cls) {
-      case 'heli':
-        return { len: 76, span: 34, cls };
-      case 'prop':
-        return { len: 66, span: 76, cls };
-      case 'delta':
-        return { len: 76, span: 54, cls };
-      case 'transport':
-        return { len: 112, span: 120, cls };
-      case 'radar':
-        return { len: 98, span: 106, cls };
-      default:
-        return { len: 82, span: 80, cls };
-    }
+    return { ...aircraftVisualDims(cls), cls };
   }
 
   /** Cached aircraft body (or its all-dark silhouette for the ground shadow). */
@@ -9019,13 +9119,29 @@ export class RTSRenderer {
       ctx.ellipse(10, 14, 44 + pulse * 9, 30 + pulse * 6, 0, 0, Math.PI * 2);
       ctx.stroke();
     }
-    // Banking compresses the wingspan; heli bobs on its cushion
-    ctx.scale(1, 1 - Math.abs(anim.bank) * 0.42);
-    if (heli) ctx.translate(0, Math.sin(time * 5.2 + air.id * 2) * 1.3);
-    const body = this.getAircraftSprite(spec, air.team, false);
-    ctx.drawImage(body.canvas, -body.ox, -body.oy, body.canvas.width / 2, body.canvas.height / 2);
+    // Sprite externo (folha de aviões do Flow, hoje só Brasil): a arte
+    // isométrica já traz o rumo (direção + espelho), então desfaz a
+    // rotação do corpo procedural e desenha em tela, com a mesma
+    // compressão de banking. Sombra no chão (silhueta procedural),
+    // contrails, fumaça de dano e barra de HP continuam; hélice/
+    // escapamento/nav lights procedurais saem (a arte já os traz e a
+    // posição não bateria). Sem folha: corpo procedural, nada muda.
+    const sheetSprite = getAircraftSheetSprite(air.faction, spec.id, air.angle);
+    if (sheetSprite) {
+      ctx.rotate(-air.angle);
+      ctx.scale(1, 1 - Math.abs(anim.bank) * 0.42);
+      drawSpriteFrame(ctx, sheetSprite, 0, 0, {
+        width: (len + span) * AIRCRAFT_SPRITE_WIDTH_FACTOR,
+      });
+    } else {
+      // Banking compresses the wingspan; heli bobs on its cushion
+      ctx.scale(1, 1 - Math.abs(anim.bank) * 0.42);
+      if (heli) ctx.translate(0, Math.sin(time * 5.2 + air.id * 2) * 1.3);
+      const body = this.getAircraftSprite(spec, air.team, false);
+      ctx.drawImage(body.canvas, -body.ox, -body.oy, body.canvas.width / 2, body.canvas.height / 2);
+    }
 
-    if (cls === 'prop') {
+    if (cls === 'prop' && !sheetSprite) {
       // Propeller disc + blades at the nose
       const px = len * 0.5 - 1;
       ctx.fillStyle = 'rgba(220, 224, 216, 0.14)';
@@ -9048,7 +9164,7 @@ export class RTSRenderer {
       ctx.beginPath();
       ctx.arc(px, 0, 2.6, 0, Math.PI * 2);
       ctx.fill();
-    } else if (heli) {
+    } else if (heli && !sheetSprite) {
       // Main rotor: translucent disc, blurred blade cross, hub.
       // Ka-52 gets the coaxial counter-rotating pair and no tail rotor.
       const rotorR = 46;
@@ -9093,7 +9209,7 @@ export class RTSRenderer {
         ctx.ellipse(-len * 0.5 + 1, 0, 2.2, 8.5, 0, 0, Math.PI * 2);
         ctx.fill();
       }
-    } else if (detail) {
+    } else if (detail && !sheetSprite) {
       // Jet exhaust shimmer
       const fl = 8 + Math.sin(time * 40 + air.id * 3) * 2.4;
       ctx.fillStyle = 'rgba(255, 176, 92, 0.4)';
@@ -9105,7 +9221,7 @@ export class RTSRenderer {
       ctx.fill();
     }
     // Nav lights: red port, green starboard, white strobe
-    if (detail) {
+    if (detail && !sheetSprite) {
       const blink = Math.sin(time * 6 + air.id * 2.7) > 0.55;
       ctx.fillStyle = 'rgba(230, 70, 55, 0.95)';
       ctx.beginPath();
@@ -9240,6 +9356,10 @@ export class RTSRenderer {
         ctx.beginPath();
         ctx.arc(spike * 0.22, 0, Math.max(1.2, r * 0.55), 0, Math.PI * 2);
         ctx.fill();
+      } else if (pt.kind === 'explosion' && r > 15 && getExplosionSprite(Math.min(3, Math.floor(t * 4)))) {
+        const exSprite = getExplosionSprite(Math.min(3, Math.floor(t * 4)))!;
+        ctx.globalAlpha = Math.min(1, a * 1.6);
+        drawSpriteFrame(ctx, exSprite, pt.x, pt.y + r * 0.55, { width: r * 3.1 });
       } else if (pt.kind === 'explosion') {
         // Flash core + fireball lobes + dark smoke shoulder, fastest first
         const grow = Math.min(1, t * 2.6);

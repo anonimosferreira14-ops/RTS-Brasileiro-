@@ -50,6 +50,8 @@ Ordem fixa das células (esquerda → direita) — **é contrato, não mude**:
 | `russia/veiculos` | BTR-82A, Tigr 4x4, Msta-S (artilharia), T-90 |
 | `china/veiculos` | ZBL-08 8x8, Dongfeng EQ2050, PLZ-05 (artilharia), Type 99 |
 | `rebeldes/veiculos` | 1 célula só: picape technical com metralhadora |
+| `aereo/drones` | fpv (quadricóptero com carga), reconhecimento asa fixa, hermes, suprimento com caixa, fpv_rebelde |
+| `brasil/avioes` | super_tucano, gripen, kc390, e99 |
 
 Arquivo avulso por tipo também funciona e tem prioridade sobre a folha
 (ex.: `brasil/sniper_sudeste.png`, `brasil/guarani_sudeste.png`), se um
@@ -79,9 +81,22 @@ o arquivo quando ele existir.
   cima; em construção segue procedural) e casa/mercado/escola/posto/
   igreja (só inteiro e sem guarnição; guarnecido volta o procedural
   com interior). Apartamento e praça seguem procedurais.
-- Ainda falta gerar: infantaria-b/c de todas as nações, veículos da
-  China, folha rebelde RPG/AA/FPV, animação das outras nações/tipos e
-  cavar (segue procedural).
+- Drones e aviões do Brasil (folhas pós-lote, 16/12): drones em folha
+  comum `aereo/drones_sudoeste.png` (FPV ligado nas 4 nações,
+  FPV rebelde nos rebeldes; reconhecimento/Hermes/suprimento ficam
+  guardados na folha até virarem unidade) e aviões BR em
+  `brasil/avioes_sudoeste.png` (Super Tucano/Gripen/KC-390/E-99 ligados
+  nos call-ins brasileiros; variante `37ce8706` escolhida — valores
+  mais claros leem melhor sobre o terreno e a bandeira na cauda do
+  KC-390 identifica a nação —, a `8dca2d2f` ficou de fora). Nariz p/
+  sudoeste; rumo leste usa o espelho (sudeste), sombra no chão e
+  contrails continuam do jogo. Nações sem folha de aviões seguem
+  procedurais.
+- Ainda falta gerar/ligar: helicópteros, destruição de
+  veículo/prédio/explosão, caído/médico, aviões/heli de
+  EUA/Rússia/China, veículos da China, infantaria-b/c de todas as
+  nações, folha rebelde RPG/AA/FPV, animação das outras nações/tipos
+  e cavar (segue procedural).
 
 ## Bloco de estilo (cole no começo de todo prompt)
 
@@ -270,3 +285,22 @@ direções geradas; as outras 3 saem do espelho).
 - Animação de verdade (pernas andando) só com folha de quadros por
   tipo — o recorte por grade já suporta arquivo avulso, mas o ciclo de
   marcha fica para uma rodada futura se você quiser gerar os quadros.
+
+## Lote 3 integrado (16/12/2026)
+
+- Lançadores/AA jogáveis: ASTROS II + Gepard (Brasil), HIMARS + Avenger
+  (EUA), BM-21 Grad + Pantsir-S1 (Rússia), HQ-17 (China, folha de
+  veículos) e picape ZU-23 rebelde guardando o centro. Folhas
+  `lancadores_sudoeste.png` com célula abaixada/erguida; AA móvel mira
+  aeronave e FPV antes de alvo terrestre. Variantes duplicadas das
+  folhas ficaram de reserva fora do jogo.
+- Infantaria-b (AT, granadeiro, morteiro, MANPADS) e infantaria-c
+  (comandante, FPV, suprimento) das 4 nações em
+  `infantaria-b_sudeste.png` / `infantaria-c_sudeste.png`.
+- Rebelde sudeste próprio: AK, RPG, MANPADS e milícia novos; operador
+  FPV rebelde ainda reaproveita a célula antiga (falta folha própria).
+- Animação de cavar do fuzileiro brasileiro (`anim-cavar_sudeste.png`,
+  4 quadros); outras nações/tipos seguem procedurais ao cavar.
+- Faltas reais: lançador chinês (PHL) sem folha, direções além de
+  sudeste/sudoeste para b/c e lançadores, rebelde nordeste novo e
+  animação de cavar das outras nações.

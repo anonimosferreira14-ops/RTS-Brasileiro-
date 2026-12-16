@@ -558,6 +558,7 @@ export interface FarmSite {
 export interface AircraftSortie {
   id: number;
   team: TeamId;
+  faction: FactionId;
   spec: AircraftSpec;
   x: number;
   y: number;

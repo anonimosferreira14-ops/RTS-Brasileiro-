@@ -5,6 +5,7 @@ import {
   FACTIONS,
   FPV_SQUAD_SPECS,
   getSquadTemplateForFaction,
+  REBEL_AA_SPEC,
   REBEL_TECHNICAL_SPEC,
   ROLE_STATS,
   SQUAD_TEMPLATES,
@@ -419,6 +420,36 @@ export class RTSGameEngine {
       callsign: vehicleCallsign('rebel', 3),
       crew: this.makeCrew('rebel', REBEL_TECHNICAL_SPEC),
       crewRequired: vehicleCrewSize(REBEL_TECHNICAL_SPEC),
+      record: emptyRecord(),
+      commissionedAt: 0,
+    });
+    // Rebel ZU-23 AA pickup (lote 3)
+    this.vehicles.push({
+      id: this.uid(),
+      team: 'rebel',
+      faction: 'rebel',
+      spec: REBEL_AA_SPEC,
+      x: this.capturePoints[1].x,
+      y: this.capturePoints[1].y + 130,
+      angle: 0,
+      turretAngle: 0,
+      targetX: this.capturePoints[1].x,
+      targetY: this.capturePoints[1].y + 130,
+      hp: REBEL_AA_SPEC.maxHp,
+      fuel: 100,
+      fuelLowWarned: false,
+      fuelEmptyWarned: false,
+      selected: false,
+      passengerSquadIds: [],
+      fireCooldown: 0,
+      isMoving: false,
+      inWater: false,
+      xp: 0,
+      veterancy: 0,
+      order: 'idle',
+      callsign: vehicleCallsign('rebel', 7),
+      crew: this.makeCrew('rebel', REBEL_AA_SPEC),
+      crewRequired: vehicleCrewSize(REBEL_AA_SPEC),
       record: emptyRecord(),
       commissionedAt: 0,
     });
@@ -1657,6 +1688,7 @@ export class RTSGameEngine {
     this.aircraft.push({
       id: this.uid(),
       team,
+      faction: factionId,
       spec,
       x: startX,
       y: startY,
@@ -5980,6 +6012,31 @@ export class RTSGameEngine {
       // Combat
       v.fireCooldown = Math.max(0, v.fireCooldown - dt);
       if (v.fireCooldown <= 0) {
+        // AA movel (Gepard/Avenger/Pantsir/HQ-17/ZU rebelde): ceu
+        // primeiro — aeronave, depois FPV — antes de qualquer alvo
+        // terrestre. Sem alvo aereo, cai no combate normal abaixo.
+        if (v.spec.antiAir) {
+          const aaRange = v.spec.range * (1 - 0.15 * this.rainIntensity);
+          const air = this.aircraft.find(
+            (a) => a.alive && this.areHostile(v.team, a.team) && Math.hypot(a.x - v.x, a.y - v.y) <= aaRange
+          );
+          const drone = air
+            ? undefined
+            : this.fpvDrones.find(
+                (d) => this.areHostile(v.team, d.team) && Math.hypot(d.x - v.x, d.y - v.y) <= aaRange * 0.92
+              );
+          const airTarget = air ?? drone;
+          if (airTarget) {
+            v.turretAngle = Math.atan2(airTarget.y - v.y, airTarget.x - v.x);
+            v.fireCooldown = 1 / v.spec.fireRate;
+            this.fireProjectile(
+              v.team, v.x, v.y, airTarget.x, airTarget.y,
+              v.spec.damage * (1 + v.veterancy * 0.06), v.spec.antiArmor, 16,
+              'aa_missile', true, air?.id, drone?.id, 1, { vehicleId: v.id }
+            );
+            continue;
+          }
+        }
         const target = this.findNearestGroundEnemy(v.team, v.x, v.y, v.spec.range * (1 - 0.15 * this.rainIntensity));
         if (target) {
           v.turretAngle = Math.atan2(target.y - v.y, target.x - v.x);

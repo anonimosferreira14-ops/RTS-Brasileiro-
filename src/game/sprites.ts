@@ -21,6 +21,12 @@
  *   Veículos em folha de grupo (ordem fixa por nação, ver
  *   VEHICLE_SHEET_ORDER):  veiculos_<direcao>.png  4 células
  *     (rebeldes: 1 célula, a technical)
+ *   Drones em folha comum (sem nação): aereo/drones_<direcao>.png
+ *     5 células: fpv, reconhecimento, hermes, suprimento, fpv_rebelde
+ *     (hoje só fpv/fpv_rebelde têm unidade; o resto fica guardado)
+ *   Aviões em folha de grupo por nação: avioes_<direcao>.png, ordem
+ *     em aircraftSheetOrder (hoje só Brasil: super_tucano, gripen,
+ *     kc390, e99; nação sem folha/ordem = procedural)
  *   Arquivo avulso por tipo (opcional, tem prioridade sobre a folha):
  *     <papel-ou-id-do-veiculo>_<direcao>.png   grade 1x1
  *     ex.: brasil/sniper_sudeste.png, brasil/guarani_sudeste.png
@@ -109,7 +115,9 @@ interface SheetLayout {
   rows: number;
   /** Tipos na ordem das células (esquerda->direita, cima->baixo). */
   types: string[];
-  anchor: 'feet' | 'center';
+  /** feet = pés do soldado; center = plano de solo do veículo;
+   *  air = centro do bbox (drone/avião voando). */
+  anchor: 'feet' | 'center' | 'air';
 }
 
 /** Grade configurável das folhas de grupo. Mudar a ordem aqui muda o
@@ -169,12 +177,12 @@ export const SPRITE_CONFIG = {
     brasil: ['guarani', 'centauro2', 'leopard1a5', 'guaicurus', 'caminhao'],
     eua: ['stryker', 'bradley', 'abrams', 'humvee', 'caminhao'],
     russia: ['btr82', 'bmp', 't90', 'tigr', 'grad'],
-    china: ['zbl08', 'dongfeng', 'plz05', 'type99'],
+    china: ['zbl08', 'zbd04', 'type99', 'dongfeng', 'hq17'], // plz05 segue procedural
     rebeldes: ['rebel_technical', 'rebel_aa_vehicle', 'caminhao', 'moto', 'trator'],
   } as Record<string, string[]>,
 };
 
-type NationFolder = FactionId | 'rebeldes' | 'predios';
+type NationFolder = FactionId | 'rebeldes' | 'predios' | 'aereo' | 'efeitos';
 
 function nationFolder(faction: FactionId | 'rebel'): NationFolder {
   return faction === 'rebel' ? 'rebeldes' : faction;
@@ -360,7 +368,11 @@ function extractFrame(
     refH: ch,
     anchorX: fw / 2,
     anchorY:
-      layout.anchor === 'feet' ? fh : fh * SPRITE_CONFIG.vehicleAnchorYFrac,
+      layout.anchor === 'feet'
+        ? fh
+        : layout.anchor === 'air'
+          ? fh / 2
+          : fh * SPRITE_CONFIG.vehicleAnchorYFrac,
     flip: false,
   };
 }
@@ -433,7 +445,7 @@ function candidatesFor(
   type: string,
   groupSheets: SheetLayout[],
   dir: SpriteDirection,
-  anchor: 'feet' | 'center'
+  anchor: 'feet' | 'center' | 'air'
 ): Candidate[] {
   const single: SheetLayout = {
     sheet: type,
@@ -505,12 +517,48 @@ export function getVehicleSprite(
   );
 }
 
+/** Candidatos p/ quem voa: call-in cruza o mapa leste<->oeste e a
+ *  folha gerada é sudoeste (nariz p/ sudoeste). Sem isto, rumo leste
+ *  nunca acharia a folha (fallback sudeste/sul) e o sprite não
+ *  apareceria. A diagonal de reserva entra espelhada conforme o
+ *  hemisfério do rumo, p/ o nariz apontar p/ o lado do voo. */
+function candidatesForAir(
+  type: string,
+  group: SheetLayout,
+  dir: SpriteDirection
+): Candidate[] {
+  const single: SheetLayout = {
+    sheet: type,
+    cols: 1,
+    rows: 1,
+    types: [type],
+    anchor: 'air',
+  };
+  const cellIndex = group.types.indexOf(type);
+  const eastHalf = dir === 'leste' || dir === 'sudeste' || dir === 'nordeste' || dir === 'sul';
+  const seq: Array<[SpriteDirection, boolean]> = [[dir, false]];
+  const mirror = MIRROR[dir];
+  if (mirror) seq.push([mirror, true]);
+  if (eastHalf) seq.push(['sudeste', false], ['sudoeste', true]);
+  else seq.push(['sudoeste', false], ['sudeste', true]);
+  const seen = new Set<string>();
+  const out: Candidate[] = [];
+  for (const [d, flip] of seq) {
+    const key = `${d}|${flip}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ layout: single, cellIndex: 0, dir: d, flip });
+    if (cellIndex >= 0) out.push({ layout: group, cellIndex, dir: d, flip });
+  }
+  return out;
+}
+
 /** Quadro de animação do fuzileiro brasileiro (folhas anim-* do lote
  *  Flow: andar/atirar/agachar 4 quadros, render 5). Só sudeste foi
  *  gerado; sudoeste sai espelhado. Direção norte não usa animação
  *  (quem chama decide) para não mostrar frente andando de costas. */
 export function getAnimSprite(
-  anim: 'andar' | 'atirar' | 'agachar' | 'render',
+  anim: 'andar' | 'atirar' | 'agachar' | 'render' | 'cavar',
   frameIndex: number,
   angle: number
 ): SpriteFrame | null {
@@ -576,4 +624,136 @@ export function drawSpriteFrame(
   ctx.drawImage(frame.canvas, -frame.anchorX * scale, -frame.anchorY * scale, w, h);
   ctx.restore();
   return { w, h };
+}
+
+// ---------------------------------------------------------------------------
+// Lote 2 Flow 16/12: drones, aviões/helicópteros por nação, dano do
+// Guarani, dano da casa, explosão e caído/médico. Folhas sudoeste
+// (frente p/ esquerda-baixo); espelho cobre sudeste, demais direções
+// reaproveitam a folha (aeronave gira no céu, sprite é vista 3/4).
+// ---------------------------------------------------------------------------
+
+function sheetFrame(
+  nation: NationFolder,
+  sheet: string,
+  types: string[],
+  type: string,
+  angle: number,
+  anchor: 'feet' | 'center' | 'air'
+): SpriteFrame | null {
+  const layout: SheetLayout = { sheet, cols: types.length, rows: 1, types, anchor };
+  const dir = directionFromAngle(angle);
+  return resolveFrame(
+    nation,
+    anchor === 'air' ? candidatesForAir(type, layout, dir) : candidatesFor(type, [layout], dir, anchor)
+  );
+}
+
+/** FPV em voo: rebelde usa o improvisado, demais nações o tático.
+ *  Recon/Hermes/suprimento da folha ficam guardados sem unidade. */
+export function getDroneSprite(
+  faction: FactionId | 'rebel',
+  angle: number
+): SpriteFrame | null {
+  return sheetFrame(
+    'aereo', 'drones',
+    ['fpv', 'reconhecimento', 'hermes', 'suprimento', 'fpv_rebelde'],
+    faction === 'rebel' ? 'fpv_rebelde' : 'fpv', angle, 'air'
+  );
+}
+
+const AIRCRAFT_SHEETS: Record<string, { nation: NationFolder; sheet: string; types: string[]; type: string }> = {
+  super_tucano: { nation: 'brasil', sheet: 'avioes', types: ['super_tucano', 'gripen', 'kc390', 'e99'], type: 'super_tucano' },
+  gripen: { nation: 'brasil', sheet: 'avioes', types: ['super_tucano', 'gripen', 'kc390', 'e99'], type: 'gripen' },
+  kc390: { nation: 'brasil', sheet: 'avioes', types: ['super_tucano', 'gripen', 'kc390', 'e99'], type: 'kc390' },
+  e99: { nation: 'brasil', sheet: 'avioes', types: ['super_tucano', 'gripen', 'kc390', 'e99'], type: 'e99' },
+  a10: { nation: 'eua', sheet: 'avioes', types: ['a10', 'f35', 'apache', 'reaper'], type: 'a10' },
+  apache: { nation: 'eua', sheet: 'avioes', types: ['a10', 'f35', 'apache', 'reaper'], type: 'apache' },
+  su25: { nation: 'russia', sheet: 'avioes', types: ['su25', 'su57', 'mi8', 'ka52', 'lancet'], type: 'su25' },
+  ka52: { nation: 'russia', sheet: 'avioes', types: ['su25', 'su57', 'mi8', 'ka52', 'lancet'], type: 'ka52' },
+  z10: { nation: 'china', sheet: 'avioes', types: ['j10', 'j20', 'z10', 'z20', 'wingloong'], type: 'z10' },
+  // J-16 (spec) sem folha própria: J-10 como visual provisório do strike.
+  j16: { nation: 'china', sheet: 'avioes', types: ['j10', 'j20', 'z10', 'z20', 'wingloong'], type: 'j10' },
+};
+
+/** Aeronave da spec (avião/heli), ou null p/ procedural (C-17, Il-76,
+ *  Y-20, AWACS/A-50/KJ-500 e heli BR ainda sem spec/folha ligada). */
+export function getAircraftSheetSprite(
+  faction: FactionId,
+  specId: string,
+  angle: number
+): SpriteFrame | null {
+  const m = AIRCRAFT_SHEETS[specId];
+  if (!m || m.nation !== faction) return null;
+  return sheetFrame(m.nation, m.sheet, m.types, m.type, angle, 'air');
+}
+
+/** Estado de dano do Guarani (único veículo com folha de dano):
+ *  fumaca <62% HP, fogo <35%, destruido p/ wreck. */
+export function getGuaraniDamageSprite(
+  state: 'fumaca' | 'fogo' | 'destruido',
+  angle: number
+): SpriteFrame | null {
+  return sheetFrame(
+    'brasil', 'guarani-dano',
+    ['intacto', 'fumaca', 'fogo', 'destruido'], state, angle, 'center'
+  );
+}
+
+/** Casa urbana por estado: danificado, fogo (HP baixo) e ruina. */
+export function getHouseDamageSprite(
+  state: 'danificado' | 'fogo' | 'ruina'
+): SpriteFrame | null {
+  return sheetFrame(
+    'predios', 'casa-dano',
+    ['inteiro', 'danificado', 'fogo', 'ruina'], state, Math.PI / 4, 'feet'
+  );
+}
+
+/** Explosão 4 quadros (clarão, bola de fogo, fumaça, cratera). */
+export function getExplosionSprite(frameIndex: number): SpriteFrame | null {
+  const idx = Math.max(0, Math.min(3, frameIndex));
+  const layout: SheetLayout = {
+    sheet: 'explosao', cols: 4, rows: 1,
+    types: ['f0', 'f1', 'f2', 'f3'], anchor: 'center',
+  };
+  return resolveFrame('efeitos', [
+    { layout, cellIndex: idx, dir: 'sudeste', flip: false },
+  ]);
+}
+
+/** Caído/médico brasileiro: caido, ferido, tratando, arrastando. */
+export function getMedicSprite(
+  state: 'caido' | 'ferido' | 'tratando' | 'arrastando',
+  angle: number
+): SpriteFrame | null {
+  return sheetFrame(
+    'brasil', 'anim-medico',
+    ['caido', 'ferido', 'tratando', 'arrastando'], state, angle, 'feet'
+  );
+}
+
+
+const LAUNCHER_SHEETS: Record<string, { nation: NationFolder; types: string[]; type: string }> = {
+  astros: { nation: 'brasil', types: ['astros', 'astros_erguido', 'gepard', 'gepard_erguido'], type: 'astros' },
+  gepard: { nation: 'brasil', types: ['astros', 'astros_erguido', 'gepard', 'gepard_erguido'], type: 'gepard' },
+  himars: { nation: 'eua', types: ['himars', 'himars_erguido', 'avenger', 'avenger_erguido'], type: 'himars' },
+  avenger: { nation: 'eua', types: ['himars', 'himars_erguido', 'avenger', 'avenger_erguido'], type: 'avenger' },
+  grad: { nation: 'russia', types: ['grad', 'grad_erguido', 'pantsir', 'pantsir_erguido'], type: 'grad' },
+  pantsir: { nation: 'russia', types: ['grad', 'grad_erguido', 'pantsir', 'pantsir_erguido'], type: 'pantsir' },
+  rebel_aa_vehicle: { nation: 'rebeldes', types: ['rebel_rocket', 'rebel_aa_vehicle'], type: 'rebel_aa_vehicle' },
+};
+
+/** Lançador/AA do lote 3: célula erguida logo após o disparo (o
+ *  renderer decide pelo cooldown), abaixada em marcha/espera. */
+export function getLauncherSprite(
+  faction: FactionId | 'rebel',
+  specId: string,
+  angle: number,
+  raised: boolean
+): SpriteFrame | null {
+  const m = LAUNCHER_SHEETS[specId];
+  if (!m || m.nation !== nationFolder(faction)) return null;
+  const type = raised && m.types.includes(`${m.type}_erguido`) ? `${m.type}_erguido` : m.type;
+  return sheetFrame(m.nation, 'lancadores', m.types, type, angle, 'center');
 }

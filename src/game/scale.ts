@@ -94,6 +94,30 @@ export const ROAD_WIDTH = {
   dirt: 32,
 } as const;
 
+/** Aeronave de call-in: mesma compressão do veículo (hierarquia clara,
+ *  sem realismo estrito — KC-390 real tem 35 m e dominaria a tela).
+ *  len/span são o footprint procedural; a folha isométrica desenha com
+ *  largura = (len + span) * AIRCRAFT_SPRITE_WIDTH_FACTOR (diagonal do
+ *  footprint projetada, como vehicleWidthFactor). */
+export const AIRCRAFT_VISUAL_DIMS: Record<string, { len: number; span: number }> = {
+  heli: { len: 76, span: 34 },
+  prop: { len: 66, span: 76 }, // Super Tucano
+  delta: { len: 76, span: 54 }, // Gripen
+  transport: { len: 112, span: 120 }, // KC-390
+  radar: { len: 98, span: 106 }, // E-99
+  strike: { len: 82, span: 80 },
+};
+export const AIRCRAFT_SPRITE_WIDTH_FACTOR = 0.62;
+
+export function aircraftVisualDims(cls: string): { len: number; span: number } {
+  return AIRCRAFT_VISUAL_DIMS[cls] ?? AIRCRAFT_VISUAL_DIMS.strike;
+}
+
+/** Drone FPV: quadricóptero real tem ~0,4 m; desenhado bem maior que o
+ *  real para ler no zoom tático (procedural tinha ~22 de envergadura,
+ *  a folha entra com 34 — perto da altura visual do soldado, 38,5). */
+export const DRONE_SPRITE_WIDTH = 34;
+
 /** Trincheira: vala de ~1,2 m reais, desenhada para soldado até o peito. */
 export const TRENCH_DEPTH_M = 1.2;
 export const TRENCH_SINK_FRAC = 0.62; // fração do corpo abaixo do parapeito
