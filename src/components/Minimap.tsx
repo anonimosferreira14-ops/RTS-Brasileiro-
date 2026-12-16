@@ -121,9 +121,60 @@ export function Minimap({ engine, cam, viewportW, viewportH, onJumpCamera }: Min
             ctx.fillStyle = b.team === 'player' ? '#60a5fa' : '#ef4444';
             ctx.fillRect(b.x * sx - 2, b.y * sy - 2, 4, 4);
 
-            if (b.kind === 'base_avancada' && b.fobSupply && b.fobSupply.truckState !== 'destroyed') {
-              ctx.fillStyle = b.fobSupply.supplyCut ? '#f87171' : '#e5c158';
-              ctx.fillRect(b.fobSupply.truckX * sx - 1.5, b.fobSupply.truckY * sy - 1.5, 3, 3);
+            if (b.kind === 'base_avancada' && b.fobSupply) {
+              const fs = b.fobSupply;
+              // Supply road (player line always; enemy only if truck seen)
+              if (b.team === 'player' && fs.route.length > 1) {
+                ctx.strokeStyle = fs.supplyCut ? 'rgba(248,113,113,0.75)' : fs.held ? 'rgba(229,193,88,0.7)' : 'rgba(168,184,120,0.45)';
+                ctx.lineWidth = 1;
+                ctx.setLineDash([3, 3]);
+                ctx.beginPath();
+                ctx.moveTo(fs.route[0].x * sx, fs.route[0].y * sy);
+                for (const pt of fs.route.slice(1)) ctx.lineTo(pt.x * sx, pt.y * sy);
+                ctx.stroke();
+                ctx.setLineDash([]);
+                if (fs.blockX !== null && fs.supplyCut) {
+                  ctx.strokeStyle = '#f87171';
+                  ctx.beginPath();
+                  ctx.moveTo(fs.blockX * sx - 3, (fs.blockY ?? b.y) * sy - 3);
+                  ctx.lineTo(fs.blockX * sx + 3, (fs.blockY ?? b.y) * sy + 3);
+                  ctx.moveTo(fs.blockX * sx + 3, (fs.blockY ?? b.y) * sy - 3);
+                  ctx.lineTo(fs.blockX * sx - 3, (fs.blockY ?? b.y) * sy + 3);
+                  ctx.stroke();
+                }
+              }
+              if (fs.truckState !== 'destroyed') {
+                const alert = fs.underAttackTimer > 0 || fs.held || fs.supplyCut;
+                ctx.fillStyle = alert ? '#f87171' : '#e5c158';
+                ctx.fillRect(fs.truckX * sx - 1.8, fs.truckY * sy - 1.8, 3.6, 3.6);
+                if (alert && b.team === 'player') {
+                  const pulse = 4 + (Math.sin(engine.time * 6) * 0.5 + 0.5) * 3;
+                  ctx.strokeStyle = 'rgba(248,113,113,0.9)';
+                  ctx.lineWidth = 1.2;
+                  ctx.beginPath();
+                  ctx.arc(fs.truckX * sx, fs.truckY * sy, pulse, 0, Math.PI * 2);
+                  ctx.stroke();
+                }
+              }
+            }
+          }
+
+          // Farm convoys (Rodada 2): loaded player truck + alert pulse
+          for (const farm of engine.farms) {
+            const t = farm.truck;
+            if (t.state === 'destroyed') continue;
+            const visible = farm.ownerTeam === 'player' || engine.isVisibleTo('player', t.x, t.y);
+            if (!visible) continue;
+            const alert = t.underAttackTimer > 0 || t.held;
+            ctx.fillStyle = alert ? '#f87171' : farm.ownerTeam === 'player' ? '#e5c158' : '#c77a74';
+            ctx.fillRect(t.x * sx - 1.6, t.y * sy - 1.6, 3.2, 3.2);
+            if (alert && farm.ownerTeam === 'player') {
+              const pulse = 4 + (Math.sin(engine.time * 6) * 0.5 + 0.5) * 3;
+              ctx.strokeStyle = 'rgba(248,113,113,0.9)';
+              ctx.lineWidth = 1.2;
+              ctx.beginPath();
+              ctx.arc(t.x * sx, t.y * sy, pulse, 0, Math.PI * 2);
+              ctx.stroke();
             }
           }
 

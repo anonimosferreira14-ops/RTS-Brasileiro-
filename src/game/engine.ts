@@ -21,6 +21,8 @@ import {
   isPointInRiver,
   nearestRoad,
   RIVER_WIDTH,
+  roadRoute,
+  routeSamples,
   roadSurfaceAt,
   WORLD_HEIGHT,
   WORLD_WIDTH,
@@ -169,6 +171,13 @@ export class RTSGameEngine {
     lastReconAt: -999,
     lastReconX: 0,
     lastReconY: 0,
+    // Rodada 2 logistics: one squad escorts the AI's own loaded convoy,
+    // one (tático/comandante) ambushes a spotted player convoy. Same fog,
+    // same costs, same cut rules as the player — no cheating.
+    escortSquadId: null as number | null,
+    interceptSquadId: null as number | null,
+    interceptUntil: -99,
+    lastInterceptAt: -999,
   };
 
   public westBase = { ...WEST_BASE };
@@ -439,12 +448,33 @@ export class RTSGameEngine {
               truckMaxHp: 300,
               truckState: 'at_city',
               cargo: 0,
+              cargoAmmo: 0,
+              cargoFuel: 0,
               maxCargo: 42,
               respawnTimer: 0,
               fobAmmo: instant ? 100 : 65,
               maxFobAmmo: 100,
+              fobFuel: instant ? 70 : 42,
+              maxFobFuel: 70,
               supplyCut: false,
+              cutReason: 'none' as const,
               cutTimer: 0,
+              route: [],
+              routeIdx: 0,
+              routeDest: null,
+              held: false,
+              blockX: null,
+              blockY: null,
+              escortPower: 0,
+              interdictPower: 0,
+              interdictTimer: 0,
+              clearTimer: 0,
+              underAttackTimer: 0,
+              lastTruckHp: 300,
+              attackWarnCooldown: 0,
+              heldWarned: false,
+              waitingStock: false,
+              loadWaitTimer: 0,
             }
           : undefined,
     };
@@ -2395,7 +2425,7 @@ export class RTSGameEngine {
   // symmetric (enemy AI posts obey the same numbers): best single source
   // wins, no stacking. Rates are % of the post's load per second.
   //   supply hub (HQ/Galpão/Quartel/Fábrica, 240m)  1.25%/s, free like squads
-  //   stocked FOB (265m)                            1.05%/s, drains fobAmmo
+  //   stocked FOB (265m)                            1.05%/s, drains fobAmmo (even isolated, until dry)
   //   farm/FOB convoy truck alongside (140m)        0.9%/s, eats truck cargo
   //   Engenharia squad alongside (95m)              0.75%/s, paid from squad ammo
   //   any other infantry alongside (95m)            0.45%/s, paid from squad ammo
@@ -2474,8 +2504,7 @@ export class RTSGameEngine {
           fb.kind === 'base_avancada' &&
           fb.progress >= 100 &&
           fb.fobSupply &&
-          !fb.fobSupply.supplyCut &&
-          fb.fobSupply.fobAmmo >= 15 &&
+          fb.fobSupply.fobAmmo >= 10 &&
           Math.hypot(fb.x - b.x, fb.y - b.y) <= 265
       );
       if (fob?.fobSupply) {
@@ -2561,103 +2590,428 @@ export class RTSGameEngine {
     return (b.kind === 'posto_mg' || b.kind === 'bunker_aa') && (b.turretAmmo ?? 1) < 1 ? 1.35 : 1;
   }
 
+  // ---- Rodada 2: physical, cuttable logistics --------------------------
+  // Convoys drive the road network hauling paid-for cargo. A hostile force
+  // sitting on the route, stronger than the escort covering it, interdicts
+  // the line: the driver holds position, the FOB lives off its remaining
+  // stock (ammo + fuel drain by real consumption plus garrison upkeep),
+  // and squads/turrets/vehicles only rearm/refuel while stock lasts.
+  // Escort is real combat power near the block point or the truck, so
+  // sending troops with the convoy genuinely keeps the road open. Every
+  // rule is symmetric: the enemy AI pays, waits, holds and dries out
+  // exactly like the player.
+
+  /** Combat power a squad/vehicle contributes to blocking or escorting a
+   *  road. Dry squads still physically block, at half weight. */
+  private roadPowerOfSquad(sq: Squad): number {
+    const alive = sq.soldiers.filter((sol) => sol.state === 'alive').length;
+    let power = alive;
+    if (sq.kind === 'engenharia') power *= 0.6;
+    else if (sq.kind === 'fpv_squad' || sq.kind === 'morteiros') power *= 0.8;
+    if (sq.ammo < 10) power *= 0.5;
+    return power;
+  }
+
+  /** Who controls a convoy route right now. Finds the strongest hostile
+   *  cluster sitting on the road (the block point), then counts the escort
+   *  covering that point or the truck itself. Samples near the endpoints
+   *  are excluded so a base garrison / FOB assault does not by itself cut
+   *  the line — the enemy must sit on the road between them. */
+  private evaluateRouteControl(
+    team: 'player' | 'enemy',
+    route: Array<{ x: number; y: number }>,
+    truckX: number,
+    truckY: number,
+    endA: { x: number; y: number },
+    endB: { x: number; y: number }
+  ): { escortPower: number; interdictPower: number; blockX: number | null; blockY: number | null; ambushPower: number } {
+    const samples = routeSamples(route).filter(
+      (pt) => Math.hypot(pt.x - endA.x, pt.y - endA.y) > 215 && Math.hypot(pt.x - endB.x, pt.y - endB.y) > 195
+    );
+    interface Unit { x: number; y: number; power: number; hostile: boolean }
+    const units: Unit[] = [];
+    for (const sq of this.squads) {
+      if (sq.surrendered || sq.embarkedVehicleId !== null) continue;
+      const hostile = this.areHostile(team, sq.team);
+      if (!hostile && sq.team !== team) continue;
+      units.push({ x: sq.x, y: sq.y, power: this.roadPowerOfSquad(sq), hostile });
+    }
+    for (const v of this.vehicles) {
+      const hostile = this.areHostile(team, v.team);
+      if (!hostile && v.team !== team) continue;
+      units.push({ x: v.x, y: v.y, power: 8, hostile });
+    }
+
+    // Strongest hostile cluster on the road = block point.
+    let blockX: number | null = null;
+    let blockY: number | null = null;
+    let interdictPower = 0;
+    for (const u of units) {
+      if (!u.hostile || u.power <= 0) continue;
+      let nearest: { x: number; y: number } | null = null;
+      let nearestD = Infinity;
+      for (const pt of samples) {
+        const d = Math.hypot(pt.x - u.x, pt.y - u.y);
+        if (d < nearestD) { nearestD = d; nearest = pt; }
+      }
+      if (!nearest || nearestD > 245) continue;
+      let local = 0;
+      for (const o of units) {
+        if (o.hostile && Math.hypot(o.x - nearest.x, o.y - nearest.y) <= 330) local += o.power;
+      }
+      if (local > interdictPower) {
+        interdictPower = local;
+        blockX = nearest.x;
+        blockY = nearest.y;
+      }
+    }
+
+    // Ambush right at the truck counts even off the sampled route.
+    let ambushPower = 0;
+    for (const u of units) {
+      if (u.hostile && Math.hypot(u.x - truckX, u.y - truckY) <= 310) ambushPower += u.power;
+    }
+
+    let escortPower = 0;
+    for (const u of units) {
+      if (u.hostile) continue;
+      const nearTruck = Math.hypot(u.x - truckX, u.y - truckY) <= 330;
+      const nearBlock = blockX !== null && Math.hypot(u.x - blockX, u.y - (blockY ?? 0)) <= 440;
+      if (nearTruck || nearBlock) escortPower += u.power;
+    }
+    return { escortPower, interdictPower, blockX, blockY, ambushPower };
+  }
+
+  /** Drive a truck along its road route. Paved avenue is fastest, dirt
+   *  slower, the off-road apron legs slowest; mud still applies on top. */
+  private driveConvoy(
+    m: { x: number; y: number; angle: number },
+    route: Array<{ x: number; y: number }>,
+    idx: number,
+    baseSpeed: number,
+    dt: number
+  ): number {
+    let i = Math.min(idx, Math.max(0, route.length - 1));
+    while (i < route.length - 1 && Math.hypot(route[i].x - m.x, route[i].y - m.y) < 34) i++;
+    const wp = route[i];
+    if (!wp) return i;
+    const dx = wp.x - m.x;
+    const dy = wp.y - m.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist > 2) {
+      const targetAngle = Math.atan2(dy, dx);
+      let turn = targetAngle - m.angle;
+      while (turn > Math.PI) turn -= Math.PI * 2;
+      while (turn < -Math.PI) turn += Math.PI * 2;
+      const maxTurn = 2.4 * dt;
+      m.angle += Math.max(-maxTurn, Math.min(maxTurn, turn));
+      const surface = roadSurfaceAt(m.x, m.y);
+      const surfaceFactor = surface === 'paved' ? 1.14 : surface === 'dirt' ? 0.94 : 0.8;
+      const speed = baseSpeed * surfaceFactor * this.mudSpeedFactor(m.x, m.y, 'wheeled');
+      const step = Math.min(dist, speed * dt);
+      m.x += Math.cos(m.angle) * step;
+      m.y += Math.sin(m.angle) * step;
+    }
+    return i;
+  }
+
   private updateFobSupplyLines(dt: number) {
     for (const b of this.buildings) {
       if (b.kind !== 'base_avancada' || b.progress < 100 || !b.fobSupply) continue;
       const fob = b.fobSupply;
+      const team = b.team as 'player' | 'enemy';
       const hub =
         this.buildings.find((hb) => hb.team === b.team && hb.kind === 'galpao' && hb.progress >= 100) ||
         this.buildings.find((hb) => hb.team === b.team && hb.kind === 'hq');
+      const econ = this.economy[team];
+      fob.underAttackTimer = Math.max(0, fob.underAttackTimer - dt);
+      fob.attackWarnCooldown = Math.max(0, fob.attackWarnCooldown - dt);
+      fob.loadWaitTimer = Math.max(0, fob.loadWaitTimer - dt);
+
+      // Taking fire: alert state for HUD/minimap/renderer + throttled warning.
+      if (fob.truckState !== 'destroyed' && fob.truckHp < fob.lastTruckHp - 0.5) {
+        fob.underAttackTimer = 6;
+        if (fob.attackWarnCooldown <= 0) {
+          fob.attackWarnCooldown = 25;
+          if (team === 'player') {
+            this.spawnPing(fob.truckX, fob.truckY, '#e07b72');
+            tacticalAudio.playAlert();
+            this.notify(
+              `Comboio da FOB sob ataque! Carga ${Math.round(fob.cargo)} (Mun ${Math.round(fob.cargoAmmo)} · Comb ${Math.round(fob.cargoFuel)}) — envie escolta ou ele não chega.`,
+              'danger'
+            );
+          } else if (this.isVisibleTo('player', fob.truckX, fob.truckY)) {
+            this.notify('Comboio da FOB inimiga sob fogo — carga em risco!', 'success');
+          }
+        }
+      }
+      fob.lastTruckHp = fob.truckHp;
 
       if (fob.truckState !== 'destroyed' && fob.truckHp <= 0) {
+        const lostAmmo = Math.round(fob.cargoAmmo);
+        const lostFuel = Math.round(fob.cargoFuel);
         fob.truckState = 'destroyed';
         fob.cargo = 0;
-        fob.supplyCut = true;
-        fob.cutTimer = 0;
-        fob.respawnTimer = 24;
+        fob.cargoAmmo = 0;
+        fob.cargoFuel = 0;
+        fob.held = false;
+        fob.respawnTimer = 32;
         this.spawnExplosion(fob.truckX, fob.truckY, 32);
         this.stats.convoysIntercepted++;
-        if (b.team === 'player') {
-          this.notify('Comboio da Mini Base Avançada foi destruído! Falta de munição e queda de moral!', 'danger');
+        if (team === 'player') {
+          this.notify(
+            `Comboio da FOB destruído! Carga perdida (Mun ${lostAmmo} · Comb ${lostFuel}) e caminhão de reposição custa 35 Supply — FOB isolada até lá.`,
+            'danger'
+          );
         } else {
-          this.notify('Comboio da Base Avançada inimiga interceptado!', 'success');
+          this.notify(
+            `Comboio da FOB inimiga interceptado! Carga perdida (Mun ${lostAmmo} · Comb ${lostFuel}) — a FOB deles vai secar.`,
+            'success'
+          );
         }
-        continue;
       }
+
+      // Route control: who sits on the road vs who escorts it.
+      const wasCut = fob.supplyCut;
+      let interdictedNow = false;
+      if (hub && fob.truckState !== 'destroyed') {
+        if (fob.route.length === 0) fob.route = roadRoute(hub.x, hub.y, b.x, b.y);
+        const ctrl = this.evaluateRouteControl(team, fob.route, fob.truckX, fob.truckY, hub, b);
+        fob.escortPower = ctrl.escortPower;
+        fob.interdictPower = Math.max(ctrl.interdictPower, ctrl.ambushPower);
+        fob.blockX = ctrl.blockX;
+        fob.blockY = ctrl.blockY;
+        interdictedNow = fob.interdictPower >= 6 && fob.interdictPower > fob.escortPower + 2;
+      } else {
+        fob.escortPower = 0;
+        fob.interdictPower = 0;
+        fob.blockX = null;
+        fob.blockY = null;
+      }
+      if (interdictedNow) {
+        fob.interdictTimer = Math.min(6, fob.interdictTimer + dt);
+        fob.clearTimer = 0;
+      } else {
+        fob.clearTimer += dt;
+        fob.interdictTimer = Math.max(0, fob.interdictTimer - dt * 2);
+      }
+      // Cut needs 4s of sustained interdiction; once cut it reopens after
+      // 3s clear (escort superiority or blockers gone) — no long tail.
+      const cutByInterdiction =
+        (interdictedNow && fob.interdictTimer >= 4) ||
+        (wasCut && fob.cutReason === 'interdicted' && fob.clearTimer < 3);
+      fob.supplyCut = fob.truckState === 'destroyed' || !hub || cutByInterdiction;
+      fob.cutReason =
+        fob.truckState === 'destroyed' ? 'truck_destroyed' : !hub ? 'no_hub' : cutByInterdiction ? 'interdicted' : 'none';
+      if (fob.supplyCut) fob.cutTimer += dt;
+      else fob.cutTimer = 0;
+
+      if (fob.supplyCut && !wasCut && fob.cutReason === 'interdicted') {
+        if (team === 'player') {
+          if (fob.blockX !== null) this.spawnPing(fob.blockX, fob.blockY ?? b.y, '#e07b72');
+          tacticalAudio.playAlert();
+          this.notify(
+            `FOB ISOLADA: inimigo posicionado na rota do comboio. Estoque drenando (Mun ${Math.round(fob.fobAmmo)}% · Comb ${Math.round(fob.fobFuel)}) — limpe a estrada ou escolte o comboio.`,
+            'danger'
+          );
+        } else if (this.isVisibleTo('player', b.x, b.y) || (fob.blockX !== null && this.isVisibleTo('player', fob.blockX, fob.blockY ?? b.y))) {
+          this.notify('Linha da FOB inimiga cortada — estoque deles drenando!', 'success');
+        }
+      } else if (!fob.supplyCut && wasCut && fob.cutReason === 'none') {
+        if (team === 'player') {
+          this.notify('Rota da FOB reaberta — comboio volta a circular.', 'success');
+        }
+      }
+
+      // Isolated stock drains: garrison upkeep on top of real consumption
+      // (squad rearm / turret feed / vehicle refuel below and elsewhere).
+      if (fob.supplyCut) {
+        fob.fobAmmo = Math.max(0, fob.fobAmmo - 0.55 * dt);
+        fob.fobFuel = Math.max(0, fob.fobFuel - 0.35 * dt);
+      }
+
+      // Truck state machine.
+      const destDist =
+        fob.truckState === 'to_fob'
+          ? Math.hypot(b.x - fob.truckX, b.y - fob.truckY)
+          : hub
+          ? Math.hypot(hub.x - fob.truckX, hub.y - fob.truckY)
+          : Infinity;
+      const wasHeld = fob.held;
+      fob.held =
+        (fob.truckState === 'to_fob' || fob.truckState === 'to_city') &&
+        interdictedNow &&
+        destDist > 160;
+      if (fob.held && !wasHeld && !fob.heldWarned) {
+        fob.heldWarned = true;
+        if (team === 'player') {
+          this.spawnPing(fob.truckX, fob.truckY, '#e5c158');
+          this.notify(
+            'Comboio da FOB parado: estrada bloqueada por força inimiga maior que a escolta. Limpe a rota ou reforce a escolta.',
+            'warn'
+          );
+        } else if (this.isVisibleTo('player', fob.truckX, fob.truckY)) {
+          this.notify('Comboio inimigo parado — estrada bloqueada pela sua força!', 'success');
+        }
+      }
+      if (!fob.held) fob.heldWarned = false;
 
       if (fob.truckState === 'destroyed') {
         fob.respawnTimer -= dt;
         if (fob.respawnTimer <= 0 && hub) {
-          fob.truckState = 'at_city';
-          fob.truckHp = fob.truckMaxHp;
-          fob.cargo = 0;
-          fob.truckX = hub.x;
-          fob.truckY = hub.y;
+          // Replacement truck is paid for; a broke economy waits (both sides).
+          if (econ.supply >= 35) {
+            econ.supply -= 35;
+            fob.truckState = 'at_city';
+            fob.truckHp = fob.truckMaxHp;
+            fob.lastTruckHp = fob.truckMaxHp;
+            fob.cargo = 0;
+            fob.cargoAmmo = 0;
+            fob.cargoFuel = 0;
+            fob.truckX = hub.x;
+            fob.truckY = hub.y;
+            fob.route = roadRoute(hub.x, hub.y, b.x, b.y);
+            fob.routeIdx = 0;
+            fob.routeDest = null;
+            if (team === 'player') this.notify('Caminhão de reposição da FOB pronto no Galpão/HQ (-35 Supply).', 'info');
+          } else if (team === 'player' && fob.loadWaitTimer <= 0) {
+            fob.loadWaitTimer = 30;
+            this.notify('Sem Supply (35) para o caminhão de reposição da FOB — ela segue isolada.', 'warn');
+          }
         }
       } else if (!hub) {
-        fob.supplyCut = true;
+        // No hub: truck waits where it is; line stays cut (no_hub).
       } else if (fob.truckState === 'at_city') {
-        const dx = hub.x - fob.truckX;
-        const dy = hub.y - fob.truckY;
-        const dist = Math.hypot(dx, dy);
-        if (dist > 28) {
-          fob.truckAngle = Math.atan2(dy, dx);
-          const mud84 = 84 * this.mudSpeedFactor(fob.truckX, fob.truckY, 'wheeled');
-          fob.truckX += Math.cos(fob.truckAngle) * mud84 * dt;
-          fob.truckY += Math.sin(fob.truckAngle) * mud84 * dt;
+        const distHub = Math.hypot(hub.x - fob.truckX, hub.y - fob.truckY);
+        if (distHub > 40) {
+          if (fob.routeDest !== 'hub') {
+            fob.route = roadRoute(fob.truckX, fob.truckY, hub.x, hub.y);
+            fob.routeIdx = 0;
+            fob.routeDest = 'hub';
+          }
+          if (!fob.held) {
+            const m = { x: fob.truckX, y: fob.truckY, angle: fob.truckAngle };
+            fob.routeIdx = this.driveConvoy(m, fob.route, fob.routeIdx, 88, dt);
+            fob.truckX = m.x; fob.truckY = m.y; fob.truckAngle = m.angle;
+          }
         } else {
-          fob.cargo = Math.min(fob.maxCargo, fob.cargo + 32 * dt);
-          if (fob.cargo >= fob.maxCargo) {
+          // Load only what the FOB actually lacks, paid from the economy:
+          // 0.5 Supply per ammo unit, 0.35 fuel-stock per fuel unit. A
+          // destroyed convoy therefore costs real resources and time.
+          const wantAmmo = Math.max(0, Math.min(28, fob.maxFobAmmo - fob.fobAmmo) - fob.cargoAmmo);
+          const wantFuel = Math.max(0, Math.min(14, fob.maxFobFuel - fob.fobFuel) - fob.cargoFuel);
+          const want = wantAmmo + wantFuel;
+          const dispatchWorthwhile = want >= 18 || (fob.fobAmmo < 30 && want >= 10) || fob.cargo >= 16;
+          fob.waitingStock = false;
+          if (dispatchWorthwhile && want > 0.05) {
+            const loadRate = 15 * dt;
+            let loaded = 0;
+            const ammoLoad = Math.min(wantAmmo, loadRate * (wantAmmo / want), econ.supply / 0.5);
+            if (ammoLoad > 0) {
+              fob.cargoAmmo += ammoLoad;
+              econ.supply = Math.max(0, econ.supply - ammoLoad * 0.5);
+              loaded += ammoLoad;
+            }
+            const fuelLoad = Math.min(wantFuel, loadRate * (wantFuel / want), econ.fuel / 0.35);
+            if (fuelLoad > 0) {
+              fob.cargoFuel += fuelLoad;
+              econ.fuel = Math.max(0, econ.fuel - fuelLoad * 0.35);
+              loaded += fuelLoad;
+            }
+            fob.cargo = fob.cargoAmmo + fob.cargoFuel;
+            const remainingWant = want - loaded;
+            if (loaded <= 0.0001 || remainingWant <= 0.05) {
+              if (fob.cargo >= 16) {
+                fob.truckState = 'to_fob';
+                fob.route = roadRoute(hub.x, hub.y, b.x, b.y);
+                fob.routeIdx = 0;
+                fob.routeDest = 'fob';
+                if (team === 'player' && fob.supplyCut) {
+                  this.notify(
+                    `Comboio da FOB saiu com carga ${Math.round(fob.cargo)} — a rota está cortada, ele vai parar antes da emboscada sem escolta.`,
+                    'warn'
+                  );
+                }
+              } else {
+                fob.waitingStock = true;
+                if (team === 'player' && fob.loadWaitTimer <= 0) {
+                  fob.loadWaitTimer = 30;
+                  this.notify(
+                    'Comboio da FOB aguardando estoque no Galpão/HQ: falta Supply/Combustível para uma carga que valha a viagem.',
+                    'warn'
+                  );
+                }
+              }
+            }
+          } else if (fob.cargo >= 16) {
             fob.truckState = 'to_fob';
+            fob.route = roadRoute(hub.x, hub.y, b.x, b.y);
+            fob.routeIdx = 0;
+            fob.routeDest = 'fob';
+          }
+          if (fob.truckState === 'at_city' && fob.routeDest !== null) {
+            fob.route = roadRoute(hub.x, hub.y, b.x, b.y);
+            fob.routeDest = null;
+            fob.routeIdx = 0;
           }
         }
       } else if (fob.truckState === 'to_fob') {
-        const wp = this.steerAroundRiver(fob.truckX, fob.truckY, b.x, b.y, false);
-        const dx = wp.x - fob.truckX;
-        const dy = wp.y - fob.truckY;
-        fob.truckAngle = Math.atan2(dy, dx);
-        const mud90 = 90 * this.mudSpeedFactor(fob.truckX, fob.truckY, 'wheeled');
-        fob.truckX += Math.cos(fob.truckAngle) * mud90 * dt;
-        fob.truckY += Math.sin(fob.truckAngle) * mud90 * dt;
-        if (Math.hypot(b.x - fob.truckX, b.y - fob.truckY) < 58) {
-          fob.fobAmmo = Math.min(fob.maxFobAmmo, fob.fobAmmo + fob.cargo);
+        if (!fob.held) {
+          const m = { x: fob.truckX, y: fob.truckY, angle: fob.truckAngle };
+          fob.routeIdx = this.driveConvoy(m, fob.route, fob.routeIdx, 84, dt);
+          fob.truckX = m.x; fob.truckY = m.y; fob.truckAngle = m.angle;
+        }
+        if (destDist < 64) {
+          const wasIsolated = fob.supplyCut;
+          fob.fobAmmo = Math.min(fob.maxFobAmmo, fob.fobAmmo + fob.cargoAmmo);
+          fob.fobFuel = Math.min(fob.maxFobFuel, fob.fobFuel + fob.cargoFuel);
+          const delivered = Math.round(fob.cargo);
           fob.cargo = 0;
-          fob.supplyCut = false;
-          fob.cutTimer = 0;
+          fob.cargoAmmo = 0;
+          fob.cargoFuel = 0;
           fob.truckState = 'to_city';
+          fob.route = roadRoute(b.x, b.y, hub.x, hub.y);
+          fob.routeIdx = 0;
+          fob.routeDest = 'hub';
+          if (team === 'player') {
+            this.notify(
+              wasIsolated
+                ? `Comboio chegou à FOB (+${delivered} de carga) — estoque Mun ${Math.round(fob.fobAmmo)}% · Comb ${Math.round(fob.fobFuel)}.`
+                : `Comboio entregou na FOB (+${delivered}): Mun ${Math.round(fob.fobAmmo)}% · Comb ${Math.round(fob.fobFuel)}.`,
+              'success'
+            );
+          }
         }
       } else if (fob.truckState === 'to_city') {
-        const wp = this.steerAroundRiver(fob.truckX, fob.truckY, hub.x, hub.y, false);
-        const dx = wp.x - fob.truckX;
-        const dy = wp.y - fob.truckY;
-        fob.truckAngle = Math.atan2(dy, dx);
-        const mud96 = 96 * this.mudSpeedFactor(fob.truckX, fob.truckY, 'wheeled');
-        fob.truckX += Math.cos(fob.truckAngle) * mud96 * dt;
-        fob.truckY += Math.sin(fob.truckAngle) * mud96 * dt;
-        if (Math.hypot(hub.x - fob.truckX, hub.y - fob.truckY) < 52) {
+        if (!fob.held) {
+          const m = { x: fob.truckX, y: fob.truckY, angle: fob.truckAngle };
+          fob.routeIdx = this.driveConvoy(m, fob.route, fob.routeIdx, 94, dt);
+          fob.truckX = m.x; fob.truckY = m.y; fob.truckAngle = m.angle;
+        }
+        if (destDist < 58) {
           fob.truckState = 'at_city';
+          fob.route = roadRoute(hub.x, hub.y, b.x, b.y);
+          fob.routeIdx = 0;
+          fob.routeDest = null;
         }
       }
 
-      if (fob.supplyCut) {
-        fob.cutTimer += dt;
-        fob.fobAmmo = Math.max(0, fob.fobAmmo - 3.2 * dt);
-      }
-
-      // Forward ammo supply / cut penalty for friendly squads operating near this FOB
+      // Forward resupply from stock / isolated garrison suffering. Stock
+      // is spent whether or not the line is cut; when it dries, squads
+      // near the FOB stop rearming, bleed morale and ration ammo.
       for (const sq of this.squads) {
         if (sq.team !== b.team || sq.surrendered || sq.embarkedVehicleId !== null) continue;
         if (Math.hypot(sq.x - b.x, sq.y - b.y) <= 265) {
-          if (!fob.supplyCut && fob.fobAmmo >= 15) {
-            sq.ammo = Math.min(sq.maxAmmo, sq.ammo + 10 * dt);
-            fob.fobAmmo = Math.max(0, fob.fobAmmo - 1.4 * dt);
-          } else {
-            sq.ammo = Math.min(sq.ammo, 25);
-            sq.moral = Math.max(8, sq.moral - 2.8 * dt);
+          if (fob.fobAmmo >= 8) {
+            if (sq.ammo < sq.maxAmmo) {
+              sq.ammo = Math.min(sq.maxAmmo, sq.ammo + 10 * dt);
+              fob.fobAmmo = Math.max(0, fob.fobAmmo - 1.4 * dt);
+            }
+          } else if (fob.supplyCut) {
+            if (sq.ammo > 25) sq.ammo = Math.max(25, sq.ammo - 2.2 * dt);
+            sq.moral = Math.max(8, sq.moral - 1.8 * dt);
             for (const sol of sq.soldiers) {
-              if (sol.state === 'alive') {
-                sol.moral = Math.max(8, sol.moral - 3.2 * dt);
-              }
+              if (sol.state === 'alive') sol.moral = Math.max(8, sol.moral - 2.0 * dt);
             }
           }
         }
@@ -2703,14 +3057,37 @@ export class RTSGameEngine {
       // before the first big spend, not only after it.
       h.storedFood = Math.min(90, h.storedFood + dt * 0.8 * ownerBonus);
 
-      // Convoy truck logic
+      // Convoy truck logic (Rodada 2: road route, ambush hold, escort
+      // counters interdiction — same rules as the FOB convoy).
       const t = farm.truck;
+      t.underAttackTimer = Math.max(0, t.underAttackTimer - dt);
+      t.attackWarnCooldown = Math.max(0, t.attackWarnCooldown - dt);
+      if (t.state !== 'destroyed' && t.hp < t.lastHp - 0.5) {
+        t.underAttackTimer = 6;
+        if (t.attackWarnCooldown <= 0) {
+          t.attackWarnCooldown = 25;
+          if (farm.ownerTeam === 'player') {
+            this.spawnPing(t.x, t.y, '#e07b72');
+            tacticalAudio.playAlert();
+            this.notify(
+              `Comboio da ${farm.name} sob ataque! Carga ${Math.round(t.cargo)} de alimento — envie escolta ou a economia atrasa.`,
+              'danger'
+            );
+          } else if (farm.ownerTeam === 'enemy' && this.isVisibleTo('player', t.x, t.y)) {
+            this.notify('Comboio logístico inimigo sob fogo — carga em risco!', 'success');
+          }
+        }
+      }
+      t.lastHp = t.hp;
       if (t.state === 'destroyed') {
         t.respawnTimer -= dt;
         if (t.respawnTimer <= 0) {
           t.state = 'at_farm';
           t.hp = t.maxHp;
+          t.lastHp = t.maxHp;
           t.cargo = 0;
+          t.held = false;
+          t.route = [];
           t.x = farm.x + 60;
           t.y = farm.y + 70;
         }
@@ -2718,15 +3095,20 @@ export class RTSGameEngine {
       }
 
       if (t.hp <= 0) {
+        const lostCargo = Math.round(t.cargo);
         t.state = 'destroyed';
         t.cargo = 0; // Destroyed convoy loses all cargo — zero supply delivered!
-        t.respawnTimer = 18;
+        t.held = false;
+        t.respawnTimer = 28;
         this.spawnExplosion(t.x, t.y, 35);
         this.stats.convoysIntercepted++;
         if (farm.ownerTeam === 'player') {
-          this.notify(`Comboio da ${farm.name} foi emboscado! Carga perdida.`, 'danger');
+          this.notify(
+            `Comboio da ${farm.name} foi emboscado! Carga de ${lostCargo} perdida e reposição em 28s — economia atrasada.`,
+            'danger'
+          );
         } else if (farm.ownerTeam === 'enemy') {
-          this.notify(`Comboio logístico inimigo interceptado — carga perdida!`, 'success');
+          this.notify(`Comboio logístico inimigo interceptado — carga de ${lostCargo} perdida!`, 'success');
         }
         continue;
       }
@@ -2738,10 +3120,52 @@ export class RTSGameEngine {
         this.buildings.find((b) => b.team === farm.ownerTeam && b.kind === 'hq');
 
       if (!dropBuilding) continue;
+      const farmTeam = farm.ownerTeam as 'player' | 'enemy';
+      const loadPoint = { x: farm.x + 80, y: farm.y + 65 };
+
+      // Route control for the loaded leg (and the empty return): a hostile
+      // force on the road stronger than the escort stops the driver.
+      if (t.state === 'to_base' || t.state === 'to_farm') {
+        if (t.route.length === 0) {
+          t.route =
+            t.state === 'to_base'
+              ? roadRoute(loadPoint.x, loadPoint.y, dropBuilding.x, dropBuilding.y)
+              : roadRoute(dropBuilding.x, dropBuilding.y, loadPoint.x, loadPoint.y);
+          t.routeIdx = 0;
+        }
+        const ctrl = this.evaluateRouteControl(farmTeam, t.route, t.x, t.y, loadPoint, dropBuilding);
+        t.escortPower = ctrl.escortPower;
+        t.interdictPower = Math.max(ctrl.interdictPower, ctrl.ambushPower);
+        t.blockX = ctrl.blockX;
+        t.blockY = ctrl.blockY;
+        const destPoint = t.state === 'to_base' ? dropBuilding : loadPoint;
+        const destDist = Math.hypot(destPoint.x - t.x, destPoint.y - t.y);
+        const wasHeld = t.held;
+        t.held = t.interdictPower >= 6 && t.interdictPower > t.escortPower + 2 && destDist > 160;
+        if (t.held && !wasHeld && !t.heldWarned) {
+          t.heldWarned = true;
+          if (farmTeam === 'player') {
+            this.spawnPing(t.x, t.y, '#e5c158');
+            this.notify(
+              `Comboio da ${farm.name} parado: estrada bloqueada por força inimiga maior que a escolta. Limpe a rota ou reforce a escolta.`,
+              'warn'
+            );
+          } else if (this.isVisibleTo('player', t.x, t.y)) {
+            this.notify('Comboio inimigo parado — estrada bloqueada pela sua força!', 'success');
+          }
+        }
+        if (!t.held) t.heldWarned = false;
+      } else {
+        t.held = false;
+        t.interdictPower = 0;
+        t.escortPower = 0;
+        t.blockX = null;
+        t.blockY = null;
+      }
 
       if (t.state === 'at_farm') {
-        const dx = farm.x + 80 - t.x;
-        const dy = farm.y + 65 - t.y;
+        const dx = loadPoint.x - t.x;
+        const dy = loadPoint.y - t.y;
         const dist = Math.hypot(dx, dy);
         if (dist > 14) {
           t.angle = Math.atan2(dy, dx);
@@ -2754,18 +3178,17 @@ export class RTSGameEngine {
           h.storedFood -= load;
           if (t.cargo >= t.maxCargo * 0.72) {
             t.state = 'to_base';
+            t.route = roadRoute(loadPoint.x, loadPoint.y, dropBuilding.x, dropBuilding.y);
+            t.routeIdx = 0;
           }
         }
       } else if (t.state === 'to_base') {
-        const dest = this.steerAroundRiver(t.x, t.y, dropBuilding.x, dropBuilding.y, false);
-        const dx = dest.x - t.x;
-        const dy = dest.y - t.y;
-        const dist = Math.hypot(dx, dy);
-        t.angle = Math.atan2(dy, dx);
-        const mud86 = 86 * this.mudSpeedFactor(t.x, t.y, 'wheeled');
-        t.x += Math.cos(t.angle) * mud86 * dt;
-        t.y += Math.sin(t.angle) * mud86 * dt;
-        if (Math.random() < 0.35) {
+        if (!t.held) {
+          const m = { x: t.x, y: t.y, angle: t.angle };
+          t.routeIdx = this.driveConvoy(m, t.route, t.routeIdx, 82, dt);
+          t.x = m.x; t.y = m.y; t.angle = m.angle;
+        }
+        if (!t.held && Math.random() < 0.35) {
           this.particles.push({
             x: t.x - Math.cos(t.angle) * 18,
             y: t.y - Math.sin(t.angle) * 18,
@@ -2780,8 +3203,8 @@ export class RTSGameEngine {
             kind: 'dust',
           });
         }
-        if (Math.hypot(dropBuilding.x - t.x, dropBuilding.y - t.y) < 62 && dist < 80) {
-          const team = farm.ownerTeam as 'player' | 'enemy';
+        if (Math.hypot(dropBuilding.x - t.x, dropBuilding.y - t.y) < 64) {
+          const team = farmTeam;
           const centerPoint = this.capturePoints.find((cp) => cp.id === 'B');
           const centerBonus = centerPoint?.owner === team ? 1.3 : 1.0;
           const deliveredFood = Math.round(t.cargo);
@@ -2803,17 +3226,19 @@ export class RTSGameEngine {
           }
           t.cargo = 0;
           t.state = 'to_farm';
+          t.route = roadRoute(dropBuilding.x, dropBuilding.y, loadPoint.x, loadPoint.y);
+          t.routeIdx = 0;
         }
       } else if (t.state === 'to_farm') {
-        const dest = this.steerAroundRiver(t.x, t.y, farm.x + 80, farm.y + 65, false);
-        const dx = dest.x - t.x;
-        const dy = dest.y - t.y;
-        t.angle = Math.atan2(dy, dx);
-        const mud94 = 94 * this.mudSpeedFactor(t.x, t.y, 'wheeled');
-        t.x += Math.cos(t.angle) * mud94 * dt;
-        t.y += Math.sin(t.angle) * mud94 * dt;
-        if (Math.hypot(farm.x + 80 - t.x, farm.y + 65 - t.y) < 28) {
+        if (!t.held) {
+          const m = { x: t.x, y: t.y, angle: t.angle };
+          t.routeIdx = this.driveConvoy(m, t.route, t.routeIdx, 92, dt);
+          t.x = m.x; t.y = m.y; t.angle = m.angle;
+        }
+        if (Math.hypot(loadPoint.x - t.x, loadPoint.y - t.y) < 30) {
           t.state = 'at_farm';
+          t.route = [];
+          t.routeIdx = 0;
         }
       }
     }
@@ -3048,7 +3473,7 @@ export class RTSGameEngine {
           b.kind === 'base_avancada' &&
           b.progress >= 100 &&
           b.fobSupply &&
-          (b.fobSupply.supplyCut || b.fobSupply.fobAmmo < 15) &&
+          b.fobSupply.fobAmmo < 8 &&
           Math.hypot(b.x - sq.x, b.y - sq.y) < 265
       );
       const enemyNear = this.findNearestGroundEnemy(sq.team, sq.x, sq.y, 260);
@@ -4375,6 +4800,25 @@ export class RTSGameEngine {
           v.fuel += added;
           econ.fuel = Math.max(0, econ.fuel - added * 0.2);
         }
+      } else if (v.fuel < v.spec.fuelCapacity && (v.team === 'player' || v.team === 'enemy')) {
+        // Forward refuel: a stocked FOB feeds vehicles from its own fuel
+        // stock (brought by convoy). Isolated, that stock only drains.
+        const fob = this.buildings.find(
+          (b) =>
+            b.team === v.team &&
+            b.kind === 'base_avancada' &&
+            b.progress >= 100 &&
+            b.fobSupply &&
+            b.fobSupply.fobFuel > 0.5 &&
+            Math.hypot(b.x - v.x, b.y - v.y) < 190
+        );
+        if (fob?.fobSupply) {
+          const added = Math.min(v.spec.fuelCapacity - v.fuel, dt * 8, fob.fobSupply.fobFuel / 0.22);
+          if (added > 0) {
+            v.fuel += added;
+            fob.fobSupply.fobFuel = Math.max(0, fob.fobSupply.fobFuel - added * 0.22);
+          }
+        }
       }
 
       // One clear warning per dip (reset after refuelling past 35).
@@ -4385,12 +4829,12 @@ export class RTSGameEngine {
         v.fuelEmptyWarned = true;
         v.fuelLowWarned = true;
         this.notify(
-          `${v.spec.name} SEM COMBUSTÍVEL — marcha lenta (18%). Volte ao HQ/Oficina/Galpão para reabastecer.`,
+          `${v.spec.name} SEM COMBUSTÍVEL — marcha lenta (18%). Reabasteça no HQ/Oficina/Galpão ou numa FOB com estoque.`,
           'danger'
         );
       } else if (v.team === 'player' && v.fuel <= 20 && v.spec.fuelBurnPerSec > 0 && !v.fuelLowWarned) {
         v.fuelLowWarned = true;
-        this.notify(`${v.spec.name} com combustível baixo (${Math.round(v.fuel)}%). Planeje o retorno ao HQ/Oficina/Galpão.`, 'warn');
+        this.notify(`${v.spec.name} com combustível baixo (${Math.round(v.fuel)}%). Planeje HQ/Oficina/Galpão ou FOB abastecida.`, 'warn');
       }
 
       // Repair by nearby Engenharia squad
@@ -5939,7 +6383,7 @@ export class RTSGameEngine {
       if (!broken) continue;
       const cityHub = nearestEnemyBuilding(sq.x, sq.y, ['hq', 'galpao', 'quartel', 'fabrica_municao']);
       const fob = nearestEnemyBuilding(sq.x, sq.y, ['base_avancada']);
-      const fobUsable = fob?.fobSupply && !fob.fobSupply.supplyCut && fob.fobSupply.fobAmmo >= 15;
+      const fobUsable = fob?.fobSupply && fob.fobSupply.fobAmmo >= 15;
       const hub =
         fobUsable &&
         (!cityHub || Math.hypot(fob.x - sq.x, fob.y - sq.y) < Math.hypot(cityHub.x - sq.x, cityHub.y - sq.y))
@@ -6133,6 +6577,106 @@ export class RTSGameEngine {
       this.aiMemory.lastReconY = priorityTarget.y;
     }
 
+    // Rodada 2 logistics AI (same fog/costs/rules as the player):
+    // 1) Escort: when its own loaded convoy is held, under fire or running
+    //    a threatened road (comandante always), one fit squad rides with
+    //    the truck — escort power is what keeps the route open.
+    // 2) Intercept: tático/comandante ambush a *spotted* loaded player
+    //    convoy away from the player base, sitting on its road ahead of
+    //    the truck. Cooldown + defender check keep it from suiciding.
+    {
+      const ownFobTruck = this.buildings.find(
+        (b) => b.team === 'enemy' && b.kind === 'base_avancada' && b.fobSupply && b.fobSupply.truckState === 'to_fob' && b.fobSupply.cargo > 0
+      )?.fobSupply;
+      const ownFarmTruck = this.farms.find(
+        (f) => f.ownerTeam === 'enemy' && f.truck.state === 'to_base' && f.truck.cargo >= 18
+      )?.truck;
+      const ownTruck = ownFobTruck
+        ? { x: ownFobTruck.truckX, y: ownFobTruck.truckY, threatened: ownFobTruck.held || ownFobTruck.underAttackTimer > 0 || ownFobTruck.interdictPower >= 6 }
+        : ownFarmTruck
+        ? { x: ownFarmTruck.x, y: ownFarmTruck.y, threatened: ownFarmTruck.held || ownFarmTruck.underAttackTimer > 0 || ownFarmTruck.interdictPower >= 6 }
+        : null;
+      const escortWanted =
+        ownTruck !== null &&
+        fitSquads.length >= 3 &&
+        (ownTruck.threatened || this.config.difficulty === 'comandante');
+      if (escortWanted && ownTruck) {
+        let escort = enemySquads.find(
+          (sq) => sq.id === this.aiMemory.escortSquadId && !fallingBack.has(sq.id) && sq.embarkedVehicleId === null && sq.garrisonId === null && aliveOf(sq) > 2
+        );
+        if (!escort) {
+          escort = fitSquads
+            .filter((sq) => sq.id !== scoutId && sq.id !== this.aiMemory.interceptSquadId && sq.ammo >= 25)
+            .sort((a, b2) => Math.hypot(a.x - ownTruck.x, a.y - ownTruck.y) - Math.hypot(b2.x - ownTruck.x, b2.y - ownTruck.y))[0];
+          if (escort) this.aiMemory.escortSquadId = escort.id;
+        }
+        if (escort) {
+          escort.targetX = ownTruck.x + (escort.x < ownTruck.x ? -55 : 55);
+          escort.targetY = ownTruck.y + 40;
+          escort.order = 'attack_move';
+          escort.targetBuildingId = null;
+          escort.targetTrenchId = null;
+        }
+      } else {
+        this.aiMemory.escortSquadId = null;
+      }
+
+      const interceptActive =
+        this.aiMemory.interceptSquadId !== null && this.time < this.aiMemory.interceptUntil;
+      if (!interceptActive) this.aiMemory.interceptSquadId = null;
+      if (
+        !interceptActive &&
+        this.config.difficulty !== 'recruta' &&
+        this.time - this.aiMemory.lastInterceptAt > 80 &&
+        fitSquads.length >= 4
+      ) {
+        interface Prey { x: number; y: number; route: Array<{ x: number; y: number }>; routeIdx: number }
+        const prey: Prey[] = [];
+        for (const b of this.buildings) {
+          if (b.team === 'player' && b.kind === 'base_avancada' && b.fobSupply && b.fobSupply.truckState === 'to_fob' && b.fobSupply.cargo >= 14) {
+            prey.push({ x: b.fobSupply.truckX, y: b.fobSupply.truckY, route: b.fobSupply.route, routeIdx: b.fobSupply.routeIdx });
+          }
+        }
+        for (const f of this.farms) {
+          if (f.ownerTeam === 'player' && f.truck.state === 'to_base' && f.truck.cargo >= 20) {
+            prey.push({ x: f.truck.x, y: f.truck.y, route: f.truck.route, routeIdx: f.truck.routeIdx });
+          }
+        }
+        const target = prey
+          .filter(
+            (t) =>
+              this.isVisibleTo('enemy', t.x, t.y) &&
+              Math.hypot(t.x - pBase.x, t.y - pBase.y) > 540 &&
+              visibleDefenders(t.x, t.y, 330) <= 12
+          )
+          .sort((a, b2) => Math.hypot(a.x - eBase.x, a.y - eBase.y) - Math.hypot(b2.x - eBase.x, b2.y - eBase.y))[0];
+        if (target) {
+          const hunter = fitSquads
+            .filter(
+              (sq) =>
+                sq.id !== scoutId &&
+                sq.id !== this.aiMemory.escortSquadId &&
+                sq.ammo >= 40 &&
+                (sq.kind === 'recon' || sq.kind === 'fuzileiros' || sq.kind === 'comandante')
+            )
+            .sort((a, b2) => Math.hypot(a.x - target.x, a.y - target.y) - Math.hypot(b2.x - target.x, b2.y - target.y))[0];
+          if (hunter) {
+            // Sit on the road ahead of the truck, not on the truck itself:
+            // the interdiction rule then stops the convoy in the kill zone.
+            const ahead = target.route[Math.min(target.routeIdx + 2, Math.max(0, target.route.length - 1))];
+            hunter.targetX = ahead ? ahead.x : target.x;
+            hunter.targetY = ahead ? ahead.y : target.y;
+            hunter.order = 'attack_move';
+            hunter.targetBuildingId = null;
+            hunter.targetTrenchId = null;
+            this.aiMemory.interceptSquadId = hunter.id;
+            this.aiMemory.interceptUntil = this.time + 55;
+            this.aiMemory.lastInterceptAt = this.time;
+          }
+        }
+      }
+    }
+
     // Engineers drain their own flooded trench first (same rule/cost as
     // the player), otherwise dig one paid trench on the enemy side of the
     // objective (max 2), then man it via the normal idle assignment below.
@@ -6306,7 +6850,23 @@ export class RTSGameEngine {
     }
 
     for (const v of enemyVehicles) {
-      const support = nearestEnemyBuilding(v.x, v.y, ['hq', 'oficina', 'galpao']);
+      const citySupport = nearestEnemyBuilding(v.x, v.y, ['hq', 'oficina', 'galpao']);
+      const fobSupport = this.buildings
+        .filter(
+          (b) =>
+            b.team === 'enemy' &&
+            b.kind === 'base_avancada' &&
+            b.progress >= 100 &&
+            b.fobSupply &&
+            b.fobSupply.fobFuel > 10
+        )
+        .sort((a, b) => Math.hypot(a.x - v.x, a.y - v.y) - Math.hypot(b.x - v.x, b.y - v.y))[0];
+      const support =
+        fobSupport &&
+        (!citySupport ||
+          Math.hypot(fobSupport.x - v.x, fobSupport.y - v.y) < Math.hypot(citySupport.x - v.x, citySupport.y - v.y))
+          ? fobSupport
+          : citySupport;
       const needsSupport = v.fuel < 25 || v.hp < v.spec.maxHp * 0.3;
       if (needsSupport && support) {
         if (Math.hypot(support.x - v.x, support.y - v.y) < 165 && v.fuel < 80) {

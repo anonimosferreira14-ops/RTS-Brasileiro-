@@ -129,6 +129,138 @@ export function roadSurfaceAt(x: number, y: number): 'paved' | 'dirt' | null {
   return dirt ? 'dirt' : null;
 }
 
+/** Rodada 2: road route between two points over the MAIN_ROADS graph.
+ *  Convoys drive the avenue/dirt network (crossing the river on a bridge)
+ *  instead of cutting cross-country, so the supply line is a physical,
+ *  predictable road an enemy can sit on and an escort can cover. Only the
+ *  first/last leg is off-road (hub/FOB/farm apron to the nearest road).
+ *  Dijkstra over road endpoints plus the entry/exit projection points;
+ *  paved kilometres cost less than dirt, off-road legs cost most, and a
+ *  leg that would ford the river is rejected outright. */
+export function roadRoute(
+  fromX: number,
+  fromY: number,
+  toX: number,
+  toY: number
+): Array<{ x: number; y: number }> {
+  const legCrossesRiver = (x1: number, y1: number, x2: number, y2: number): boolean => {
+    const steps = Math.max(2, Math.ceil(Math.hypot(x2 - x1, y2 - y1) / 45));
+    for (let i = 1; i < steps; i++) {
+      const t = i / steps;
+      if (isPointInRiver(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t)) return true;
+    }
+    return false;
+  };
+
+  interface Node { x: number; y: number }
+  const nodes: Node[] = [];
+  const nodeIndex = new Map<string, number>();
+  const addNode = (x: number, y: number): number => {
+    const key = `${Math.round(x)},${Math.round(y)}`;
+    const hit = nodeIndex.get(key);
+    if (hit !== undefined) return hit;
+    nodes.push({ x, y });
+    nodeIndex.set(key, nodes.length - 1);
+    return nodes.length - 1;
+  };
+  const adj: Array<Array<{ to: number; cost: number }>> = [];
+  const addEdge = (a: number, b: number, cost: number) => {
+    (adj[a] ??= []).push({ to: b, cost });
+    (adj[b] ??= []).push({ to: a, cost });
+  };
+
+  const roadEnds: Array<{ a: number; b: number; paved: boolean }> = [];
+  for (const r of MAIN_ROADS) {
+    const a = addNode(r.x1, r.y1);
+    const b = addNode(r.x2, r.y2);
+    roadEnds.push({ a, b, paved: r.paved });
+    addEdge(a, b, Math.hypot(r.x2 - r.x1, r.y2 - r.y1) * (r.paved ? 1 : 1.3));
+  }
+
+  // Virtual entry/exit: projection of each endpoint onto every road whose
+  // off-road leg does not ford the river.
+  const attach = (px: number, py: number): number => {
+    const self = addNode(px, py);
+    MAIN_ROADS.forEach((r, ri) => {
+      const dx = r.x2 - r.x1;
+      const dy = r.y2 - r.y1;
+      const lenSq = dx * dx + dy * dy;
+      const t = lenSq === 0 ? 0 : Math.max(0, Math.min(1, ((px - r.x1) * dx + (py - r.y1) * dy) / lenSq));
+      const cx = r.x1 + t * dx;
+      const cy = r.y1 + t * dy;
+      if (legCrossesRiver(px, py, cx, cy)) return;
+      const proj = addNode(cx, cy);
+      addEdge(self, proj, Math.hypot(px - cx, py - cy) * 1.7 + 30);
+      const { a, b, paved } = roadEnds[ri];
+      const w = paved ? 1 : 1.3;
+      addEdge(proj, a, Math.hypot(cx - nodes[a].x, cy - nodes[a].y) * w);
+      addEdge(proj, b, Math.hypot(cx - nodes[b].x, cy - nodes[b].y) * w);
+    });
+    return self;
+  };
+  const start = attach(fromX, fromY);
+  const goal = attach(toX, toY);
+  // Same-road shortcut: entry and exit projections on one segment connect
+  // directly (Dijkstra finds it via the shared projection nodes/ends, but
+  // a short hop should not detour to a junction and back).
+  if (!legCrossesRiver(fromX, fromY, toX, toY)) {
+    addEdge(start, goal, Math.hypot(toX - fromX, toY - fromY) * 1.7 + 60);
+  }
+
+  const dist = new Array(nodes.length).fill(Infinity);
+  const prev = new Array(nodes.length).fill(-1);
+  const done = new Array(nodes.length).fill(false);
+  dist[start] = 0;
+  for (;;) {
+    let u = -1;
+    let best = Infinity;
+    for (let i = 0; i < nodes.length; i++) {
+      if (!done[i] && dist[i] < best) { best = dist[i]; u = i; }
+    }
+    if (u === -1 || u === goal) break;
+    done[u] = true;
+    for (const e of adj[u] ?? []) {
+      const nd = dist[u] + e.cost;
+      if (nd < dist[e.to]) { dist[e.to] = nd; prev[e.to] = u; }
+    }
+  }
+  if (!isFinite(dist[goal])) return [{ x: fromX, y: fromY }, { x: toX, y: toY }];
+  const path: Array<{ x: number; y: number }> = [];
+  for (let u = goal; u !== -1; u = prev[u]) path.push({ x: nodes[u].x, y: nodes[u].y });
+  path.reverse();
+  // Drop near-duplicate / collinear waypoints so the truck drives clean legs.
+  const clean: Array<{ x: number; y: number }> = [];
+  for (const pt of path) {
+    const last = clean[clean.length - 1];
+    if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) > 24) clean.push(pt);
+  }
+  if (clean.length === 0 || Math.hypot(clean[clean.length - 1].x - toX, clean[clean.length - 1].y - toY) > 1) {
+    clean.push({ x: toX, y: toY });
+  }
+  return clean;
+}
+
+/** Sample points along a route polyline (~every `step` units), used to
+ *  test who is sitting on the supply line. */
+export function routeSamples(
+  route: Array<{ x: number; y: number }>,
+  step = 110
+): Array<{ x: number; y: number }> {
+  const out: Array<{ x: number; y: number }> = [];
+  for (let i = 0; i + 1 < route.length; i++) {
+    const a = route[i];
+    const b = route[i + 1];
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
+    const n = Math.max(1, Math.floor(len / step));
+    for (let k = 0; k < n; k++) {
+      const t = k / n;
+      out.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+    }
+  }
+  if (route.length > 0) out.push(route[route.length - 1]);
+  return out;
+}
+
 const HOUSE_COLORS = ['#c4a85c', '#5e84a3', '#c8c3b6', '#698f70', '#b5745a'];
 
 export const CITY_ZONE_RADIUS = 800;
@@ -175,6 +307,17 @@ export function generateBrazilianMap(playerSide: 'west' | 'east'): GeneratedMapD
         hp: 340,
         maxHp: 340,
         respawnTimer: 0,
+        route: [],
+        routeIdx: 0,
+        held: false,
+        blockX: null,
+        blockY: null,
+        escortPower: 0,
+        interdictPower: 0,
+        underAttackTimer: 0,
+        lastHp: 340,
+        attackWarnCooldown: 0,
+        heldWarned: false,
       },
     },
     {
@@ -196,6 +339,17 @@ export function generateBrazilianMap(playerSide: 'west' | 'east'): GeneratedMapD
         hp: 340,
         maxHp: 340,
         respawnTimer: 0,
+        route: [],
+        routeIdx: 0,
+        held: false,
+        blockX: null,
+        blockY: null,
+        escortPower: 0,
+        interdictPower: 0,
+        underAttackTimer: 0,
+        lastHp: 340,
+        attackWarnCooldown: 0,
+        heldWarned: false,
       },
     },
     {
@@ -217,6 +371,17 @@ export function generateBrazilianMap(playerSide: 'west' | 'east'): GeneratedMapD
         hp: 340,
         maxHp: 340,
         respawnTimer: 0,
+        route: [],
+        routeIdx: 0,
+        held: false,
+        blockX: null,
+        blockY: null,
+        escortPower: 0,
+        interdictPower: 0,
+        underAttackTimer: 0,
+        lastHp: 340,
+        attackWarnCooldown: 0,
+        heldWarned: false,
       },
     },
   ];

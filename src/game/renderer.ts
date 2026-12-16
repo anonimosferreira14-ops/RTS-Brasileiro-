@@ -1266,6 +1266,66 @@ export class RTSRenderer {
       ctx.restore();
     }
 
+    // 4d. Rodada 2: supply routes on the road network. The player's FOB
+    // line is always drawn (dashed olive, amber held, red cut) with an X
+    // where the interdicting force sits; a loaded player farm convoy shows
+    // its road too. Enemy routes only where the truck itself is visible.
+    {
+      const drawRoute = (
+        route: Array<{ x: number; y: number }>,
+        state: 'open' | 'held' | 'cut',
+        blockX: number | null,
+        blockY: number | null
+      ) => {
+        if (route.length < 2) return;
+        ctx.save();
+        ctx.strokeStyle =
+          state === 'cut' ? 'rgba(224,90,72,0.85)' : state === 'held' ? 'rgba(229,193,88,0.8)' : 'rgba(168,184,120,0.5)';
+        ctx.lineWidth = state === 'open' ? 2 : 2.6;
+        ctx.setLineDash([9, 7]);
+        ctx.lineDashOffset = -(engine.time * 22) % 16;
+        ctx.beginPath();
+        ctx.moveTo(route[0].x, route[0].y);
+        for (const pt of route.slice(1)) ctx.lineTo(pt.x, pt.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        if (blockX !== null && blockY !== null && state !== 'open') {
+          const pulse = 11 + Math.sin(engine.time * 5) * 2.5;
+          ctx.strokeStyle = 'rgba(240,110,90,0.95)';
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.moveTo(blockX - pulse, blockY - pulse);
+          ctx.lineTo(blockX + pulse, blockY + pulse);
+          ctx.moveTo(blockX + pulse, blockY - pulse);
+          ctx.lineTo(blockX - pulse, blockY + pulse);
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.arc(blockX, blockY, pulse + 7, 0, Math.PI * 2);
+          ctx.strokeStyle = 'rgba(240,110,90,0.45)';
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+        }
+        ctx.restore();
+      };
+      for (const b of engine.buildings) {
+        if (b.kind !== 'base_avancada' || !b.fobSupply || b.progress < 100) continue;
+        const fs = b.fobSupply;
+        const mine = b.team === 'player';
+        if (!mine && !(fs.truckState !== 'destroyed' && engine.isVisibleTo('player', fs.truckX, fs.truckY))) continue;
+        drawRoute(
+          fs.route,
+          fs.supplyCut ? 'cut' : fs.held ? 'held' : 'open',
+          mine || (fs.blockX !== null && engine.isVisibleTo('player', fs.blockX, fs.blockY ?? b.y)) ? fs.blockX : null,
+          fs.blockY
+        );
+      }
+      for (const farm of engine.farms) {
+        const t = farm.truck;
+        if (farm.ownerTeam !== 'player' || t.state !== 'to_base' || t.cargo <= 0) continue;
+        drawRoute(t.route, t.held ? 'held' : t.underAttackTimer > 0 ? 'cut' : 'open', t.blockX, t.blockY);
+      }
+    }
+
     // 5. Farms (Harvesters + Convoy Trucks)
     for (const farm of engine.farms) {
       if (inView(farm.x, farm.y, 200)) {
@@ -1302,6 +1362,7 @@ export class RTSRenderer {
             night: nightFactor,
             time: engine.time,
             ownerColor: farm.ownerTeam === 'player' ? '#4a729c' : farm.ownerTeam === 'enemy' ? '#9c3e3a' : '#a87028',
+            alert: farm.truck.underAttackTimer > 0 ? 'attack' : farm.truck.held ? 'held' : null,
           }
         );
       }
@@ -1333,6 +1394,8 @@ export class RTSRenderer {
             night: nightFactor,
             time: engine.time,
             ownerColor: b.team === 'player' ? '#4a729c' : '#9c3e3a',
+            alert: fs.underAttackTimer > 0 ? 'attack' : fs.held ? 'held' : null,
+            fuelRatio: fs.cargo > 0 ? fs.cargoFuel / fs.cargo : 0,
           }
         );
       }
@@ -2032,7 +2095,7 @@ export class RTSRenderer {
     maxCargo: number,
     hp: number,
     maxHp: number,
-    env: { moving: boolean; wet: number; night: number; time: number; ownerColor: string }
+    env: { moving: boolean; wet: number; night: number; time: number; ownerColor: string; alert?: 'attack' | 'held' | null; fuelRatio?: number }
   ) {
     const detail = this.currentZoom >= 0.42;
     ctx.save();
@@ -2131,6 +2194,23 @@ export class RTSRenderer {
       // Tarp strap over the load
       ctx.fillStyle = 'rgba(62, 68, 50, 0.85)';
       ctx.fillRect(-21.4, -2.2, 25.8 * fillRatio, 4.4);
+      // Fuel drums read differently from ammo crates (Rodada 2 cargo split)
+      const drums = Math.round((env.fuelRatio ?? 0) * 4);
+      for (let dI = 0; dI < drums; dI++) {
+        const ddx = -17.5 + dI * 6.6;
+        const ddy = dI % 2 === 0 ? -4.6 : 4.6;
+        ctx.fillStyle = '#3f5a66';
+        ctx.strokeStyle = 'rgba(10,14,16,0.75)';
+        ctx.lineWidth = 0.9;
+        ctx.beginPath();
+        ctx.arc(ddx, ddy, 3.1, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#7fa3b0';
+        ctx.beginPath();
+        ctx.arc(ddx - 0.8, ddy - 0.8, 1.1, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
     // Owner stripe along the bed + tailgate lights
     ctx.fillStyle = env.ownerColor;
@@ -2194,6 +2274,27 @@ export class RTSRenderer {
       ctx.restore();
     }
     if (hp < maxHp) this.drawMiniBar(ctx, x, y - 24, 36, hpRatio, '#d4af45');
+    if (env.alert) {
+      const bob = Math.sin(env.time * 6) * 2;
+      const ay = y - 44 + bob;
+      ctx.save();
+      ctx.fillStyle = env.alert === 'attack' ? 'rgba(160,42,32,0.95)' : 'rgba(150,110,20,0.95)';
+      ctx.strokeStyle = 'rgba(255,240,210,0.9)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(x, ay - 9);
+      ctx.lineTo(x + 9, ay + 7);
+      ctx.lineTo(x - 9, ay + 7);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#fff4dc';
+      ctx.font = 'bold 11px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('!', x, ay + 2.5);
+      ctx.restore();
+    }
   }
 
 
@@ -4418,15 +4519,21 @@ export class RTSRenderer {
 
           if (b.fobSupply) {
             const ammoRatio = Math.max(0, Math.min(1, b.fobSupply.fobAmmo / b.fobSupply.maxFobAmmo));
-            this.drawMiniBar(ctx, 0, -b.height * 0.5 - 9, b.width * 0.76, ammoRatio, b.fobSupply.supplyCut ? '#b85042' : '#c9a646');
+            const fuelRatio = Math.max(0, Math.min(1, b.fobSupply.fobFuel / b.fobSupply.maxFobFuel));
+            this.drawMiniBar(ctx, 0, -b.height * 0.5 - 13, b.width * 0.76, ammoRatio, b.fobSupply.supplyCut ? '#b85042' : '#c9a646');
+            this.drawMiniBar(ctx, 0, -b.height * 0.5 - 8, b.width * 0.76, fuelRatio, b.fobSupply.supplyCut ? '#8a4a42' : '#4e8a96');
             if (b.fobSupply.supplyCut) {
               ctx.fillStyle = 'rgba(116, 36, 30, 0.92)';
-              ctx.fillRect(-35, -b.height * 0.5 - 23, 70, 12);
+              ctx.fillRect(-42, -b.height * 0.5 - 28, 84, 12);
               ctx.fillStyle = '#f5deda';
               ctx.font = 'bold 8px "JetBrains Mono", monospace';
               ctx.textAlign = 'center';
               ctx.textBaseline = 'middle';
-              ctx.fillText('LINHA CORTADA', 0, -b.height * 0.5 - 17);
+              ctx.fillText(
+                `FOB ISOLADA ${Math.round(b.fobSupply.fobAmmo)}%`,
+                0,
+                -b.height * 0.5 - 22
+              );
             }
           }
         }

@@ -139,6 +139,25 @@ export function GameHUD({
   const floodedPrefab = engine.buildings.filter(
     (b) => b.team === 'player' && b.kind === 'trincheira' && (b.flood ?? 0) >= 0.55
   );
+  // Rodada 2 logistics alerts: convoy under fire, convoy held by a blocked
+  // road, isolated FOB living off draining stock. Click jumps the camera.
+  const convoysUnderAttack = [
+    ...playerFobs
+      .filter((f) => f.fobSupply && f.fobSupply.underAttackTimer > 0)
+      .map((f) => ({ x: f.fobSupply!.truckX, y: f.fobSupply!.truckY, label: 'COMBOIO DA FOB SOB ATAQUE', cargo: Math.round(f.fobSupply!.cargo) })),
+    ...engine.farms
+      .filter((f) => f.ownerTeam === 'player' && f.truck.underAttackTimer > 0)
+      .map((f) => ({ x: f.truck.x, y: f.truck.y, label: 'COMBOIO DA FAZENDA SOB ATAQUE', cargo: Math.round(f.truck.cargo) })),
+  ];
+  const convoysHeld = [
+    ...playerFobs
+      .filter((f) => f.fobSupply && f.fobSupply.held)
+      .map((f) => ({ x: f.fobSupply!.truckX, y: f.fobSupply!.truckY, label: 'COMBOIO PARADO · ESTRADA BLOQUEADA' })),
+    ...engine.farms
+      .filter((f) => f.ownerTeam === 'player' && f.truck.held)
+      .map((f) => ({ x: f.truck.x, y: f.truck.y, label: 'COMBOIO PARADO · ESTRADA BLOQUEADA' })),
+  ];
+  const isolatedFobs = playerFobs.filter((f) => f.fobSupply?.supplyCut);
 
   const squadUsage = engine.getTeamSquadUsage('player');
   const activeBuilds = engine.buildings.filter((b) => b.team === 'player' && b.progress < 100);
@@ -519,16 +538,25 @@ export function GameHUD({
                   }
                 >
                   {playerFobs.some((f) => f.fobSupply?.supplyCut)
-                    ? 'FOB: LINHA CORTADA'
+                    ? `FOB ISOLADA · Mun ${Math.round(Math.min(...playerFobs.map((f) => f.fobSupply?.fobAmmo ?? 0)))}% · Comb ${Math.round(
+                        Math.min(...playerFobs.map((f) => f.fobSupply?.fobFuel ?? 0))
+                      )}`
                     : `FOB Mun ${Math.round(
                         playerFobs.reduce((sum, f) => sum + (f.fobSupply?.fobAmmo ?? 0), 0) / playerFobs.length
-                      )}%`}
+                      )}% · Comb ${Math.round(
+                        playerFobs.reduce((sum, f) => sum + (f.fobSupply?.fobFuel ?? 0), 0) / playerFobs.length
+                      )}`}
                 </span>
               </>
             )}
           </div>
 
-          {(dryTurrets.length > 0 || lowTurrets.length > 0 || floodedTrenches.length + floodedPrefab.length > 0) && (
+          {(dryTurrets.length > 0 ||
+            lowTurrets.length > 0 ||
+            floodedTrenches.length + floodedPrefab.length > 0 ||
+            convoysUnderAttack.length > 0 ||
+            convoysHeld.length > 0 ||
+            isolatedFobs.length > 0) && (
             <div className="flex flex-wrap items-center justify-center gap-1.5">
               {dryTurrets.length > 0 && (
                 <button
@@ -562,6 +590,37 @@ export function GameHUD({
                   {floodedTrenches.length + floodedPrefab.length > 1
                     ? ` ×${floodedTrenches.length + floodedPrefab.length}`
                     : ''}
+                </button>
+              )}
+              {convoysUnderAttack.length > 0 && (
+                <button
+                  onClick={() => onJumpCamera(convoysUnderAttack[0].x, convoysUnderAttack[0].y)}
+                  title="Comboio levando fogo com carga a bordo. Clique para ir até ele e mandar escolta."
+                  className="bg-red-950/90 border border-red-300/70 px-2.5 py-0.5 text-[11px] font-mono-num font-bold text-red-100 cursor-pointer hover:border-red-200 animate-pulse"
+                >
+                  {convoysUnderAttack[0].label} · CARGA {convoysUnderAttack[0].cargo}
+                  {convoysUnderAttack.length > 1 ? ` ×${convoysUnderAttack.length}` : ''}
+                </button>
+              )}
+              {convoysHeld.length > 0 && convoysUnderAttack.length === 0 && (
+                <button
+                  onClick={() => onJumpCamera(convoysHeld[0].x, convoysHeld[0].y)}
+                  title="Força inimiga na estrada maior que a escolta: o motorista parou. Limpe a rota (X vermelho) ou reforce a escolta junto ao comboio."
+                  className="bg-amber-950/90 border border-amber-300/60 px-2.5 py-0.5 text-[11px] font-mono-num font-bold text-amber-100 cursor-pointer hover:border-amber-200"
+                >
+                  {convoysHeld[0].label}
+                  {convoysHeld.length > 1 ? ` ×${convoysHeld.length}` : ''}
+                </button>
+              )}
+              {isolatedFobs.length > 0 && (
+                <button
+                  onClick={() => onJumpCamera(isolatedFobs[0].x, isolatedFobs[0].y)}
+                  title="FOB sem linha de suprimento: estoque de munição e combustível drenando. Reabra a rota do comboio (linha tracejada) antes de secar."
+                  className="bg-red-950/88 border border-red-400/60 px-2.5 py-0.5 text-[11px] font-mono-num font-bold text-red-100 cursor-pointer hover:border-red-300"
+                >
+                  FOB ISOLADA · MUN {Math.round(isolatedFobs[0].fobSupply?.fobAmmo ?? 0)}% · COMB{' '}
+                  {Math.round(isolatedFobs[0].fobSupply?.fobFuel ?? 0)}
+                  {isolatedFobs.length > 1 ? ` ×${isolatedFobs.length}` : ''}
                 </button>
               )}
             </div>
@@ -1169,9 +1228,21 @@ export function GameHUD({
                     selectedBuildings[0].fobSupply.supplyCut ? 'text-[#e07b72]' : 'text-[#d4c486]'
                   }`}
                 >
-                  {selectedBuildings[0].fobSupply.supplyCut
-                    ? 'Linha de comboio cortada'
-                    : `Munição ${Math.round(selectedBuildings[0].fobSupply.fobAmmo)}%`}
+                  {`Estoque Mun ${Math.round(selectedBuildings[0].fobSupply.fobAmmo)}% · Comb ${Math.round(
+                    selectedBuildings[0].fobSupply.fobFuel
+                  )}/${selectedBuildings[0].fobSupply.maxFobFuel} · ${
+                    selectedBuildings[0].fobSupply.supplyCut
+                      ? selectedBuildings[0].fobSupply.cutReason === 'interdicted'
+                        ? 'ISOLADA: inimigo na rota — estoque drenando'
+                        : selectedBuildings[0].fobSupply.cutReason === 'truck_destroyed'
+                        ? 'ISOLADA: comboio destruído — reposição a caminho'
+                        : 'ISOLADA: sem Galpão/HQ'
+                      : selectedBuildings[0].fobSupply.truckState === 'to_fob'
+                      ? `comboio a caminho (carga ${Math.round(selectedBuildings[0].fobSupply.cargo)})`
+                      : selectedBuildings[0].fobSupply.waitingStock
+                      ? 'comboio aguardando estoque no Galpão/HQ'
+                      : 'linha aberta'
+                  }`}
                 </span>
               )}
               {(selectedBuildings[0].kind === 'quartel' || selectedBuildings[0].kind === 'oficina') && (
@@ -1249,7 +1320,7 @@ export function GameHUD({
             <strong className="text-white">Progressão:</strong> Quartel (200 Sup) → Fábrica de Munição (250 Sup) → Oficina Blindada (300 Sup). Segurar o Centro B dá +30% por entrega.
           </p>
           <p className="text-white/80 leading-relaxed">
-            <strong className="text-white">Logística:</strong> munição não regenera sozinha — esquadrão sem munição não atira; reabasteça perto de Galpão, Quartel, Fábrica ou FOB abastecida. Posto MG (240 tiros) e Bateria AA (24 mísseis) também têm munição finita: secos, não atiram e ficam vulneráveis; reabastecem devagar perto dessas estruturas, de comboio ao lado ou com infantaria/engenharia junto ao posto (eles cedem da própria munição, guardando reserva) — o reabastecimento NÃO acompanha o fogo contínuo: atirando sem parar, a munição do posto cai mesmo com infantaria ao lado. Blindado sem combustível anda em marcha lenta e reabastece no HQ, Oficina ou Galpão, consumindo o estoque de combustível.
+            <strong className="text-white">Logística:</strong> munição não regenera sozinha — esquadrão sem munição não atira; reabasteça perto de Galpão, Quartel, Fábrica ou FOB abastecida. Posto MG (240 tiros) e Bateria AA (24 mísseis) também têm munição finita: secos, não atiram e ficam vulneráveis; reabastecem devagar perto dessas estruturas, de comboio ao lado ou com infantaria/engenharia junto ao posto (eles cedem da própria munição, guardando reserva) — o reabastecimento NÃO acompanha o fogo contínuo: atirando sem parar, a munição do posto cai mesmo com infantaria ao lado. Blindado sem combustível anda em marcha lenta e reabastece no HQ, Oficina, Galpão ou numa FOB com estoque de combustível. Comboios andam pela estrada (linha tracejada): inimigo sentado na rota, mais forte que a escolta junto ao comboio/bloqueio, corta a linha — o motorista para, a FOB fica isolada e o estoque de munição/combustível drena até secar. Escolte o comboio com tropa perto dele para manter a estrada aberta; comboio destruído perde a carga paga e atrasa a economia.
           </p>
           <p className="text-white/80 leading-relaxed">
             <strong className="text-white">Tickets:</strong> segurar menos pontos A/B/C sangra tickets por minuto (o número vermelho ao lado dos tickets); cada soldado morto custa 0,5 ticket e cada blindado perdido, 3 — preservar a tropa também ganha a partida.

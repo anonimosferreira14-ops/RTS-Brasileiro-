@@ -313,6 +313,8 @@ export interface VehicleWreck {
   maxAge: number;
 }
 
+export type SupplyCutReason = 'none' | 'interdicted' | 'truck_destroyed' | 'no_hub';
+
 export interface FobSupplyState {
   truckX: number;
   truckY: number;
@@ -320,13 +322,38 @@ export interface FobSupplyState {
   truckHp: number;
   truckMaxHp: number;
   truckState: 'at_city' | 'to_fob' | 'unloading' | 'to_city' | 'destroyed';
-  cargo: number;
+  cargo: number; // cargoAmmo + cargoFuel, kept for renderer/turret feeding
+  cargoAmmo: number;
+  cargoFuel: number;
   maxCargo: number;
   respawnTimer: number;
   fobAmmo: number;
   maxFobAmmo: number;
+  fobFuel: number;
+  maxFobFuel: number;
   supplyCut: boolean;
+  cutReason: SupplyCutReason;
   cutTimer: number;
+  // Rodada 2: physical, cuttable logistics. The truck follows the road
+  // route hub<->FOB; a hostile force sitting on that route (stronger than
+  // the escort near it) interdicts the line and the driver holds position
+  // instead of driving into the ambush.
+  route: Array<{ x: number; y: number }>; // hub -> FOB road route (display + interdiction)
+  routeIdx: number; // waypoint the truck is currently driving to
+  routeDest: 'fob' | 'hub' | null;
+  held: boolean; // stopped because the road ahead is blocked/ambushed
+  blockX: number | null; // where the interdicting force sits on the route
+  blockY: number | null;
+  escortPower: number; // friendly combat power near route/truck
+  interdictPower: number; // hostile combat power near route/truck
+  interdictTimer: number; // sustained-interdiction hysteresis
+  clearTimer: number;
+  underAttackTimer: number; // >0 while taking fire (HUD/minimap alert)
+  lastTruckHp: number;
+  attackWarnCooldown: number;
+  heldWarned: boolean;
+  waitingStock: boolean; // at hub, cannot afford a worthwhile load yet
+  loadWaitTimer: number;
 }
 
 export interface Building {
@@ -432,6 +459,18 @@ export interface FarmSite {
     hp: number;
     maxHp: number;
     respawnTimer: number;
+    // Rodada 2: road route + ambush hold, same rules as the FOB convoy.
+    route: Array<{ x: number; y: number }>;
+    routeIdx: number;
+    held: boolean;
+    blockX: number | null;
+    blockY: number | null;
+    escortPower: number;
+    interdictPower: number;
+    underAttackTimer: number;
+    lastHp: number;
+    attackWarnCooldown: number;
+    heldWarned: boolean;
   };
 }
 
