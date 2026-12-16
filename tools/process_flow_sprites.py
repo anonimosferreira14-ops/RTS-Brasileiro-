@@ -454,6 +454,53 @@ BATCH3_INFANTRY_C = {
 }
 
 
+# Lote 4 Flow 16/12: predios da base com destruicao + trincheira.
+# Cada folha vira predios/<nome>-dano_sudeste.png com 3 celulas
+# (intacto, danificado, destruido); linhas duplicadas usam a de cima.
+BATCH4_BUILDINGS = [
+    ('Vehicle_factory_destruction_stat__91f7d637.png', 'oficina', 1),
+    ('Aerodrome_in_three_destruction_s__0ca553e9.png', 'aerodromo', 2),
+    ('Concrete_command_building_2_states_ac612c20.png', 'qg-brasil', 1),
+    ('Farm_shed_in_three_states_f31ca580.jpg', 'celeiro', 1),
+    ('Campo_de_hospital_destru_do_91eb4596.jpg', 'hospital', 1),
+    ('Munition_factory_sprite_progression_2659c6d6.jpg', 'fabrica-municao', 1),
+    ('Fuel_tanks_3_states_sprite_1d4d4cc5.jpg', 'combustivel', 2),
+    ('2D_warehouse_sprite_three_states_cbfb8174.jpg', 'deposito', 2),
+    ('Checkpoint_building_sprite_states_2e8e6e51.jpg', 'guarita', 1),
+    ('Radar_building_stages_2D_sprite_8935efd6.jpg', 'radar', 1),
+    ('Radio_tower_sprite_states_4f13e489.png', 'torre-radio', 1),
+    ('Farmhouse_in_three_damage_states_68e7b0f1.jpg', 'casa-fazenda', 2),
+]
+
+
+def process_batch4(keys):
+    for src, name, rows in BATCH4_BUILDINGS:
+        img = chroma_key(Image.open(os.path.join(SRC, src)))
+        cells = extract_grid(img, 3, rows)[:3]
+        keys.append(save(make_sheet(cells, 380, 340, common_scale=True),
+                         f'predios/{name}-dano_sudeste.png'))
+    # Trincheira: reta, curva, cruzamento, reta molhada, cruzamento
+    # alagado, perfil alagado (corte com agua ate a borda).
+    reta = grid_cells('Exibir_quatro_varia__es_de_trinc__bb8488fc.jpg')
+    tiles = extract_grid(chroma_key(Image.open(os.path.join(
+        SRC, '2D_isometric_game_trench_tiles_bfdc5080.jpg'))), 2, 2)
+    perfil = extract_grid(chroma_key(Image.open(os.path.join(
+        SRC, 'Trincheira_com_varia__es_de__gua_93b2a1e8.jpg'))), 4, 1)
+    cells = [reta[0], tiles[1], reta[2], reta[1], reta[3], perfil[2]]
+    keys.append(save(make_sheet(cells, 380, 300, common_scale=True),
+                     'predios/trincheira_sudeste.png'))
+
+    # Colheitadeira vermelha + retroescavadeira militar (2x2 cada:
+    # parada/colhendo/descarregando/destruida; parada/cavando/
+    # erguendo/despejando). Variantes ficam de reserva.
+    for src, rel in [
+        ('Red_agricultural_harvester_sprit__0c6d88dc.png', 'predios/colheitadeira_sudoeste.png'),
+        ('Military_backhoe_sprite_creation_c20473b5.png', 'predios/retroescavadeira_sudoeste.png'),
+    ]:
+        img = chroma_key(Image.open(os.path.join(SRC, src)))
+        keys.append(save(make_sheet(extract_grid(img, 2, 2), 380, 300, common_scale=True), rel))
+
+
 def save(img, rel):
     path = os.path.join(OUT, rel)
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -552,6 +599,8 @@ def main():
     keys.append(save(make_sheet(rebel, 260, 220, target_h=200),
                      'rebeldes/infantaria-a_sudeste.png'))
 
+    process_batch4(keys)
+
     # spriteData.ts com WebP base64 de TODAS as folhas em public/sprites
     # (scan, nao so as desta rodada: folha antiga nao pode sumir do embutido).
     keys = []
@@ -560,19 +609,9 @@ def main():
             if f.endswith('.png'):
                 keys.append(os.path.relpath(os.path.join(dirpath, f), OUT)[:-4])
     keys.sort()
-    lines = [
-        '/**',
-        ' * Folhas embutidas (bootstrap): o push via conector GitHub e so texto',
-        ' * UTF-8, entao PNG binario nao sobe por ele. Enquanto a folha nao for',
-        ' * enviada ao repo por fora (AI Studio / GitHub web), esta copia WebP',
-        ' * base64 garante o sprite no jogo. O loader tenta o arquivo em',
-        ' * public/sprites/ primeiro; o embutido e so fallback de carga.',
-        " * Chave: '<nacao>/<folha>_<direcao>'. Gerado por",
-        ' * tools/process_flow_sprites.py a partir do lote Flow de 16/12/2026.',
-        ' */',
-        'export const EMBEDDED_SHEETS: Record<string, string> = {',
-    ]
+    # Dois arquivos (A/B): um so estoura o limite de push do conector.
     total = 0
+    entries = []
     for key in keys:
         path = os.path.join(OUT, key + '.png')
         im = Image.open(path)
@@ -580,12 +619,22 @@ def main():
         im.save(buf, 'WEBP', quality=84, method=6)
         b64 = base64.b64encode(buf.getvalue()).decode()
         total += len(b64)
-        lines.append(f"  '{key}':")
-        lines.append(f"    'data:image/webp;base64,{b64}',")
-    lines.append('};')
-    lines.append('')
-    with open(os.path.join(ROOT, 'src', 'game', 'spriteData.ts'), 'w') as f:
-        f.write('\n'.join(lines))
+        entries.append((key, b64))
+    half = len(entries) // 2
+    for fname, const, part in [
+        ('spriteData.ts', 'EMBEDDED_SHEETS_A', entries[:half]),
+        ('spriteDataB.ts', 'EMBEDDED_SHEETS_B', entries[half:]),
+    ]:
+        lines = [
+            '// Gerado por tools/process_flow_sprites.py - nao editar a mao.',
+            f'export const {const}: Record<string, string> = {{',
+        ]
+        for key, b64 in part:
+            lines.append(f"  '{key}': 'data:image/webp;base64,{b64}',")
+        lines.append('};')
+        lines.append('')
+        with open(os.path.join(ROOT, 'src', 'game', fname), 'w') as f:
+            f.write('\n'.join(lines))
     print(f'{len(keys)} folhas, base64 total {total // 1024} KB')
 
 

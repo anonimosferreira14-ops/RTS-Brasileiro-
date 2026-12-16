@@ -54,7 +54,10 @@
  */
 
 import type { FactionId, SoldierRole } from './types';
-import { EMBEDDED_SHEETS } from './spriteData';
+import { EMBEDDED_SHEETS_A } from './spriteData';
+import { EMBEDDED_SHEETS_B } from './spriteDataB';
+
+const EMBEDDED_SHEETS: Record<string, string> = { ...EMBEDDED_SHEETS_A, ...EMBEDDED_SHEETS_B };
 
 export type SpriteDirection =
   | 'leste'
@@ -756,4 +759,72 @@ export function getLauncherSprite(
   if (!m || m.nation !== nationFolder(faction)) return null;
   const type = raised && m.types.includes(`${m.type}_erguido`) ? `${m.type}_erguido` : m.type;
   return sheetFrame(m.nation, 'lancadores', m.types, type, angle, 'center');
+}
+
+// Lote 4 Flow 16/12: prédios da base com destruição, trincheira,
+// colheitadeira e retroescavadeira. Estados: intacto >=65% HP,
+// danificado 30-65%, destruído <30% (ruína visual; prédio some em 0).
+const BASE_BUILDING_SHEETS: Record<string, string> = {
+  oficina: 'oficina-dano',
+  pista: 'aerodromo-dano',
+  heliponto: 'aerodromo-dano',
+  fazenda: 'celeiro-dano',
+  estacao_medica: 'hospital-dano',
+  fabrica_municao: 'fabrica-municao-dano',
+  galpao: 'deposito-dano',
+  posto_mg: 'guarita-dano',
+  base_avancada: 'combustivel-dano',
+};
+
+export function getBaseBuildingSprite(
+  kind: string,
+  faction: FactionId | 'rebel',
+  hpRatio: number
+): SpriteFrame | null {
+  // QG com bandeira do Brasil só p/ Brasil; radar/torre/casa-fazenda
+  // ficam guardados (sem kind próprio) — ver getStoredBuildingSprite.
+  const sheet = kind === 'hq' ? (faction === 'brasil' ? 'qg-brasil-dano' : null) : BASE_BUILDING_SHEETS[kind];
+  if (!sheet) return null;
+  const state = hpRatio >= 0.65 ? 'intacto' : hpRatio >= 0.3 ? 'danificado' : 'destruido';
+  return sheetFrame('predios', sheet, ['intacto', 'danificado', 'destruido'], state, Math.PI / 4, 'feet');
+}
+
+export function getStoredBuildingSprite(
+  name: 'radar' | 'torre-radio' | 'casa-fazenda' | 'combustivel',
+  hpRatio: number
+): SpriteFrame | null {
+  const state = hpRatio >= 0.65 ? 'intacto' : hpRatio >= 0.3 ? 'danificado' : 'destruido';
+  return sheetFrame('predios', `${name}-dano`, ['intacto', 'danificado', 'destruido'], state, Math.PI / 4, 'feet');
+}
+
+/** Tile de trincheira: reta/curva/cruzamento secos, reta molhada,
+ *  cruzamento alagado e perfil alagado. */
+export function getTrenchTileSprite(
+  tile: 'reta' | 'curva' | 'cruzamento' | 'reta_molhada' | 'cruzamento_alagado' | 'perfil_alagado'
+): SpriteFrame | null {
+  return sheetFrame(
+    'predios', 'trincheira',
+    ['reta', 'curva', 'cruzamento', 'reta_molhada', 'cruzamento_alagado', 'perfil_alagado'],
+    tile, Math.PI / 4, 'feet'
+  );
+}
+
+export function getHarvesterSprite(
+  state: 'parada' | 'colhendo' | 'descarregando' | 'destruida',
+  angle: number
+): SpriteFrame | null {
+  return sheetFrame(
+    'predios', 'colheitadeira',
+    ['parada', 'colhendo', 'descarregando', 'destruida'], state, angle, 'center'
+  );
+}
+
+export function getBackhoeSprite(
+  state: 'parada' | 'cavando' | 'erguendo' | 'despejando',
+  angle: number
+): SpriteFrame | null {
+  return sheetFrame(
+    'predios', 'retroescavadeira',
+    ['parada', 'cavando', 'erguendo', 'despejando'], state, angle, 'center'
+  );
 }

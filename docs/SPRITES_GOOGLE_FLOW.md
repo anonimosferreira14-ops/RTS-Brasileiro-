@@ -304,3 +304,41 @@ direções geradas; as outras 3 saem do espelho).
 - Faltas reais: lançador chinês (PHL) sem folha, direções além de
   sudeste/sudoeste para b/c e lançadores, rebelde nordeste novo e
   animação de cavar das outras nações.
+
+## Lote 4 integrado (16/12/2026)
+
+- Prédios da base com destruição (intacto ≥65% HP, danificado
+  30–65%, destruído <30% como ruína visual): oficina (fábrica de
+  veículos), pista/heliponto (aeródromo), QG Brasil (só Brasil;
+  outras nações seguem procedurais), fazenda (celeiro), estação
+  médica (hospital de campanha), fábrica de munição, galpão
+  (depósito), posto MG (guarita) e base avançada (tanques de
+  combustível). Radar e torre de rádio flanqueiam o QG brasileiro;
+  casa de fazenda vira variante de metade das casas urbanas.
+- Trincheira: tiles reta/curva/cruzamento, reta molhada e
+  cruzamento/perfil alagado ligados ao nível de alagamento do
+  segmento e às junções da rede.
+- Colheitadeira vermelha na fazenda: parada (neutra), colhendo
+  trigo, descarregando grão (estoque cheio); destruída guardada
+  (colheitadeira ainda não tem HP próprio).
+- Retroescavadeira militar camuflada: parada no pátio da oficina
+  e cavando/erguendo/despejando em ciclo no canteiro de trincheira
+  com trabalhador ativo.
+- Faltas reais: QG das outras nações, radar/torre como prédio
+  próprio, HP/destruição da colheitadeira e da retroescavadeira
+  como unidade.
+
+## Texturas de chão (16/12/2026)
+
+- Pipeline em `src/game/textures.ts`: quadrado gira 45° e achata a
+  altura pela metade (losango isométrico 2:1), pattern contínuo —
+  estrada e rio pintados com textura, sem peças de encaixe.
+- Grama pixel art recebida e aplicada sobre a base procedural
+  (relevo/luz seguem por baixo); estrela do Gemini fora do recorte
+  e bordas com blend p/ tile sem emenda.
+- Slots preparados p/ quando chegarem (public/textures/<slot>.png
+  + EMBEDDED_TEXTURES): grama-seca, terra-batida (estradas de
+  terra), lama, lavoura (campos da fazenda), asfalto (vias
+  pavimentadas) e agua-rio (canal do rio). Sem textura, procedural.
+- spriteData dividido em A/B (push do conector estourava com 74
+  folhas num arquivo só).

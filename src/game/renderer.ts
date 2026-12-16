@@ -25,9 +25,15 @@ import {
   getHouseDamageSprite,
   getMedicSprite,
   getSoldierSprite,
+  getBackhoeSprite,
+  getBaseBuildingSprite,
+  getHarvesterSprite,
   getLauncherSprite,
+  getStoredBuildingSprite,
+  getTrenchTileSprite,
   getVehicleSprite,
 } from './sprites';
+import { isoGroundPattern, whenGroundTexturesReady } from './textures';
 import {
   BRIDGES,
   getRiverCenterX,
@@ -218,6 +224,7 @@ export class RTSRenderer {
       if (nearHouse) this.houseFenceIds.add(p.id);
     }
     this.bakeTerrain(engine);
+    whenGroundTexturesReady(() => this.bakeTerrain(engine));
 
     this.fogCanvas = document.createElement('canvas');
     this.fogCanvas.width = FOG_COLS;
@@ -427,6 +434,18 @@ export class RTSRenderer {
       ctx.drawImage(noiseCanvas, 0, 0, WORLD_WIDTH, WORLD_HEIGHT);
     }
 
+    // Textura de grama pixel art em losango isométrico (45° + altura/2)
+    // sobre a base procedural, que segue dando relevo/luz por baixo.
+    const grassPattern = isoGroundPattern(ctx, 'grama', 300);
+    if (grassPattern) {
+      ctx.save();
+      ctx.globalAlpha = 0.5;
+      ctx.globalCompositeOperation = 'overlay';
+      ctx.fillStyle = grassPattern;
+      ctx.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+      ctx.restore();
+    }
+
     // Fine painted soil & pebble grain
     for (let i = 0; i < 12000; i++) {
       const gx = rand() * WORLD_WIDTH;
@@ -462,6 +481,11 @@ export class RTSRenderer {
       ctx.fillRect(farm.x - farm.width * 0.53, farm.y - farm.height * 0.53, farm.width * 1.06, farm.height * 1.06);
       ctx.fillStyle = '#423121';
       ctx.fillRect(farm.x - farm.width * 0.48, farm.y - farm.height * 0.48, farm.width * 0.96, farm.height * 0.96);
+      const cropPattern = isoGroundPattern(ctx, 'lavoura', 260);
+      if (cropPattern) {
+        ctx.fillStyle = cropPattern;
+        ctx.fillRect(farm.x - farm.width * 0.48, farm.y - farm.height * 0.48, farm.width * 0.96, farm.height * 0.96);
+      }
 
       for (let ry = farm.y - farm.height * 0.42; ry <= farm.y + farm.height * 0.42; ry += 14) {
         ctx.strokeStyle = '#536236';
@@ -548,6 +572,13 @@ export class RTSRenderer {
     riverStroke(0, RIVER_WIDTH + 22, '#463322'); // wet mud at the waterline
     riverStroke(0, RIVER_WIDTH, '#2e474a'); // shallow shelf
     riverStroke(0, RIVER_WIDTH * 0.8, '#274047');
+    const waterPattern = isoGroundPattern(ctx, 'agua-rio', 280);
+    if (waterPattern) {
+      ctx.save();
+      ctx.globalAlpha = 0.85;
+      riverStroke(0, RIVER_WIDTH * 0.86, waterPattern as unknown as string);
+      ctx.restore();
+    }
     riverStroke(-4, RIVER_WIDTH * 0.58, '#1f363e');
     riverStroke(-6, RIVER_WIDTH * 0.34, '#182f38'); // deep channel
     // Sunlit east shelf + shaded west cut bank
@@ -964,8 +995,11 @@ export class RTSRenderer {
         }
       }
 
-      // Road bed + lighter crown where traffic polishes the centre
-      ctx.strokeStyle = r.paved ? '#414446' : '#734d32';
+      // Road bed + lighter crown where traffic polishes the centre.
+      // Com textura (asfalto/terra batida), o leito é pintado em
+      // pattern contínuo — sem peças de encaixe.
+      const roadPattern = isoGroundPattern(ctx, r.paved ? 'asfalto' : 'terra-batida', 240);
+      ctx.strokeStyle = roadPattern ?? (r.paved ? '#414446' : '#734d32');
       ctx.lineWidth = r.width;
       roadLine(0);
       ctx.strokeStyle = r.paved ? 'rgba(150, 152, 148, 0.13)' : 'rgba(172, 132, 90, 0.2)';
@@ -1403,7 +1437,7 @@ export class RTSRenderer {
         ctx.textAlign = 'center';
         ctx.fillText(farm.name, farm.x, farm.y - farm.height * 0.5 - 13);
 
-        this.drawHarvester(ctx, farm.harvester.x, farm.harvester.y, farm.harvester.angle, engine.time, engine.groundWetness);
+        this.drawHarvester(ctx, farm.harvester.x, farm.harvester.y, farm.harvester.angle, engine.time, engine.groundWetness, farm.ownerTeam === 'neutral' ? 'parada' : farm.harvester.storedFood >= 72 ? 'descarregando' : 'colhendo');
       }
       if (
         farm.truck.state !== 'destroyed' &&
@@ -2065,8 +2099,21 @@ export class RTSRenderer {
     y: number,
     angle: number,
     time: number,
-    wet: number
+    wet: number,
+    state: 'parada' | 'colhendo' | 'descarregando' | 'destruida' = 'colhendo'
   ) {
+    const harvesterSprite = getHarvesterSprite(state, angle);
+    if (harvesterSprite) {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.fillStyle = 'rgba(10, 11, 8, 0.3)';
+      ctx.beginPath();
+      ctx.ellipse(6, 16, 46, 15, 0, 0, Math.PI * 2);
+      ctx.fill();
+      drawSpriteFrame(ctx, harvesterSprite, 0, 18, { width: 104 });
+      ctx.restore();
+      return;
+    }
     ctx.save();
     ctx.translate(x, y);
     ctx.rotate(angle);
@@ -2514,7 +2561,9 @@ export class RTSRenderer {
     if (roofAlpha === 1 && ub.kind !== 'praca' && ub.kind !== 'apartamento') {
       const hpRatioB = ub.hp / Math.max(1, ub.maxHp);
       const buildingSprite =
-        ub.kind === 'casa' && ub.damageState !== 'inteiro'
+        ub.kind === 'casa' && ub.id % 2 === 0
+          ? getStoredBuildingSprite('casa-fazenda', hpRatioB)
+          : ub.kind === 'casa' && ub.damageState !== 'inteiro'
           ? getHouseDamageSprite(
               ub.damageState === 'ruina' ? 'ruina' : hpRatioB < 0.35 ? 'fogo' : 'danificado'
             )
@@ -4814,6 +4863,29 @@ export class RTSRenderer {
               );
             }
           }
+        }
+      }
+
+      // Predio da base do Flow por estado de HP (lote 4); quartel ja
+      // tem folha propria e trincheira tem tile. Sem folha: procedural.
+      if (b.kind !== 'quartel') {
+        const baseSprite = getBaseBuildingSprite(b.kind, faction, b.hp / Math.max(1, b.maxHp));
+        if (baseSprite) {
+          drawSpriteFrame(ctx, baseSprite, 0, b.height * 0.5 + 8, {
+            height: Math.max(64, b.height * 1.5),
+          });
+        }
+        // Retroescavadeira parada no patio da oficina (engenharia).
+        if (b.kind === 'oficina') {
+          const backhoe = getBackhoeSprite('parada', Math.PI * 0.75);
+          if (backhoe) drawSpriteFrame(ctx, backhoe, b.width * 0.52, b.height * 0.52, { width: 74 });
+        }
+        // Radar + torre de radio guardam o QG brasileiro.
+        if (b.kind === 'hq' && faction === 'brasil') {
+          const radar = getStoredBuildingSprite('radar', b.hp / Math.max(1, b.maxHp));
+          if (radar) drawSpriteFrame(ctx, radar, -b.width * 0.62, b.height * 0.5 + 6, { height: 92 });
+          const tower = getStoredBuildingSprite('torre-radio', b.hp / Math.max(1, b.maxHp));
+          if (tower) drawSpriteFrame(ctx, tower, b.width * 0.62, b.height * 0.5 + 6, { height: 118 });
         }
       }
 
@@ -9884,6 +9956,11 @@ export class RTSRenderer {
         ctx.beginPath();
         ctx.ellipse(jx, jy + 2, 15, 11, 0, 0.15 * Math.PI, 0.85 * Math.PI);
         ctx.stroke();
+        const junctionFlood = Math.max(seg.flood, other.flood);
+        const junctionTile = getTrenchTileSprite(
+          junctionFlood >= 0.45 ? 'cruzamento_alagado' : junctionFlood >= 0.12 ? 'reta_molhada' : 'cruzamento'
+        );
+        if (junctionTile) drawSpriteFrame(ctx, junctionTile, jx, jy + 20, { width: 92 });
         if (seg.flood > 0.05 || other.flood > 0.05) {
           ctx.fillStyle = `rgba(74, 102, 108, ${0.3 + 0.45 * Math.max(seg.flood, other.flood)})`;
           ctx.beginPath();
@@ -10328,7 +10405,30 @@ export class RTSRenderer {
     if (seg.flood > 0.03) this.drawTrenchFlood(ctx, seg, engine);
     ctx.restore();
 
+    // Tile Flow no meio do segmento pronto: seca/molhada/alagada.
+    if (seg.progress >= 100) {
+      const tile = getTrenchTileSprite(
+        seg.flood >= 0.45 ? 'cruzamento_alagado' : seg.flood >= 0.12 ? 'reta_molhada' : 'reta'
+      );
+      if (tile) {
+        ctx.save();
+        ctx.globalAlpha = 0.92;
+        drawSpriteFrame(ctx, tile, mx, my + 22, { width: 96 });
+        ctx.restore();
+      }
+    }
+
     if (seg.progress < 100) {
+      // Retroescavadeira da engenharia cavando no canteiro (ciclo
+      // cavando -> erguendo -> despejando) enquanto ha trabalhador.
+      if (seg.activeWorkers > 0) {
+        const cycle = ['cavando', 'erguendo', 'despejando'] as const;
+        const backhoe = getBackhoeSprite(
+          cycle[Math.floor(engine.time * 0.9 + seg.id) % 3],
+          angle + Math.PI
+        );
+        if (backhoe) drawSpriteFrame(ctx, backhoe, mx + 34, my + 26, { width: 92 });
+      }
       const pct = Math.max(0, Math.min(100, seg.progress));
       this.drawMiniBar(ctx, mx, my + 24, Math.min(90, seg.length * 0.65), pct / 100, seg.underFirePaused ? '#b85042' : '#c28b30');
       ctx.fillStyle = 'rgba(22, 26, 20, 0.9)';
