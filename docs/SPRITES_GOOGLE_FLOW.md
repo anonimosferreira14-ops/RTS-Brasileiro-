@@ -1,0 +1,254 @@
+# Sprites Google Flow / Nano Banana — Fronteira Verde-Oliva
+
+Pipeline ligado no jogo (`src/game/sprites.ts`): folha que existir em
+`public/sprites/` é usada automaticamente; folha que faltar ou falhar
+cai no desenho procedural atual, sem quebrar nada. Você gera, salva com
+o nome exato da lista, e o jogo passa a usar.
+
+## Regras de ouro (valem para toda folha)
+
+1. **Fundo magenta sólido `#FF00FF`** (ou PNG transparente, se o Flow
+   entregar). Magenta é melhor que verde: verde briga com uniforme e
+   ghillie. O jogo remove o fundo em runtime (feather + descontaminação);
+   folha já limpa/transparente também entra direto.
+2. **Sem base, sem chão, sem sombra projetada, sem texto, sem marca
+   d'água.** Sombra o jogo desenha (sol de noroeste, sombra p/ sudeste).
+3. **Vista isométrica 3/4 de cima** (câmera alta, ~50°), **luz vindo do
+   canto superior esquerdo (noroeste)** em todas as folhas.
+4. **Mesma altura para todos** na folha, **pés na mesma linha**, corpo
+   inteiro (capacete à bota), espaçamento igual, ninguém cortado nem
+   encostando no vizinho (cano de fuzil invadindo a célula do lado
+   atrapalha o recorte — a primeira folha BR precisou de limpeza).
+5. **Direção sudeste primeiro.** Com só o sudeste, o jogo já usa o
+   sprite em todas as direções (espelha p/ sudoeste/oeste/noroeste e
+   reaproveita nas demais). Depois gere, nesta ordem: **leste, sul,
+   nordeste, norte**. Oeste/sudoeste/noroeste **não precisa gerar**:
+   o jogo espelha. Por isso: nada de texto legível no uniforme/veículo
+   (o espelho inverte).
+6. Formato: PNG, o maior que o Flow der (2K). Nome do arquivo exato,
+   minúsculo, sem acento.
+
+## Convenção de nomes
+
+```
+public/sprites/<nacao>/<folha>_<direcao>.png
+nacao:   brasil | eua | russia | china | rebeldes
+direcao: sudeste | leste | sul | nordeste | norte   (oeste/sudoeste/noroeste = espelho)
+folha:   infantaria-a | infantaria-b | infantaria-c | veiculos
+```
+
+Ordem fixa das células (esquerda → direita) — **é contrato, não mude**:
+
+| Folha | Células |
+|---|---|
+| `infantaria-a` | fuzileiro, mg, sniper, medico, engenheiro |
+| `infantaria-b` | rocket (AT), granadeiro, morteiro, manpads (AA) |
+| `infantaria-c` | comandante, fpv (operador de drone), suprimento (logística) |
+| `rebeldes/infantaria-a` | rebelde AK, rebelde RPG, rebelde AA, milícia, fpv |
+| `brasil/veiculos` | Guarani 6x6, Guaicurus 4x4, Centauro II 8x8, Leopard 1A5 |
+| `eua/veiculos` | Stryker 8x8, Humvee, M2 Bradley, M1A2 Abrams |
+| `russia/veiculos` | BTR-82A, Tigr 4x4, Msta-S (artilharia), T-90 |
+| `china/veiculos` | ZBL-08 8x8, Dongfeng EQ2050, PLZ-05 (artilharia), Type 99 |
+| `rebeldes/veiculos` | 1 célula só: picape technical com metralhadora |
+
+Arquivo avulso por tipo também funciona e tem prioridade sobre a folha
+(ex.: `brasil/sniper_sudeste.png`, `brasil/guarani_sudeste.png`), se um
+dia quiser refazer um boneco só em qualidade maior.
+
+**Já no jogo:** `public/sprites/brasil/infantaria-a_sudeste.png` — a sua
+folha dos 5 brasileiros, magenta recortado, estrela do Gemini removida,
+pés alinhados. Esses 5 tipos brasileiros já aparecem com sprite; todo o
+resto segue procedural até a folha existir. Como o push pelo conector
+GitHub é só texto, essa folha também vai embutida em base64
+(`src/game/spriteData.ts`) para funcionar no AI Studio mesmo antes de o
+PNG subir ao repo; o loader prefere o arquivo quando ele existir. Para
+as próximas folhas, salve o PNG na pasta e suba pelo AI Studio/GitHub —
+ou peça para embutir igual.
+
+## Bloco de estilo (cole no começo de todo prompt)
+
+```
+Modern military RTS game sprite sheet, detailed pixel-art style with clean
+dark outlines, isometric three-quarter top-down view (camera high, about
+50 degrees), light coming from the upper-left (northwest), figures lit
+from the northwest with soft self-shading. Solid flat magenta background
+#FF00FF, completely uniform. No ground, no base, no cast shadow, no text,
+no watermark, no extra characters. All figures the same height, feet
+aligned on the same baseline, full body head to boots, evenly spaced in
+one horizontal row, nothing cropped, weapons not touching the neighbour.
+```
+
+## Frase de direção (troque só isto entre direções)
+
+| Direção | Frase |
+|---|---|
+| sudeste | `All figures facing toward the bottom-right corner (southeast), three-quarter front view, face and chest visible, weapons pointing bottom-right.` |
+| leste | `All figures facing right (east), side profile view from slightly above, weapons pointing right.` |
+| sul | `All figures facing the camera (south), front view from slightly above, weapons pointing toward the bottom of the image.` |
+| nordeste | `All figures facing toward the top-right corner (northeast), three-quarter back view, back and backpack visible, face not visible, weapons pointing top-right.` |
+| norte | `All figures facing away from the camera (north), back view from slightly above, backpacks visible, face not visible.` |
+
+Para veículo, troque "figures" por "vehicles" e "weapons" por
+"turrets and barrels aligned with the hull, pointing the same way".
+
+## Prompts prontos — SUDESTE (gere nesta ordem)
+
+### 1. Brasil — infantaria-b (a folha `a` já existe)
+Arquivo: `public/sprites/brasil/infantaria-b_sudeste.png`
+```
+[bloco de estilo] [frase sudeste]
+Four Brazilian Army soldiers in green jungle camouflage, olive helmets
+with camo cover, plate carriers, backpacks, Brazilian flag patch on the
+shoulder. From left to right: 1) anti-tank soldier carrying an AT4 rocket
+launcher on his shoulder and an IA2 rifle; 2) grenadier with an IA2 rifle
+with underbarrel grenade launcher and bandolier of 40mm grenades;
+3) mortar soldier carrying a mortar tube on his back and mortar shells in
+a crate; 4) MANPADS soldier with an Igla anti-air missile launcher tube
+on his shoulder. Exactly 4 soldiers.
+```
+
+### 2. Brasil — infantaria-c
+Arquivo: `public/sprites/brasil/infantaria-c_sudeste.png`
+```
+[bloco de estilo] [frase sudeste]
+Three Brazilian Army soldiers in green jungle camouflage. From left to
+right: 1) commander officer with cap instead of helmet, radio backpack
+with tall antenna, binoculars around the neck, IA2 rifle slung;
+2) FPV drone operator with FPV goggles pushed up on the helmet, holding a
+drone controller with both hands, small quadcopter drone on his backpack;
+3) combat logistics soldier carrying a large ammunition crate with both
+arms, IA2 rifle slung on the back, extra pouches and water canteen.
+Exactly 3 soldiers.
+```
+
+### 3. Brasil — veículos
+Arquivo: `public/sprites/brasil/veiculos_sudeste.png`
+```
+[bloco de estilo, versão veículos] [frase sudeste, versão veículos]
+Four Brazilian Army armored vehicles in olive green with subtle camo,
+realistic relative sizes, no crew outside, no dust, no smoke. From left
+to right: 1) VBTP-MR Guarani 6x6 wheeled armored personnel carrier;
+2) Guaicurus 4x4 light armored vehicle; 3) Centauro II 8x8 wheeled tank
+destroyer with long 120mm cannon; 4) Leopard 1A5 main battle tank with
+tracks and angular turret. Exactly 4 vehicles.
+```
+
+### 4. Rebeldes — infantaria-a + veículos
+Arquivos: `public/sprites/rebeldes/infantaria-a_sudeste.png` e
+`public/sprites/rebeldes/veiculos_sudeste.png`
+```
+[bloco de estilo] [frase sudeste]
+Five irregular rebel fighters in mixed civilian and surplus military
+clothes, earth tones, scarves and caps, no matching uniform. From left to
+right: 1) rifleman with wooden-stock AK rifle; 2) RPG gunner with RPG-7
+launcher on his shoulder; 3) anti-air fighter with old MANPADS tube on
+his shoulder; 4) local militia man with AK rifle and civilian jacket;
+5) FPV drone operator with goggles on his forehead holding a controller,
+improvised drone on his backpack. Exactly 5 fighters.
+```
+```
+[bloco de estilo, versão veículos] [frase sudeste, versão veículos]
+One battered civilian pickup truck technical in dusty brown, heavy
+machine gun mounted on a tripod in the truck bed, sandbags around the
+gunner position, spare tire and crates in the bed, no driver visible.
+Exactly 1 vehicle, centered.
+```
+
+### 5. EUA — infantaria-a / b / c + veículos
+Arquivos: `public/sprites/eua/infantaria-a_sudeste.png` etc.
+Uniforme/arma: `US Army soldiers in OCP multicam camouflage, tan plate
+carriers, M4 rifles in flat dark earth tan, US flag patch`.
+- a: `rifleman with M4; machine gunner with M249 SAW and ammo belt;
+  sniper in ghillie suit with bolt-action sniper rifle; combat medic with
+  red cross patches and large aid backpack; combat engineer with shovel
+  on the backpack and mine detector. Exactly 5 soldiers.`
+- b: `Javelin anti-tank soldier with launch tube; grenadier with M4 and
+  M320 grenade launcher; mortar soldier with mortar tube on his back;
+  Stinger MANPADS soldier. Exactly 4 soldiers.`
+- c: `commander with radio backpack and antenna; FPV drone operator with
+  goggles and controller; logistics soldier carrying an ammo crate.
+  Exactly 3 soldiers.`
+- veículos: `Stryker 8x8 ICV; Humvee recon with roof machine gun;
+  M2 Bradley IFV with tracks and TOW launcher box; M1A2 Abrams main
+  battle tank. Desert tan and olive mix. Exactly 4 vehicles.`
+
+### 6. Rússia — infantaria-a / b / c + veículos
+Uniforme/arma: `Russian Army soldiers in EMR digital flora green
+camouflage, AK-12 rifles, Russian flag patch`.
+- a: `rifleman with AK-12; machine gunner with PKP Pecheneg and ammo
+  belt; sniper in ghillie suit; combat medic with red cross patches;
+  combat engineer with shovel and mine detector. Exactly 5 soldiers.`
+- b: `Kornet anti-tank soldier; grenadier with AK-12 and GP-25 grenade
+  launcher; mortar soldier with tube on his back; Igla MANPADS soldier.
+  Exactly 4 soldiers.`
+- c: `commander with radio backpack; FPV drone operator with goggles
+  and controller; logistics soldier carrying an ammo crate.
+  Exactly 3 soldiers.`
+- veículos: `BTR-82A 8x8 APC; Tigr 4x4 armored vehicle; Msta-S
+  self-propelled howitzer with long barrel; T-90 main battle tank with
+  explosive reactive armor blocks. Exactly 4 vehicles.`
+
+### 7. China — infantaria-a / b / c + veículos
+Uniforme/arma: `PLA soldiers in Type 21 starry-sky camouflage, QBZ-95
+bullpup rifles, Chinese flag patch`.
+- a: `rifleman with QBZ-95 bullpup; machine gunner with QBB-95 light
+  machine gun; sniper in ghillie suit; combat medic with red cross
+  patches; combat engineer with shovel and mine detector.
+  Exactly 5 soldiers.`
+- b: `HJ-12 anti-tank missile soldier; grenadier with QBZ-95 and
+  grenade launcher; mortar soldier with tube on his back; FN-6 MANPADS
+  soldier. Exactly 4 soldiers.`
+- c: `commander with radio backpack; FPV drone operator with goggles
+  and controller; logistics soldier carrying an ammo crate.
+  Exactly 3 soldiers.`
+- veículos: `ZBL-08 8x8 IFV; Dongfeng EQ2050 4x4 armored vehicle;
+  PLZ-05 self-propelled howitzer; Type 99 main battle tank.
+  Exactly 4 vehicles.`
+
+## Depois do sudeste: demais direções
+
+Mesmo prompt, trocando só a frase de direção e o sufixo do arquivo.
+Ordem que mais rende: **leste → sul → nordeste → norte** (o espelho
+cobre oeste/sudoeste/noroeste). Faça uma nação inteira por vez,
+começando pelo Brasil.
+
+## Lista exata de arquivos (fase sudeste = 18 arquivos)
+
+```
+public/sprites/brasil/infantaria-a_sudeste.png   ✅ já existe (sua folha)
+public/sprites/brasil/infantaria-b_sudeste.png
+public/sprites/brasil/infantaria-c_sudeste.png
+public/sprites/brasil/veiculos_sudeste.png
+public/sprites/rebeldes/infantaria-a_sudeste.png
+public/sprites/rebeldes/veiculos_sudeste.png
+public/sprites/eua/infantaria-a_sudeste.png
+public/sprites/eua/infantaria-b_sudeste.png
+public/sprites/eua/infantaria-c_sudeste.png
+public/sprites/eua/veiculos_sudeste.png
+public/sprites/russia/infantaria-a_sudeste.png
+public/sprites/russia/infantaria-b_sudeste.png
+public/sprites/russia/infantaria-c_sudeste.png
+public/sprites/russia/veiculos_sudeste.png
+public/sprites/china/infantaria-a_sudeste.png
+public/sprites/china/infantaria-b_sudeste.png
+public/sprites/china/infantaria-c_sudeste.png
+public/sprites/china/veiculos_sudeste.png
+```
+
+Cada direção nova repete a lista trocando `_sudeste` por `_leste`,
+`_sul`, `_nordeste`, `_norte` (18 por direção, 90 no total das 5
+direções geradas; as outras 3 saem do espelho).
+
+## O que o sprite substitui — e o que continua procedural
+
+- Sprite entra nas ações normais: parado, andando, correndo, atirando,
+  recarregando, entrando/saindo de prédio. Bob de marcha, respiração,
+  agachar sob supressão, afundar na trincheira (corte no peito), faixa
+  de time, flash de boca, sombra, badge e barras continuam do jogo.
+- Continua procedural (a folha é pose de combate): cavar, construir,
+  carregar caixa, arrastar ferido, rendido, caído. Veículo com sprite
+  perde o giro fino da torre (a torre da folha é fixa no casco);
+  fumaça de dano, passageiros e barra de HP continuam.
+- Animação de verdade (pernas andando) só com folha de quadros por
+  tipo — o recorte por grade já suporta arquivo avulso, mas o ciclo de
+  marcha fica para uma rodada futura se você quiser gerar os quadros.

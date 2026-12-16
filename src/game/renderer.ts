@@ -11,6 +11,12 @@ import {
   vehicleVisualDims,
 } from './scale';
 import {
+  SPRITE_CONFIG,
+  drawSpriteFrame,
+  getSoldierSprite,
+  getVehicleSprite,
+} from './sprites';
+import {
   BRIDGES,
   getRiverCenterX,
   isOnRoad,
@@ -6103,6 +6109,88 @@ export class RTSRenderer {
         ctx.globalAlpha = 0.55;
       }
 
+      // --- Sprite externo (Google Flow) -------------------------------------
+      // Folha em public/sprites/<nacao>/ substitui o corpo procedural nas
+      // ações normais; cavar/construir/carregar/arrastar/rendido/caído
+      // continuam procedurais (a folha é pose de combate). Sem folha ou
+      // com falha de carga, getSoldierSprite devolve null e nada muda.
+      // Sombra, parede da trincheira, seleção, badge e barras são os
+      // mesmos nos dois caminhos.
+      const spriteUsable =
+        !isSurrendered && !isDigging && !isBuilding && !isCarrying && !isDragging;
+      const soldierSprite = spriteUsable
+        ? getSoldierSprite(sq.faction, sol.role, sol.angle)
+        : null;
+      if (soldierSprite) {
+        const bob = isMoving
+          ? Math.abs(Math.cos(sol.walkPhase)) * (isRunning ? 1.05 : 0.7) * scale
+          : Math.sin(time * 2.1 + sol.id * 1.37) * 0.16 * scale;
+        const crouchFrac =
+          (sol.crouched || (sol.inCover && !isMoving)) && !inTrench ? 0.84 : 1;
+        const targetH =
+          SOLDIER_VISUAL_HEIGHT * sol.heightScale * crouchFrac;
+        ctx.save();
+        if (inTrench) {
+          // Mesmo corte no peito do kit procedural: pernas atrás da parede.
+          ctx.beginPath();
+          ctx.rect(-32, -72, 64, 74);
+          ctx.clip();
+        }
+        // Recorte muito largo (MG deitada etc.): limita pela largura.
+        if (soldierSprite.w / soldierSprite.h > 1.25) {
+          drawSpriteFrame(ctx, soldierSprite, 0, trenchSink - bob * 0.5, {
+            width: targetH * 1.25,
+          });
+        } else {
+          drawSpriteFrame(ctx, soldierSprite, 0, trenchSink - bob * 0.5, {
+            height: targetH,
+          });
+        }
+        ctx.restore();
+        // Faixa de time no ombro + flash de boca (a arma já vem na folha)
+        ctx.fillStyle = teamBandColor;
+        ctx.beginPath();
+        ctx.arc(2.55 * facing * scale, trenchSink - targetH * 0.72, 1.02 * scale, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(10,10,8,0.7)';
+        ctx.lineWidth = 0.55;
+        ctx.stroke();
+        if (sol.recoilTimer > 0.085) {
+          const tipX = aimX * targetH * 0.62;
+          const tipY = trenchSink - targetH * 0.68 + aimY * targetH * 0.3;
+          const fs = 2.5 * scale + (sol.recoilTimer / 0.18) * 2.3 * scale;
+          ctx.fillStyle = 'rgba(245,158,11,0.92)';
+          ctx.beginPath();
+          ctx.arc(tipX, tipY, fs * 0.55, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#fef3c7';
+          ctx.beginPath();
+          ctx.arc(tipX, tipY, fs * 0.28, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore(); // soldier (sprite)
+        if (sol.hp < sol.maxHp && !isSurrendered) {
+          this.drawMiniBar(ctx, sol.x, sol.y - (inTrench ? 22 : 39), 14, sol.hp / sol.maxHp, sq.team === 'player' ? '#5e88b8' : '#a84743');
+        }
+        if (sol.suppressed > 0.55 && !isSurrendered) {
+          ctx.save();
+          ctx.translate(sol.x, sol.y - (inTrench ? 28 : 45));
+          ctx.strokeStyle = 'rgba(217, 164, 65, 0.95)';
+          ctx.lineWidth = 1.9;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(-4.8, -2.6);
+          ctx.lineTo(0, 1.6);
+          ctx.lineTo(4.8, -2.6);
+          ctx.moveTo(-4.8, 1.6);
+          ctx.lineTo(0, 5.8);
+          ctx.lineTo(4.8, 1.6);
+          ctx.stroke();
+          ctx.restore();
+        }
+        continue;
+      }
+
       ctx.translate(0, trenchSink);
       ctx.scale(scale, scale);
 
@@ -7517,6 +7605,66 @@ export class RTSRenderer {
         ctx.stroke();
         ctx.restore();
       }
+    }
+
+    // --- Sprite externo (Google Flow) -------------------------------------
+    // Folha isométrica por direção substitui casco/torre/rodas procedurais
+    // (a torre da folha é fixa no casco; o giro fino da torre só existe no
+    // desenho procedural). Seleção, água, fumaça de dano, passageiros e
+    // barra de HP continuam os mesmos. Sem folha: null e nada muda.
+    const vehicleSprite = getVehicleSprite(v.faction, spec.id, v.angle);
+    if (vehicleSprite) {
+      const bobY =
+        v.isMoving && !v.inWater ? Math.sin(anim.phase * 0.55 + v.id) * 0.55 : 0;
+      // Sombra de contato + projeção longa para SE (sol de noroeste)
+      ctx.fillStyle = 'rgba(10, 11, 8, 0.34)';
+      ctx.beginPath();
+      ctx.ellipse(len * 0.16, wid * 0.34, len * 0.58, wid * 0.52, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(10, 11, 8, 0.28)';
+      ctx.beginPath();
+      ctx.ellipse(0, wid * 0.3, len * 0.52, wid * 0.44, 0, 0, Math.PI * 2);
+      ctx.fill();
+      drawSpriteFrame(ctx, vehicleSprite, 0, bobY, {
+        width: (len + wid) * SPRITE_CONFIG.vehicleWidthFactor,
+      });
+      if (recoil > 0.45 && (spec.turretStyle === 'tank' || spec.turretStyle === 'artillery')) {
+        const tipX = Math.cos(anim.turret) * len * 0.72;
+        const tipY = Math.sin(anim.turret) * len * 0.4 - wid * 0.34;
+        const fr = 7 + recoil * 9;
+        ctx.fillStyle = 'rgba(245, 158, 11, 0.5)';
+        ctx.beginPath();
+        ctx.arc(tipX, tipY, fr, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#fef3c7';
+        ctx.beginPath();
+        ctx.arc(tipX, tipY, fr * 0.42, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+      if (hpRatio < 0.62) {
+        ctx.save();
+        ctx.translate(v.x, v.y - 4);
+        this.drawDamageSmokeFire(ctx, time, v.id * 131 + 7, (0.62 - hpRatio) / 0.62, 1, detail);
+        ctx.restore();
+      }
+      if (v.passengerSquadIds.length > 0) {
+        ctx.fillStyle = '#365e8c';
+        ctx.fillRect(v.x + len * 0.28, v.y - wid * 0.5 - 15, 15, 13);
+        ctx.strokeStyle = '#e5e0d0';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(v.x + len * 0.28, v.y - wid * 0.5 - 15, 15, 13);
+        ctx.fillStyle = '#f5f2e8';
+        ctx.font = 'bold 9px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('10', v.x + len * 0.28 + 7.5, v.y - wid * 0.5 - 8.5);
+      }
+      if (v.hp < spec.maxHp || v.selected) {
+        const color = v.team === 'player' ? '#5e88b8' : v.team === 'enemy' ? '#a84743' : '#b88b32';
+        this.drawMiniBar(ctx, v.x, v.y - wid * 0.5 - 13, 40, hpRatio, color);
+      }
+      return;
     }
 
     ctx.rotate(v.angle);
