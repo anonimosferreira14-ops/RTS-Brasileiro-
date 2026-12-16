@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { RTSGameEngine } from '../game/engine';
-import { BRIDGES, getRiverCenterX, MAIN_ROADS, WORLD_HEIGHT, WORLD_WIDTH } from '../game/mapGen';
+import { BRIDGES, CITY_ZONE_RADIUS, EAST_BASE, getRiverCenterX, MAIN_ROADS, WEST_BASE, WORLD_HEIGHT, WORLD_WIDTH } from '../game/mapGen';
 import { CameraState } from '../game/renderer';
 
 interface MinimapProps {
@@ -34,9 +34,9 @@ export function Minimap({ engine, cam, viewportW, viewportH, onJumpCamera }: Min
           ctx.fillStyle = 'rgba(96, 92, 74, 0.55)';
           ctx.fillRect(1900 * sx, 510 * sy, 1160 * sx, 1700 * sy); // cidade central
           ctx.fillStyle = 'rgba(70, 96, 128, 0.35)';
-          ctx.beginPath(); ctx.arc(500 * sx, 1400 * sy, 580 * sx, 0, Math.PI * 2); ctx.fill();
+          ctx.beginPath(); ctx.arc(WEST_BASE.x * sx, WEST_BASE.y * sy, CITY_ZONE_RADIUS * sx, 0, Math.PI * 2); ctx.fill();
           ctx.fillStyle = 'rgba(128, 70, 64, 0.35)';
-          ctx.beginPath(); ctx.arc(4260 * sx, 1400 * sy, 580 * sx, 0, Math.PI * 2); ctx.fill();
+          ctx.beginPath(); ctx.arc(EAST_BASE.x * sx, EAST_BASE.y * sy, CITY_ZONE_RADIUS * sx, 0, Math.PI * 2); ctx.fill();
           // Quarteirões urbanos
           ctx.fillStyle = 'rgba(196, 188, 168, 0.5)';
           for (const ub of engine.urbanBuildings) {

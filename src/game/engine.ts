@@ -12,6 +12,8 @@ import {
 import {
   BRIDGES,
   CITY_ZONE_RADIUS,
+  EAST_BASE,
+  WEST_BASE,
   generateBrazilianMap,
   getRiverCenterX,
   isOnBridge,
@@ -84,8 +86,8 @@ export class RTSGameEngine {
   public buildings: Building[] = [];
   public trenchSegments: TrenchSegment[] = [];
   public cityZones: Record<'player' | 'enemy', CityZone> = {
-    player: { team: 'player', side: 'west', x: 500, y: 1400, radius: CITY_ZONE_RADIUS },
-    enemy: { team: 'enemy', side: 'east', x: 4260, y: 1400, radius: CITY_ZONE_RADIUS },
+    player: { team: 'player', side: 'west', x: WEST_BASE.x, y: WEST_BASE.y, radius: CITY_ZONE_RADIUS },
+    enemy: { team: 'enemy', side: 'east', x: EAST_BASE.x, y: EAST_BASE.y, radius: CITY_ZONE_RADIUS },
   };
   public urbanBuildings: UrbanBuilding[] = [];
   public farms: FarmSite[] = [];
@@ -158,9 +160,9 @@ export class RTSGameEngine {
     scoutSentAt: -99,
   };
 
-  public westBase = { x: 500, y: 1400 };
-  public eastBase = { x: 4260, y: 1400 };
-  public cameraInit = { x: 500, y: 1400 };
+  public westBase = { ...WEST_BASE };
+  public eastBase = { ...EAST_BASE };
+  public cameraInit = { ...WEST_BASE };
 
   private convoyRateTracker: Record<'player' | 'enemy', number> = {
     player: 0,
@@ -329,12 +331,12 @@ export class RTSGameEngine {
 
   private spawnRebelForce() {
     const rebelPosts = [
-      { x: 2400, y: 780, roles: ['rebelde_ak', 'rebelde_ak', 'rebelde_ak', 'rebelde_rpg', 'rebelde_aa', 'fpv'] as SoldierRole[], name: 'Célula Praça Norte', kind: 'fuzileiros' as SquadKind },
-      { x: 2400, y: 1400, roles: ['rebelde_ak', 'rebelde_ak', 'rebelde_rpg', 'rebelde_aa', 'fpv', 'rebelde_ak', 'rebelde_rpg'] as SoldierRole[], name: 'Guarda Central Rebelde', kind: 'fuzileiros' as SquadKind },
-      { x: 2400, y: 1940, roles: ['rebelde_ak', 'rebelde_ak', 'rebelde_rpg', 'rebelde_aa', 'rebelde_ak'] as SoldierRole[], name: 'Célula Distrito Sul', kind: 'fuzileiros' as SquadKind },
-      { x: 2050, y: 810, roles: ['rebelde_ak', 'rebelde_ak', 'rebelde_rpg', 'rebelde_ak'] as SoldierRole[], name: 'Barricada Oeste-Norte', kind: 'fuzileiros' as SquadKind },
-      { x: 2770, y: 1890, roles: ['rebelde_ak', 'rebelde_ak', 'rebelde_rpg', 'rebelde_ak'] as SoldierRole[], name: 'Barricada Leste-Sul', kind: 'fuzileiros' as SquadKind },
-      { x: 2310, y: 1320, roles: ['fpv', 'rebelde_ak', 'rebelde_ak'] as SoldierRole[], name: 'FPV Improvisado Rebelde', kind: 'fpv_rebel' as SquadKind },
+      { x: this.capturePoints[0].x, y: this.capturePoints[0].y, roles: ['rebelde_ak', 'rebelde_ak', 'rebelde_ak', 'rebelde_rpg', 'rebelde_aa', 'fpv'] as SoldierRole[], name: 'Célula Praça Norte', kind: 'fuzileiros' as SquadKind },
+      { x: this.capturePoints[1].x, y: this.capturePoints[1].y, roles: ['rebelde_ak', 'rebelde_ak', 'rebelde_rpg', 'rebelde_aa', 'fpv', 'rebelde_ak', 'rebelde_rpg'] as SoldierRole[], name: 'Guarda Central Rebelde', kind: 'fuzileiros' as SquadKind },
+      { x: this.capturePoints[2].x, y: this.capturePoints[2].y, roles: ['rebelde_ak', 'rebelde_ak', 'rebelde_rpg', 'rebelde_aa', 'rebelde_ak'] as SoldierRole[], name: 'Célula Distrito Sul', kind: 'fuzileiros' as SquadKind },
+      { x: 2870, y: 1094, roles: ['rebelde_ak', 'rebelde_ak', 'rebelde_rpg', 'rebelde_ak'] as SoldierRole[], name: 'Barricada Oeste-Norte', kind: 'fuzileiros' as SquadKind },
+      { x: 3878, y: 2552, roles: ['rebelde_ak', 'rebelde_ak', 'rebelde_rpg', 'rebelde_ak'] as SoldierRole[], name: 'Barricada Leste-Sul', kind: 'fuzileiros' as SquadKind },
+      { x: 3234, y: 1782, roles: ['fpv', 'rebelde_ak', 'rebelde_ak'] as SoldierRole[], name: 'FPV Improvisado Rebelde', kind: 'fpv_rebel' as SquadKind },
     ];
 
     for (const post of rebelPosts) {
@@ -347,12 +349,12 @@ export class RTSGameEngine {
       team: 'rebel',
       faction: 'rebel',
       spec: REBEL_TECHNICAL_SPEC,
-      x: 2400,
-      y: 1310,
+      x: this.capturePoints[1].x,
+      y: this.capturePoints[1].y - 120,
       angle: 0,
       turretAngle: 0,
-      targetX: 2400,
-      targetY: 1310,
+      targetX: this.capturePoints[1].x,
+      targetY: this.capturePoints[1].y - 120,
       hp: REBEL_TECHNICAL_SPEC.maxHp,
       fuel: 100,
       fuelLowWarned: false,
@@ -4018,14 +4020,15 @@ export class RTSGameEngine {
 
       // Rebel patrol vehicle defense around central market post
       if (v.team === 'rebel') {
-        const threat = this.findNearestGroundEnemy('rebel', 2400, 1310, 340);
+        const anchorB = this.capturePoints[1];
+        const threat = this.findNearestGroundEnemy('rebel', anchorB.x, anchorB.y - 120, 420);
         if (threat) {
           v.targetX = threat.x;
           v.targetY = threat.y;
           v.order = 'attack_move';
-        } else if (Math.hypot(v.x - 2400, v.y - 1310) > 45) {
-          v.targetX = 2400;
-          v.targetY = 1310;
+        } else if (Math.hypot(v.x - anchorB.x, v.y - (anchorB.y - 120)) > 45) {
+          v.targetX = anchorB.x;
+          v.targetY = anchorB.y - 120;
           v.order = 'move';
         } else {
           v.order = 'idle';

@@ -4,7 +4,7 @@ import { TitleScreen } from './components/TitleScreen';
 import { VictoryModal } from './components/VictoryModal';
 import { tacticalAudio } from './game/audio';
 import { RTSGameEngine } from './game/engine';
-import { WORLD_HEIGHT, WORLD_WIDTH } from './game/mapGen';
+import { WEST_BASE, WORLD_HEIGHT, WORLD_WIDTH } from './game/mapGen';
 import { CameraState, DragBox, RTSRenderer } from './game/renderer';
 import { BuildingKind, GameConfig, PlacementState, TrenchDrawPreview } from './game/types';
 
@@ -23,7 +23,7 @@ export default function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<RTSGameEngine | null>(null);
   const rendererRef = useRef<RTSRenderer | null>(null);
-  const camRef = useRef<CameraState>({ x: 640, y: 1400, zoom: 0.72 });
+  const camRef = useRef<CameraState>({ x: WEST_BASE.x + 140, y: WEST_BASE.y, zoom: 0.72 });
   const dragBoxRef = useRef<DragBox>({ active: false, startX: 0, startY: 0, endX: 0, endY: 0 });
   const trenchDragRef = useRef<{ active: boolean; startX: number; startY: number }>({
     active: false,
@@ -32,7 +32,7 @@ export default function App() {
   });
   const panDragRef = useRef<{ active: boolean; lastX: number; lastY: number }>({ active: false, lastX: 0, lastY: 0 });
   const keysRef = useRef<Set<string>>(new Set());
-  const mouseWorldRef = useRef<{ x: number; y: number }>({ x: 640, y: 1400 });
+  const mouseWorldRef = useRef<{ x: number; y: number }>({ x: WEST_BASE.x + 140, y: WEST_BASE.y });
 
   const activePlacementRef = useRef(activePlacement);
   activePlacementRef.current = activePlacement;

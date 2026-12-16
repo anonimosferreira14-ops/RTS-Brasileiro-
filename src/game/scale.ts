@@ -2,7 +2,7 @@
  * ESCALA SEMIRREALISTA FUNCIONAL (régua aprovada por David, 15/12/2026)
  * ---------------------------------------------------------------------
  * Módulo base: 1 unidade de mundo = 1 metro. É a régua das distâncias de
- * gameplay (mundo 4800x2800 m, alcance, visão, captura, cidade 580 m).
+ * gameplay (mundo 6720x3780 m (rodada P), alcance, visão, captura, cidade 800 m).
  *
  * Escala VISUAL é separada da BALÍSTICA: alcance de tiro, visão e cobertura
  * vivem nas specs (factions.ts/engine.ts) e NÃO derivam do desenho. O
@@ -22,6 +22,11 @@
  */
 
 export const WORLD_UNIT_METERS = 1;
+
+/** Rodada P: edifício urbano x1,5 de footprint para interior legível ao
+ *  guarnecer (cômodos/móvel/janela com soldado dentro). Casa 66x52 ->
+ *  99x78, apartamento 86x64 -> 129x96, mercado central 118x76 -> 177x114. */
+export const BUILDING_FOOTPRINT_SCALE = 1.5;
 export const SOLDIER_HEIGHT_M = 1.8;
 
 /** Altura visual do soldado em unidades de mundo (sprite base ~29,7). */
@@ -65,18 +70,18 @@ export const BUILDING_FACADE: Record<string, { facadeH: number; eastW: number }>
   // Fachada sul ~0,8x a altura visual do soldado (38,5): porta/janela leem
   // em escala humana sem o prédio esconder a tropa atrás (print 15/12 22:38:
   // fachada de 20 fazia a porta mais baixa que o soldado).
-  casa: { facadeH: 30, eastW: 16 },
-  apartamento: { facadeH: 42, eastW: 20 },
-  mercado: { facadeH: 34, eastW: 17 },
-  escola: { facadeH: 34, eastW: 17 },
-  posto_saude: { facadeH: 34, eastW: 17 },
-  igreja: { facadeH: 38, eastW: 18 },
+  casa: { facadeH: 40, eastW: 22 },
+  apartamento: { facadeH: 56, eastW: 27 },
+  mercado: { facadeH: 46, eastW: 23 },
+  escola: { facadeH: 46, eastW: 23 },
+  posto_saude: { facadeH: 46, eastW: 23 },
+  igreja: { facadeH: 52, eastW: 25 },
 };
-export const BUILDING_FACADE_DEFAULT = { facadeH: 32, eastW: 16 };
+export const BUILDING_FACADE_DEFAULT = { facadeH: 43, eastW: 22 };
 
 /** Copa máxima menor que casa (66 de largura). */
 export const TREE_SPRITE_SIZE = 128;
-export const TREE_DRAW_FACTOR = 0.47; // 128 * 0,47 ≈ 60 < 66 (casa), copa com presença
+export const TREE_DRAW_FACTOR = 0.55; // 128 * 0,55 ≈ 70 < 99 (casa rodada P), copa com presença
 
 /** Larguras de via (m de mundo): avenida < quarteirão, terra = 1 veículo. */
 export const ROAD_WIDTH = {

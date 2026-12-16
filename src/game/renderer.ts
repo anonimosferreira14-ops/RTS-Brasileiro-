@@ -18,6 +18,8 @@ import {
   isPointInRiver,
   MAIN_ROADS,
   RIVER_WIDTH,
+  EAST_BASE,
+  WEST_BASE,
   WORLD_HEIGHT,
   WORLD_WIDTH,
 } from './mapGen';
@@ -54,7 +56,7 @@ export interface DragBox {
 // comes low from the NW and every cast shadow falls long toward the SE,
 // elongated by SHADOW_DX/DY per unit of object height. Terrain hillshade,
 // road/river banks, building/vehicle/prop/tree shadows share this direction.
-const TERRAIN_SCALE = 0.8;
+const TERRAIN_SCALE = 0.62; // mapa maior (rodada P) sem estourar memória do bake
 const SHADOW_DX = 0.92;
 const SHADOW_DY = 1.18;
 
@@ -286,8 +288,8 @@ export class RTSRenderer {
         const cityDy = Math.max(510 - wy, 0, wy - 2210);
         let flat = 1 - smoothstep(0, 280, Math.hypot(cityDx, cityDy));
         for (const base of [
-          [500, 1400],
-          [4260, 1400],
+          [WEST_BASE.x, WEST_BASE.y],
+          [EAST_BASE.x, EAST_BASE.y],
         ] as const) {
           flat = Math.max(flat, 1 - smoothstep(240, 640, Math.hypot(wx - base[0], wy - base[1])));
         }
@@ -2231,18 +2233,18 @@ export class RTSRenderer {
   private urbanShadowHeight(ub: UrbanBuilding): number {
     switch (ub.kind) {
       case 'apartamento':
-        return 72;
+        return 98;
       case 'igreja':
-        return 60;
+        return 82;
       case 'mercado':
       case 'escola':
-        return 50;
+        return 68;
       case 'posto_saude':
-        return 46;
+        return 62;
       case 'praca':
         return 5;
       default:
-        return 42;
+        return 58;
     }
   }
 

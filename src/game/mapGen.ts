@@ -6,17 +6,24 @@ import {
   UrbanBuilding,
   UrbanBuildingKind,
 } from './types';
-import { ROAD_WIDTH } from './scale';
+import { BUILDING_FOOTPRINT_SCALE, ROAD_WIDTH } from './scale';
 
-export const WORLD_WIDTH = 4800;
-export const WORLD_HEIGHT = 2800;
+// Rodada P (David 22:49): mapa maior com respiro entre cidades/pontos.
+// Coordenadas autorais antigas foram expandidas x1,40 / y1,35; larguras de
+// via e balística não mudam (scale.ts), só o espaço entre as coisas.
+export const MAP_EXPANSION_X = 1.4;
+export const MAP_EXPANSION_Y = 1.35;
+export const WORLD_WIDTH = 6720;
+export const WORLD_HEIGHT = 3780;
+export const WEST_BASE = { x: 700, y: 1890 };
+export const EAST_BASE = { x: 5964, y: 1890 };
 
-export const RIVER_BASE_X = 1650; // River runs between West city and Central Neutral city
-export const RIVER_WIDTH = 145;
+export const RIVER_BASE_X = 2310; // River runs between West city and Central Neutral city
+export const RIVER_WIDTH = 195;
 
 export const BRIDGES = [
-  { x: 1650, y: 780, width: 220, height: 78 },
-  { x: 1650, y: 1920, width: 220, height: 78 },
+  { x: 2310, y: 1053, width: 310, height: 92 },
+  { x: 2310, y: 2592, width: 310, height: 92 },
 ];
 
 // Item 6 (playtest): roads narrowed so an avenue (54-58) reads narrower
@@ -26,26 +33,26 @@ export const BRIDGES = [
 // widths stay coherent. No road pathfinding exists to retune.
 export const MAIN_ROADS: Array<{ x1: number; y1: number; x2: number; y2: number; width: number; paved: boolean }> = [
   // West base to North bridge to Center City to East base
-  { x1: 420, y1: 1400, x2: 960, y2: 780, width: ROAD_WIDTH.avenue, paved: true },
-  { x1: 960, y1: 780, x2: 2400, y2: 780, width: ROAD_WIDTH.avenue, paved: true },
-  { x1: 2400, y1: 780, x2: 3920, y2: 1400, width: ROAD_WIDTH.avenue, paved: true },
+  { x1: 588, y1: 1890, x2: 1344, y2: 1053, width: ROAD_WIDTH.avenue, paved: true },
+  { x1: 1344, y1: 1053, x2: 3360, y2: 1053, width: ROAD_WIDTH.avenue, paved: true },
+  { x1: 3360, y1: 1053, x2: 5488, y2: 1890, width: ROAD_WIDTH.avenue, paved: true },
   // West base to South bridge to Center City to East base
-  { x1: 420, y1: 1400, x2: 960, y2: 1920, width: ROAD_WIDTH.avenue, paved: true },
-  { x1: 960, y1: 1920, x2: 2400, y2: 1920, width: ROAD_WIDTH.avenue, paved: true },
-  { x1: 2400, y1: 1920, x2: 3920, y2: 1400, width: ROAD_WIDTH.avenue, paved: true },
+  { x1: 588, y1: 1890, x2: 1344, y2: 2592, width: ROAD_WIDTH.avenue, paved: true },
+  { x1: 1344, y1: 2592, x2: 3360, y2: 2592, width: ROAD_WIDTH.avenue, paved: true },
+  { x1: 3360, y1: 2592, x2: 5488, y2: 1890, width: ROAD_WIDTH.avenue, paved: true },
   // West & East starting mini-city cross streets
-  { x1: 240, y1: 1120, x2: 860, y2: 1120, width: ROAD_WIDTH.localStreet, paved: true },
-  { x1: 240, y1: 1680, x2: 860, y2: 1680, width: ROAD_WIDTH.localStreet, paved: true },
-  { x1: 3900, y1: 1120, x2: 4520, y2: 1120, width: ROAD_WIDTH.localStreet, paved: true },
-  { x1: 3900, y1: 1680, x2: 4520, y2: 1680, width: ROAD_WIDTH.localStreet, paved: true },
+  { x1: 336, y1: 1512, x2: 1204, y2: 1512, width: ROAD_WIDTH.localStreet, paved: true },
+  { x1: 336, y1: 2268, x2: 1204, y2: 2268, width: ROAD_WIDTH.localStreet, paved: true },
+  { x1: 5460, y1: 1512, x2: 6328, y2: 1512, width: ROAD_WIDTH.localStreet, paved: true },
+  { x1: 5460, y1: 2268, x2: 6328, y2: 2268, width: ROAD_WIDTH.localStreet, paved: true },
   // Central Avenue North-South through Neutral City (A -> B -> C)
-  { x1: 2400, y1: 540, x2: 2400, y2: 2260, width: ROAD_WIDTH.centralAvenue, paved: true },
+  { x1: 3360, y1: 729, x2: 3360, y2: 3051, width: ROAD_WIDTH.centralAvenue, paved: true },
   // Cross avenue through B
-  { x1: 1960, y1: 1400, x2: 3200, y2: 1400, width: ROAD_WIDTH.crossAvenue, paved: true },
+  { x1: 2744, y1: 1890, x2: 4480, y2: 1890, width: ROAD_WIDTH.crossAvenue, paved: true },
   // Dirt roads to farms
-  { x1: 520, y1: 1400, x2: 780, y2: 430, width: ROAD_WIDTH.dirt, paved: false },
-  { x1: 4240, y1: 1400, x2: 3960, y2: 2340, width: ROAD_WIDTH.dirt, paved: false },
-  { x1: 2400, y1: 2260, x2: 2400, y2: 2510, width: ROAD_WIDTH.dirt, paved: false },
+  { x1: 728, y1: 1890, x2: 1092, y2: 580, width: ROAD_WIDTH.dirt, paved: false },
+  { x1: 5936, y1: 1890, x2: 5544, y2: 3159, width: ROAD_WIDTH.dirt, paved: false },
+  { x1: 3360, y1: 3051, x2: 3360, y2: 3388, width: ROAD_WIDTH.dirt, paved: false },
 ];
 
 export function getRiverCenterX(y: number): number {
@@ -124,7 +131,7 @@ export function roadSurfaceAt(x: number, y: number): 'paved' | 'dirt' | null {
 
 const HOUSE_COLORS = ['#c4a85c', '#5e84a3', '#c8c3b6', '#698f70', '#b5745a'];
 
-export const CITY_ZONE_RADIUS = 580;
+export const CITY_ZONE_RADIUS = 800;
 
 export interface GeneratedMapData {
   urbanBuildings: UrbanBuilding[];
@@ -139,28 +146,28 @@ export interface GeneratedMapData {
 }
 
 export function generateBrazilianMap(playerSide: 'west' | 'east'): GeneratedMapData {
-  const westBase = { x: 500, y: 1400 };
-  const eastBase = { x: 4260, y: 1400 };
+  const westBase = { ...WEST_BASE };
+  const eastBase = { ...EAST_BASE };
 
   const capturePoints: CapturePoint[] = [
-    { id: 'A', name: 'Ponto A · Praça Norte', x: 2400, y: 780, radius: 165, owner: 'rebel', capturingTeam: null, progress: 0 },
-    { id: 'B', name: 'Ponto B · Mercado Central', x: 2400, y: 1400, radius: 185, owner: 'rebel', capturingTeam: null, progress: 0 },
-    { id: 'C', name: 'Ponto C · Distrito Sul', x: 2400, y: 1940, radius: 165, owner: 'rebel', capturingTeam: null, progress: 0 },
+    { id: 'A', name: 'Ponto A · Praça Norte', x: 3360, y: 1053, radius: 214, owner: 'rebel', capturingTeam: null, progress: 0 },
+    { id: 'B', name: 'Ponto B · Mercado Central', x: 3360, y: 1890, radius: 240, owner: 'rebel', capturingTeam: null, progress: 0 },
+    { id: 'C', name: 'Ponto C · Distrito Sul', x: 3360, y: 2619, radius: 214, owner: 'rebel', capturingTeam: null, progress: 0 },
   ];
 
   const farms: FarmSite[] = [
     {
       id: 1,
       name: 'Fazenda Boa Esperança (Oeste)',
-      x: 780,
-      y: 380,
-      width: 340,
-      height: 220,
+      x: 1092,
+      y: 513,
+      width: 442,
+      height: 286,
       ownerTeam: playerSide === 'west' ? 'player' : 'enemy',
-      harvester: { x: 740, y: 360, angle: 0, progress: 0, storedFood: 12, phase: 0 },
+      harvester: { x: 1036, y: 486, angle: 0, progress: 0, storedFood: 12, phase: 0 },
       truck: {
-        x: 790,
-        y: 440,
+        x: 1106,
+        y: 594,
         angle: Math.PI / 2,
         state: 'at_farm',
         cargo: 0,
@@ -173,15 +180,15 @@ export function generateBrazilianMap(playerSide: 'west' | 'east'): GeneratedMapD
     {
       id: 2,
       name: 'Fazenda São Jorge (Leste)',
-      x: 3980,
-      y: 2360,
-      width: 340,
-      height: 220,
+      x: 5572,
+      y: 3186,
+      width: 442,
+      height: 286,
       ownerTeam: playerSide === 'east' ? 'player' : 'enemy',
-      harvester: { x: 3940, y: 2340, angle: 0, progress: 0, storedFood: 12, phase: 0 },
+      harvester: { x: 5516, y: 3159, angle: 0, progress: 0, storedFood: 12, phase: 0 },
       truck: {
-        x: 3990,
-        y: 2410,
+        x: 5586,
+        y: 3254,
         angle: -Math.PI / 2,
         state: 'at_farm',
         cargo: 0,
@@ -194,15 +201,15 @@ export function generateBrazilianMap(playerSide: 'west' | 'east'): GeneratedMapD
     {
       id: 3,
       name: 'Fazenda Vale Verde (Central)',
-      x: 2400,
-      y: 2530,
-      width: 360,
-      height: 210,
+      x: 3360,
+      y: 3416,
+      width: 468,
+      height: 273,
       ownerTeam: 'neutral',
-      harvester: { x: 2350, y: 2510, angle: 0, progress: 0, storedFood: 10, phase: 0 },
+      harvester: { x: 3290, y: 3388, angle: 0, progress: 0, storedFood: 10, phase: 0 },
       truck: {
-        x: 2420,
-        y: 2575,
+        x: 3388,
+        y: 3476,
         angle: 0,
         state: 'at_farm',
         cargo: 0,
@@ -218,14 +225,14 @@ export function generateBrazilianMap(playerSide: 'west' | 'east'): GeneratedMapD
   let nextId = 1;
 
   const canPlaceUrban = (x: number, y: number, w: number, h: number): boolean => {
-    if (isPointInRiver(x, y) || isOnRoad(x, y, 36)) return false;
+    if (isPointInRiver(x, y) || isOnRoad(x, y, 46)) return false;
     for (const cp of capturePoints) {
-      if (Math.hypot(x - cp.x, y - cp.y) < 115) return false;
+      if (Math.hypot(x - cp.x, y - cp.y) < 155) return false;
     }
     for (const b of urbanBuildings) {
       if (
-        Math.abs(x - b.x) < (w + b.width) * 0.5 + 24 &&
-        Math.abs(y - b.y) < (h + b.height) * 0.5 + 24
+        Math.abs(x - b.x) < (w * BUILDING_FOOTPRINT_SCALE + b.width) * 0.5 + 42 &&
+        Math.abs(y - b.y) < (h * BUILDING_FOOTPRINT_SCALE + b.height) * 0.5 + 42
       ) {
         return false;
       }
@@ -256,8 +263,8 @@ export function generateBrazilianMap(playerSide: 'west' | 'east'): GeneratedMapD
       kind,
       x,
       y,
-      width: w,
-      height: h,
+      width: Math.round(w * BUILDING_FOOTPRINT_SCALE),
+      height: Math.round(h * BUILDING_FOOTPRINT_SCALE),
       rotation: 0,
       wallColor: wallColor ?? HOUSE_COLORS[nextId % HOUSE_COLORS.length],
       roofColor: kind === 'apartamento' ? '#585c63' : kind === 'mercado' ? '#4f6d82' : '#964933',
@@ -292,13 +299,13 @@ export function generateBrazilianMap(playerSide: 'west' | 'east'): GeneratedMapD
   const placeMiniCity = (baseX: number, baseY: number, owner: UrbanBuilding['ownerTeam']): number => {
     // Balanced North + Flanks + South residential blocks around HQ
     const offsets: Array<[number, number]> = [
-      [-230, -420], [-120, -420], [10, -420], [140, -420], [260, -420],
-      [-340, -230], [320, -230],
-      [-340, -135], [-230, -135], [220, -135], [320, -135],
-      [-340, 145], [320, 145],
-      [-340, 240], [-230, 240], [220, 240], [320, 240],
-      [-230, 390], [-110, 390], [20, 390], [150, 390], [270, 390],
-      [-230, 480], [30, 480], [260, 480],
+      [-356, -630], [-186, -630], [16, -630], [217, -630], [403, -630],
+      [-527, -345], [496, -345],
+      [-527, -202], [-356, -202], [341, -202], [496, -202],
+      [-527, 218], [496, 218],
+      [-527, 360], [-356, 360], [341, 360], [496, 360],
+      [-356, 585], [-170, 585], [31, 585], [232, 585], [418, 585],
+      [-356, 720], [46, 720], [403, 720],
     ];
     let count = 0;
     for (const [dx, dy] of offsets) {
@@ -318,11 +325,11 @@ export function generateBrazilianMap(playerSide: 'west' | 'east'): GeneratedMapD
   const eastCityHouseCount = placeMiniCity(eastBase.x, eastBase.y, eastOwner);
 
   // Landmarks in the Neutral Central City
-  addUrban('mercado', 2240, 1265, 118, 76, '#c8c3b6');
-  addUrban('escola', 2560, 1260, 124, 78, '#cbc6b8');
-  addUrban('posto_saude', 2245, 1545, 102, 70, '#d2d0c8');
-  addUrban('igreja', 2555, 1555, 86, 106, '#cbc6ba');
-  addUrban('praca', 2400, 780, 130, 130, '#8d9986');
+  addUrban('mercado', 3136, 1708, 118, 76, '#c8c3b6');
+  addUrban('escola', 3584, 1701, 124, 78, '#cbc6b8');
+  addUrban('posto_saude', 3143, 2086, 102, 70, '#d2d0c8');
+  addUrban('igreja', 3577, 2099, 86, 106, '#cbc6ba');
+  addUrban('praca', 3360, 1053, 130, 130, '#8d9986');
 
   // Procedural residential & apartment blocks in central city (between X: 1940..3040, Y: 540..2200)
   const rngSeed = 20261215;
@@ -332,9 +339,9 @@ export function generateBrazilianMap(playerSide: 'west' | 'east'): GeneratedMapD
     return s / 4294967296;
   };
 
-  for (let attempt = 0; attempt < 150 && urbanBuildings.length < 62; attempt++) {
-    const cx = 1960 + rand() * 1080;
-    const cy = 540 + rand() * 1640;
+  for (let attempt = 0; attempt < 260 && urbanBuildings.length < 74; attempt++) {
+    const cx = 2744 + rand() * 1512;
+    const cy = 729 + rand() * 2214;
     const isApt = rand() < 0.28;
     const w = isApt ? 94 : 62 + Math.floor(rand() * 14);
     const h = isApt ? 74 : 52 + Math.floor(rand() * 12);
@@ -345,15 +352,15 @@ export function generateBrazilianMap(playerSide: 'west' | 'east'): GeneratedMapD
 
   // Some peripheral houses near West and East approaches
   const flankClusters = [
-    { cx: 1120, cy: 960 },
-    { cx: 1140, cy: 1750 },
-    { cx: 3660, cy: 960 },
-    { cx: 3640, cy: 1750 },
+    { cx: 1568, cy: 1296 },
+    { cx: 1596, cy: 2362 },
+    { cx: 5124, cy: 1296 },
+    { cx: 5096, cy: 2362 },
   ];
   for (const fc of flankClusters) {
     for (let i = 0; i < 3; i++) {
-      const x = fc.cx + (rand() - 0.5) * 240;
-      const y = fc.cy + (rand() - 0.5) * 200;
+      const x = fc.cx + (rand() - 0.5) * 360;
+      const y = fc.cy + (rand() - 0.5) * 300;
       if (canPlaceUrban(x, y, 66, 54)) {
         addUrban(i === 0 ? 'apartamento' : 'casa', x, y, i === 0 ? 88 : 64, i === 0 ? 68 : 52);
       }
@@ -372,18 +379,18 @@ export function generateBrazilianMap(playerSide: 'west' | 'east'): GeneratedMapD
 
   // 1. Natural tree groves & river-edge palms
   const groveCenters: Array<{ x: number; y: number; count: number; palmChance: number }> = [];
-  for (let i = 0; i < 36; i++) {
+  for (let i = 0; i < 54; i++) {
     const gx = 160 + rand() * (WORLD_WIDTH - 320);
     const gy = 140 + rand() * (WORLD_HEIGHT - 280);
     if (isPointInRiver(gx, gy) || isOnRoad(gx, gy, 55)) continue;
-    if (Math.hypot(gx - westBase.x, gy - westBase.y) < 430) continue;
-    if (Math.hypot(gx - eastBase.x, gy - eastBase.y) < 430) continue;
+    if (Math.hypot(gx - westBase.x, gy - westBase.y) < 620) continue;
+    if (Math.hypot(gx - eastBase.x, gy - eastBase.y) < 620) continue;
     if (isInsideFarm(gx, gy, 35) || isInsideUrban(gx, gy, 40)) continue;
     groveCenters.push({
       x: gx,
       y: gy,
       count: 4 + Math.floor(rand() * 5),
-      palmChance: Math.abs(gx - getRiverCenterX(gy)) < 260 ? 0.55 : 0.22,
+      palmChance: Math.abs(gx - getRiverCenterX(gy)) < 360 ? 0.55 : 0.22,
     });
   }
   for (const g of groveCenters) {
@@ -394,8 +401,8 @@ export function generateBrazilianMap(playerSide: 'west' | 'east'): GeneratedMapD
       const py = g.y + Math.sin(a) * d;
       if (px < 80 || px > WORLD_WIDTH - 80 || py < 80 || py > WORLD_HEIGHT - 80) continue;
       if (isPointInRiver(px, py) || isOnRoad(px, py, 32)) continue;
-      if (Math.hypot(px - westBase.x, py - westBase.y) < 400) continue;
-      if (Math.hypot(px - eastBase.x, py - eastBase.y) < 400) continue;
+      if (Math.hypot(px - westBase.x, py - westBase.y) < 580) continue;
+      if (Math.hypot(px - eastBase.x, py - eastBase.y) < 580) continue;
       if (isInsideFarm(px, py, 24) || isInsideUrban(px, py, 24)) continue;
 
       props.push({
@@ -440,12 +447,12 @@ export function generateBrazilianMap(playerSide: 'west' | 'east'): GeneratedMapD
 
   // 3. Rebel barricades on central city approaches
   const barricadeSpots = [
-    { x: 2040, y: 780, rot: Math.PI / 2 },
-    { x: 2040, y: 1920, rot: Math.PI / 2 },
-    { x: 2780, y: 780, rot: Math.PI / 2 },
-    { x: 2780, y: 1920, rot: Math.PI / 2 },
-    { x: 2400, y: 1090, rot: 0 },
-    { x: 2400, y: 1690, rot: 0 },
+    { x: 2856, y: 1053, rot: Math.PI / 2 },
+    { x: 2856, y: 2592, rot: Math.PI / 2 },
+    { x: 3892, y: 1053, rot: Math.PI / 2 },
+    { x: 3892, y: 2592, rot: Math.PI / 2 },
+    { x: 3360, y: 1472, rot: 0 },
+    { x: 3360, y: 2282, rot: 0 },
   ];
   for (const bs of barricadeSpots) {
     props.push({
@@ -485,7 +492,7 @@ export function generateBrazilianMap(playerSide: 'west' | 'east'): GeneratedMapD
       const side = rand() < 0.5 ? 1 : -1;
       const cx = r.x1 + dx * t + nx * (r.width * 0.5 + 16) * side;
       const cy = r.y1 + dy * t + ny * (r.width * 0.5 + 16) * side;
-      if (cx < 900 || cx > 3900) continue;
+      if (cx < 1260 || cx > 5460) continue;
       if (isPointInRiver(cx, cy) || isOnBridge(cx, cy) || isInsideUrban(cx, cy, 14)) continue;
       props.push({
         id: propId++,
@@ -562,13 +569,13 @@ export function generateBrazilianMap(playerSide: 'west' | 'east'): GeneratedMapD
     const isWestCiv = i < 4;
     const isEastCiv = i >= 4 && i < 8;
     const hx = isWestCiv
-      ? westBase.x + (rand() - 0.5) * 420
+      ? westBase.x + (rand() - 0.5) * 620
       : isEastCiv
-      ? eastBase.x + (rand() - 0.5) * 420
-      : 2120 + rand() * 580;
+      ? eastBase.x + (rand() - 0.5) * 620
+      : 2968 + rand() * 820;
     const hy = isWestCiv || isEastCiv
-      ? 1100 + rand() * 600
-      : 760 + rand() * 1200;
+      ? 1485 + rand() * 820
+      : 1026 + rand() * 1620;
     const ws = workSpots[i % Math.max(1, workSpots.length)] ?? { x: hx, y: hy };
     const startWorking = i % 3 === 0;
     civilians.push({
