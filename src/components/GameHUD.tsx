@@ -60,11 +60,13 @@ interface GameHUDProps {
   activeAirId: string | null;
   attackMoveArmed: boolean;
   trenchDrawMode: boolean;
+  wireDrawMode: boolean;
   muted: boolean;
   onSelectPlacement: (kind: BuildingKind | null) => void;
   onSelectAir: (airId: string | null) => void;
   onToggleAttackMove: () => void;
   onToggleTrenchDraw: () => void;
+  onToggleWireDraw: () => void;
   onCancelModes: () => void;
   onTogglePause: () => void;
   onToggleSpeed: () => void;
@@ -84,11 +86,13 @@ export function GameHUD({
   activeAirId,
   attackMoveArmed,
   trenchDrawMode,
+  wireDrawMode,
   muted,
   onSelectPlacement,
   onSelectAir,
   onToggleAttackMove,
   onToggleTrenchDraw,
+  onToggleWireDraw,
   onCancelModes,
   onTogglePause,
   onToggleSpeed,
@@ -158,6 +162,16 @@ export function GameHUD({
       .map((f) => ({ x: f.truck.x, y: f.truck.y, label: 'COMBOIO PARADO · ESTRADA BLOQUEADA' })),
   ];
   const isolatedFobs = playerFobs.filter((f) => f.fobSupply?.supplyCut);
+  // Rodada 3 alerts: wire belt torn open, squad under heavy shelling exposed.
+  const tornWire = engine.wireSegments.filter(
+    (w) => w.team === 'player' && w.progress >= 100 && w.hp < w.maxHp * 0.45
+  );
+  const shelledSquads = engine.squads.filter(
+    (sq) =>
+      sq.team === 'player' &&
+      !sq.surrendered &&
+      sq.soldiers.some((sol) => sol.state === 'alive' && sol.bombardmentIntensity > 0.65 && !sol.inTrench)
+  );
 
   const squadUsage = engine.getTeamSquadUsage('player');
   const activeBuilds = engine.buildings.filter((b) => b.team === 'player' && b.progress < 100);
@@ -270,7 +284,7 @@ export function GameHUD({
         // they used to vanish silently. Cancel armed modes like the canvas
         // does, and otherwise say plainly that no order was given.
         e.preventDefault();
-        if (activePlacement || activeAirId || trenchDrawMode || attackMoveArmed) {
+        if (activePlacement || activeAirId || trenchDrawMode || wireDrawMode || attackMoveArmed) {
           onCancelModes();
           engine.notify('Modo cancelado (clique direito sobre o painel).', 'info');
           onTickRefresh();
@@ -556,6 +570,8 @@ export function GameHUD({
             floodedTrenches.length + floodedPrefab.length > 0 ||
             convoysUnderAttack.length > 0 ||
             convoysHeld.length > 0 ||
+            tornWire.length > 0 ||
+            shelledSquads.length > 0 ||
             isolatedFobs.length > 0) && (
             <div className="flex flex-wrap items-center justify-center gap-1.5">
               {dryTurrets.length > 0 && (
@@ -610,6 +626,25 @@ export function GameHUD({
                 >
                   {convoysHeld[0].label}
                   {convoysHeld.length > 1 ? ` ×${convoysHeld.length}` : ''}
+                </button>
+              )}
+              {tornWire.length > 0 && (
+                <button
+                  onClick={() => onJumpCamera((tornWire[0].x1 + tornWire[0].x2) / 2, (tornWire[0].y1 + tornWire[0].y2) / 2)}
+                  title="Arame farpado rasgado pelo bombardeio: a linha está aberta nesse trecho. Engenheiros reparam estendendo de novo. Clique para ir até ele."
+                  className="bg-amber-950/88 border border-amber-400/50 px-2.5 py-0.5 text-[11px] font-mono-num text-amber-100 cursor-pointer hover:border-amber-300"
+                >
+                  ARAME ROMPIDO{tornWire.length > 1 ? ` ×${tornWire.length}` : ''}
+                </button>
+              )}
+              {shelledSquads.length > 0 && (
+                <button
+                  onClick={() => onJumpCamera(shelledSquads[0].x, shelledSquads[0].y)}
+                  title="Tropa exposta sob artilharia/morteiro: moral e nervo caindo. Trincheira profunda ou cratera protege. Clique para ir até ela."
+                  className="bg-red-950/90 border border-red-300/70 px-2.5 py-0.5 text-[11px] font-mono-num font-bold text-red-100 cursor-pointer hover:border-red-200 animate-pulse"
+                >
+                  SOB BOMBARDEIO · {shelledSquads[0].name.toUpperCase()}
+                  {shelledSquads.length > 1 ? ` ×${shelledSquads.length}` : ''}
                 </button>
               )}
               {isolatedFobs.length > 0 && (
@@ -843,6 +878,31 @@ export function GameHUD({
                       </div>
                       <div className="text-[9.5px] font-display font-semibold uppercase tracking-wide text-center truncate">
                         {trenchDrawMode ? 'Traçando...' : 'Traçar Vala'}
+                      </div>
+                    </button>
+                    <button
+                      onClick={onToggleWireDraw}
+                      title="Arraste no mapa para estender arame farpado — ideal à frente da trincheira: atacante enrosca lento e exposto. Engenheiros constroem e cortam (botão direito no arame)."
+                      className={`relative h-[86px] flex flex-col justify-between p-1.5 border text-left transition-colors cursor-pointer ${
+                        wireDrawMode
+                          ? 'bg-[#2a3826]/95 border-[#84cc16] text-white'
+                          : 'bg-[#171a16]/88 border-white/15 hover:border-white/50 text-[#eef2ec]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between text-[11px] font-mono-num leading-none">
+                        <span className="font-semibold text-[#f3f4f6]">22-54</span>
+                        <span className="text-[10px] text-white/50">Arraste</span>
+                      </div>
+                      <div className="flex items-center justify-center my-auto text-white/90">
+                        <svg viewBox="0 0 48 32" className="w-12 h-8" fill="none" stroke="currentColor" strokeWidth="1.6">
+                          <circle cx="10" cy="16" r="6" />
+                          <circle cx="24" cy="16" r="6" />
+                          <circle cx="38" cy="16" r="6" />
+                          <path d="M4 26 L44 6 M4 6 L44 26" strokeWidth="1" opacity="0.6" />
+                        </svg>
+                      </div>
+                      <div className="text-[9.5px] font-display font-semibold uppercase tracking-wide text-center truncate">
+                        {wireDrawMode ? 'Estendendo...' : 'Arame Farpado'}
                       </div>
                     </button>
                     <button
@@ -1155,6 +1215,18 @@ export function GameHUD({
                     <span>Trincheira (45)</span>
                   </button>
                 )}
+                {selectedSquads.some((s) => s.kind === 'engenharia') && (
+                  <button
+                    onClick={() => {
+                      engine.triggerEngineerWireFront();
+                      onTickRefresh();
+                    }}
+                    title="Estender arame farpado à frente da trincheira pronta mais perto da Engenharia"
+                    className="px-2 py-0.5 border border-zinc-300/50 bg-black/30 text-[10px] uppercase font-display tracking-wider text-zinc-200 flex items-center gap-1 cursor-pointer"
+                  >
+                    <span>Arame à frente</span>
+                  </button>
+                )}
               </div>
             </div>
           ) : selectedVehicles.length > 0 ? (
@@ -1260,11 +1332,13 @@ export function GameHUD({
 
         {/* Bottom-Center: Placement / Trench / Air Hint or Quiet Event Toast */}
         <div className="pointer-events-auto flex flex-col items-center gap-1.5 max-w-md mx-auto">
-          {(activePlacement || activeAirId || attackMoveArmed || trenchDrawMode) && (
+          {(activePlacement || activeAirId || attackMoveArmed || trenchDrawMode || wireDrawMode) && (
             <div className="bg-[#161916]/95 border border-[#84cc16] px-3 py-1 text-xs flex items-center gap-3 shadow-lg">
               <span className="text-[#d9f99d]">
-                {trenchDrawMode
-                  ? 'Traçar Trincheira · Arraste botão esquerdo no mapa · Dir. cancela'
+                {wireDrawMode
+                  ? 'Arame Farpado · Arraste à frente da trincheira · Dir. cancela'
+                  : trenchDrawMode
+                  ? 'Traçar Trincheira · Encoste a ponta numa vala para ligar ramal à rede · Dir. cancela'
                   : activePlacement
                   ? `Obra: ${BUILDING_SPECS[activePlacement].name} · Esq. constrói · Dir. cancela`
                   : activeAirId

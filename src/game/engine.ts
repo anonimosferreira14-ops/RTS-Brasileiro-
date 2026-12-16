@@ -60,6 +60,7 @@ import {
   VehicleSpec,
   VehicleWreck,
   VeterancyRank,
+  WireSegment,
 } from './types';
 
 export const FOG_CELL = 40;
@@ -87,6 +88,7 @@ export class RTSGameEngine {
   public economy: Record<'player' | 'enemy', EconomyState>;
   public buildings: Building[] = [];
   public trenchSegments: TrenchSegment[] = [];
+  public wireSegments: WireSegment[] = []; // Rodada 3: barbed-wire belts
   public cityZones: Record<'player' | 'enemy', CityZone> = {
     player: { team: 'player', side: 'west', x: WEST_BASE.x, y: WEST_BASE.y, radius: CITY_ZONE_RADIUS },
     enemy: { team: 'enemy', side: 'east', x: EAST_BASE.x, y: EAST_BASE.y, radius: CITY_ZONE_RADIUS },
@@ -767,53 +769,116 @@ export class RTSGameEngine {
     rawX2: number,
     rawY2: number
   ): TrenchDrawPreview {
+    return this.validateDrawnLine(team, rawX1, rawY1, rawX2, rawY2, 'trench');
+  }
+
+  public validateWireLine(
+    team: 'player' | 'enemy',
+    rawX1: number,
+    rawY1: number,
+    rawX2: number,
+    rawY2: number
+  ): TrenchDrawPreview {
+    return this.validateDrawnLine(team, rawX1, rawY1, rawX2, rawY2, 'wire');
+  }
+
+  /** Shared trace validation for trench and wire. Rodada 3: an endpoint
+   *  dropped near a friendly trench snaps ONTO it (closest point, so a
+   *  ramal can tee into the middle of a line, not only end-to-end) — that
+   *  physical join is what makes separate segments one network. */
+  private validateDrawnLine(
+    team: 'player' | 'enemy',
+    rawX1: number,
+    rawY1: number,
+    rawX2: number,
+    rawY2: number,
+    kind: 'trench' | 'wire'
+  ): TrenchDrawPreview {
     const dx = rawX2 - rawX1;
     const dy = rawY2 - rawY1;
     const rawLen = Math.hypot(dx, dy);
     const maxLen = 240;
-    const minLen = 55;
+    const minLen = kind === 'trench' ? 55 : 40;
     const clampScale = rawLen > maxLen ? maxLen / rawLen : 1;
-    const x1 = rawX1;
-    const y1 = rawY1;
-    const x2 = rawX1 + dx * clampScale;
-    const y2 = rawY1 + dy * clampScale;
-    const length = Math.hypot(x2 - x1, y2 - y1);
-    const cost = Math.round(30 + Math.max(minLen, length) * 0.28);
+    let x1 = rawX1;
+    let y1 = rawY1;
+    let x2 = rawX1 + dx * clampScale;
+    let y2 = rawY1 + dy * clampScale;
 
-    // Find snapped posto_mg / bunker_aa within 85px of either endpoint
+    // Snap endpoints onto friendly trenches (and, for wire, onto wire ends
+    // so belts chain). Snapping never collapses the trace below min length.
+    let connectsToNetwork = false;
+    let networkSize = 0;
+    const snapPoint = (px: number, py: number, ox: number, oy: number) => {
+      let best: { x: number; y: number; d: number; net: number } | null = null;
+      for (const seg of this.trenchSegments) {
+        if (seg.team !== team) continue;
+        const info = this.pointToSegmentInfo(px, py, seg.x1, seg.y1, seg.x2, seg.y2);
+        if (info.dist <= 52 && (!best || info.dist < best.d)) {
+          best = { x: info.cx, y: info.cy, d: info.dist, net: seg.networkId };
+        }
+      }
+      if (kind === 'wire') {
+        for (const w of this.wireSegments) {
+          if (w.team !== team) continue;
+          for (const e of [{ x: w.x1, y: w.y1 }, { x: w.x2, y: w.y2 }]) {
+            const d = Math.hypot(px - e.x, py - e.y);
+            if (d <= 42 && (!best || d < best.d)) best = { x: e.x, y: e.y, d, net: 0 };
+          }
+        }
+      }
+      if (best && Math.hypot(best.x - ox, best.y - oy) >= minLen * 0.8) {
+        connectsToNetwork = true;
+        if (best.net > 0) {
+          networkSize = Math.max(
+            networkSize,
+            this.trenchSegments.filter((t) => t.networkId === best!.net).length
+          );
+        }
+        return { x: best.x, y: best.y };
+      }
+      return { x: px, y: py };
+    };
+    const s1 = snapPoint(x1, y1, x2, y2);
+    x1 = s1.x; y1 = s1.y;
+    const s2 = snapPoint(x2, y2, x1, y1);
+    x2 = s2.x; y2 = s2.y;
+
+    const length = Math.hypot(x2 - x1, y2 - y1);
+    const cost =
+      kind === 'trench'
+        ? Math.round(30 + Math.max(minLen, length) * 0.28)
+        : Math.round(16 + Math.max(minLen, length) * 0.16);
+    const base = { x1, y1, x2, y2, cost, kind, connectsToNetwork, networkSize };
+
     const snappedBuildingIds: number[] = [];
-    for (const b of this.buildings) {
-      if (b.team !== team) continue;
-      if (b.kind !== 'posto_mg' && b.kind !== 'bunker_aa') continue;
-      if (Math.hypot(b.x - x1, b.y - y1) <= 85 || Math.hypot(b.x - x2, b.y - y2) <= 85) {
-        snappedBuildingIds.push(b.id);
+    if (kind === 'trench') {
+      for (const b of this.buildings) {
+        if (b.team !== team) continue;
+        if (b.kind !== 'posto_mg' && b.kind !== 'bunker_aa') continue;
+        if (Math.hypot(b.x - x1, b.y - y1) <= 85 || Math.hypot(b.x - x2, b.y - y2) <= 85) {
+          snappedBuildingIds.push(b.id);
+        }
       }
     }
 
     if (length < minLen) {
       return {
-        x1,
-        y1,
-        x2,
-        y2,
-        cost,
+        ...base,
         valid: false,
-        reason: 'Arraste pelo menos 55m para traçar a trincheira',
+        reason:
+          kind === 'trench'
+            ? 'Arraste pelo menos 55m para traçar a trincheira'
+            : 'Arraste pelo menos 40m para estender o arame',
         snappedBuildingIds,
       };
     }
 
     if (
-      x1 < 90 ||
-      x1 > WORLD_WIDTH - 90 ||
-      x2 < 90 ||
-      x2 > WORLD_WIDTH - 90 ||
-      y1 < 90 ||
-      y1 > WORLD_HEIGHT - 90 ||
-      y2 < 90 ||
-      y2 > WORLD_HEIGHT - 90
+      x1 < 90 || x1 > WORLD_WIDTH - 90 || x2 < 90 || x2 > WORLD_WIDTH - 90 ||
+      y1 < 90 || y1 > WORLD_HEIGHT - 90 || y2 < 90 || y2 > WORLD_HEIGHT - 90
     ) {
-      return { x1, y1, x2, y2, cost, valid: false, reason: 'Fora dos limites do mapa', snappedBuildingIds };
+      return { ...base, valid: false, reason: 'Fora dos limites do mapa', snappedBuildingIds };
     }
 
     const samples = 7;
@@ -822,21 +887,21 @@ export class RTSGameEngine {
       const sx = x1 + (x2 - x1) * t;
       const sy = y1 + (y2 - y1) * t;
       if (isPointInRiver(sx, sy)) {
-        return { x1, y1, x2, y2, cost, valid: false, reason: 'Trincheira não pode atravessar o rio', snappedBuildingIds };
+        return { ...base, valid: false, reason: kind === 'trench' ? 'Trincheira não pode atravessar o rio' : 'Arame não pode atravessar o rio', snappedBuildingIds };
       }
       if (isOnRoad(sx, sy, 8)) {
-        return { x1, y1, x2, y2, cost, valid: false, reason: 'Mantenha a estrada livre de valas', snappedBuildingIds };
+        return { ...base, valid: false, reason: kind === 'trench' ? 'Mantenha a estrada livre de valas' : 'Mantenha a estrada livre de arame', snappedBuildingIds };
       }
       for (const b of this.buildings) {
         if (b.kind === 'trincheira') continue;
         if (Math.abs(sx - b.x) <= b.width * 0.5 + 10 && Math.abs(sy - b.y) <= b.height * 0.5 + 10) {
-          return { x1, y1, x2, y2, cost, valid: false, reason: `Bloqueado: ${BUILDING_SPECS[b.kind].name}`, snappedBuildingIds };
+          return { ...base, valid: false, reason: `Bloqueado: ${BUILDING_SPECS[b.kind].name}`, snappedBuildingIds };
         }
       }
       for (const ub of this.urbanBuildings) {
         if (ub.kind === 'praca') continue;
         if (Math.abs(sx - ub.x) <= ub.width * 0.5 + 8 && Math.abs(sy - ub.y) <= ub.height * 0.5 + 8) {
-          return { x1, y1, x2, y2, cost, valid: false, reason: ub.damageState === 'ruina' ? 'Bloqueado: ruína urbana' : 'Bloqueado: edificação urbana', snappedBuildingIds };
+          return { ...base, valid: false, reason: ub.damageState === 'ruina' ? 'Bloqueado: ruína urbana' : 'Bloqueado: edificação urbana', snappedBuildingIds };
         }
       }
     }
@@ -845,24 +910,200 @@ export class RTSGameEngine {
       const midX = (x1 + x2) * 0.5;
       const midY = (y1 + y2) * 0.5;
       if (!this.isExploredOrNearFriendlyBase(team, midX, midY)) {
-        return { x1, y1, x2, y2, cost, valid: false, reason: 'Névoa não explorada — avance tropas ou cave perto da base/FOB', snappedBuildingIds };
+        return { ...base, valid: false, reason: 'Névoa não explorada — avance tropas ou cave perto da base/FOB', snappedBuildingIds };
       }
     }
 
     if (this.economy[team].supply < cost) {
-      return {
-        x1,
-        y1,
-        x2,
-        y2,
-        cost,
-        valid: false,
-        reason: `Supply insuficiente (${cost} necessários)`,
-        snappedBuildingIds,
-      };
+      return { ...base, valid: false, reason: `Supply insuficiente (${cost} necessários)`, snappedBuildingIds };
     }
 
-    return { x1, y1, x2, y2, cost, valid: true, reason: null, snappedBuildingIds };
+    return { ...base, valid: true, reason: null, snappedBuildingIds };
+  }
+
+  /** Rebuild trench connected components. Two friendly segments join when
+   *  they touch/cross within 30px (snapped ramais land exactly on the line;
+   *  hand-drawn near-misses still link). Runs on place/destroy only. */
+  public recomputeTrenchNetworks() {
+    const segs = this.trenchSegments;
+    for (const seg of segs) seg.connectedTrenchIds = [];
+    const parent = new Map<number, number>();
+    const find = (id: number): number => {
+      let r = id;
+      while (parent.get(r) !== r) r = parent.get(r)!;
+      return r;
+    };
+    for (const seg of segs) parent.set(seg.id, seg.id);
+    for (let i = 0; i < segs.length; i++) {
+      for (let j = i + 1; j < segs.length; j++) {
+        const a = segs[i];
+        const b = segs[j];
+        if (a.team !== b.team) continue;
+        const d = Math.min(
+          this.pointToSegmentInfo(a.x1, a.y1, b.x1, b.y1, b.x2, b.y2).dist,
+          this.pointToSegmentInfo(a.x2, a.y2, b.x1, b.y1, b.x2, b.y2).dist,
+          this.pointToSegmentInfo(b.x1, b.y1, a.x1, a.y1, a.x2, a.y2).dist,
+          this.pointToSegmentInfo(b.x2, b.y2, a.x1, a.y1, a.x2, a.y2).dist
+        );
+        if (d <= 30) {
+          a.connectedTrenchIds.push(b.id);
+          b.connectedTrenchIds.push(a.id);
+          parent.set(find(a.id), find(b.id));
+        }
+      }
+    }
+    // Stable small ids per component (min segment id), so HUD/renderer can
+    // talk about "the system" without flickering between frames.
+    for (const seg of segs) seg.networkId = find(seg.id);
+  }
+
+  public trenchNetworkSize(networkId: number): number {
+    return this.trenchSegments.filter((t) => t.networkId === networkId).length;
+  }
+
+  /** Nearest finished friendly trench point to (x,y), within maxDist. */
+  private nearestTrenchPoint(
+    team: TeamId,
+    x: number,
+    y: number,
+    maxDist: number
+  ): { seg: TrenchSegment; x: number; y: number; dist: number } | null {
+    let best: { seg: TrenchSegment; x: number; y: number; dist: number } | null = null;
+    for (const seg of this.trenchSegments) {
+      if (seg.team !== team || seg.progress < 100) continue;
+      const info = this.pointToSegmentInfo(x, y, seg.x1, seg.y1, seg.x2, seg.y2);
+      if (info.dist <= maxDist && (!best || info.dist < best.dist)) {
+        best = { seg, x: info.cx, y: info.cy, dist: info.dist };
+      }
+    }
+    return best;
+  }
+
+  /** Protected route along a trench network from squad position to a target
+   *  on/near the same network: Dijkstra over segment endpoints + junction
+   *  points (where ramais tee in). Returns waypoints inside the ditch, or
+   *  [] when start/target are not on one connected system. Flooded stretches
+   *  cost extra, so the route prefers the dry ramal. */
+  public findTrenchPath(
+    team: TeamId,
+    fromX: number,
+    fromY: number,
+    toX: number,
+    toY: number
+  ): Array<{ x: number; y: number }> {
+    const start = this.nearestTrenchPoint(team, fromX, fromY, 60);
+    const goal = this.nearestTrenchPoint(team, toX, toY, 60);
+    if (!start || !goal) return [];
+    if (start.seg.networkId !== goal.seg.networkId) return [];
+    const net = this.trenchSegments.filter(
+      (t) => t.team === team && t.progress >= 100 && t.networkId === start.seg.networkId
+    );
+    if (net.length === 0) return [];
+
+    interface Node { x: number; y: number; segIds: number[] }
+    const nodes: Node[] = [];
+    const nodeAt = (x: number, y: number, segId: number): number => {
+      for (let i = 0; i < nodes.length; i++) {
+        if (Math.hypot(nodes[i].x - x, nodes[i].y - y) <= 26) {
+          if (!nodes[i].segIds.includes(segId)) nodes[i].segIds.push(segId);
+          return i;
+        }
+      }
+      nodes.push({ x, y, segIds: [segId] });
+      return nodes.length - 1;
+    };
+    // Endpoints + every junction (closest point between joined segments).
+    for (const seg of net) {
+      nodeAt(seg.x1, seg.y1, seg.id);
+      nodeAt(seg.x2, seg.y2, seg.id);
+    }
+    for (const seg of net) {
+      for (const otherId of seg.connectedTrenchIds) {
+        const other = net.find((t) => t.id === otherId);
+        if (!other || other.id <= seg.id) continue;
+        const cand = [
+          this.pointToSegmentInfo(seg.x1, seg.y1, other.x1, other.y1, other.x2, other.y2),
+          this.pointToSegmentInfo(seg.x2, seg.y2, other.x1, other.y1, other.x2, other.y2),
+          this.pointToSegmentInfo(other.x1, other.y1, seg.x1, seg.y1, seg.x2, seg.y2),
+          this.pointToSegmentInfo(other.x2, other.y2, seg.x1, seg.y1, seg.x2, seg.y2),
+        ].sort((a, b) => a.dist - b.dist)[0];
+        nodeAt(cand.cx, cand.cy, seg.id);
+        nodeAt(cand.cx, cand.cy, other.id);
+      }
+    }
+    const startNode = nodeAt(start.x, start.y, start.seg.id);
+    const goalNode = nodeAt(goal.x, goal.y, goal.seg.id);
+
+    // Edges: nodes sharing a segment, cost = distance along the ditch,
+    // flooded segment stretches cost up to 2.2x (wading under fire).
+    const segById = new Map(net.map((t) => [t.id, t]));
+    const adj = new Map<number, Array<{ to: number; cost: number }>>();
+    const addEdge = (a: number, b: number, cost: number) => {
+      if (!adj.has(a)) adj.set(a, []);
+      adj.get(a)!.push({ to: b, cost });
+    };
+    for (const seg of net) {
+      const onSeg = nodes
+        .map((n, i) => ({ n, i }))
+        .filter(({ n }) => n.segIds.includes(seg.id));
+      for (let i = 0; i < onSeg.length; i++) {
+        for (let j = i + 1; j < onSeg.length; j++) {
+          const d = Math.hypot(onSeg[i].n.x - onSeg[j].n.x, onSeg[i].n.y - onSeg[j].n.y);
+          const cost = d * (1 + 1.2 * seg.flood);
+          addEdge(onSeg[i].i, onSeg[j].i, cost);
+          addEdge(onSeg[j].i, onSeg[i].i, cost);
+        }
+      }
+      void segById;
+    }
+
+    const dist = new Array(nodes.length).fill(Infinity);
+    const prev = new Array(nodes.length).fill(-1);
+    const done = new Array(nodes.length).fill(false);
+    dist[startNode] = 0;
+    for (let iter = 0; iter < nodes.length; iter++) {
+      let u = -1;
+      let bestD = Infinity;
+      for (let i = 0; i < nodes.length; i++) {
+        if (!done[i] && dist[i] < bestD) { bestD = dist[i]; u = i; }
+      }
+      if (u === -1 || u === goalNode) break;
+      done[u] = true;
+      for (const e of adj.get(u) ?? []) {
+        if (dist[u] + e.cost < dist[e.to]) {
+          dist[e.to] = dist[u] + e.cost;
+          prev[e.to] = u;
+        }
+      }
+    }
+    if (!isFinite(dist[goalNode])) return [];
+    const path: Array<{ x: number; y: number }> = [];
+    let cur = goalNode;
+    while (cur !== -1) {
+      path.unshift({ x: nodes[cur].x, y: nodes[cur].y });
+      if (cur === startNode) break;
+      cur = prev[cur];
+    }
+    path.push({ x: toX, y: toY });
+    // Drop waypoints already underfoot; keep the rest as the protected route.
+    return path.filter((pt, i) => i === path.length - 1 || Math.hypot(pt.x - fromX, pt.y - fromY) > 18);
+  }
+
+  /** Give a squad a move order, routing through its trench network when both
+   *  ends sit on the same connected system (movement under cover). */
+  public orderSquadMove(sq: Squad, tx: number, ty: number, attackMove = false) {
+    if (sq.garrisonId !== null) this.ungarrisonSquad(sq);
+    sq.targetX = tx;
+    sq.targetY = ty;
+    sq.order = attackMove ? 'attack_move' : 'move';
+    sq.targetBuildingId = null;
+    sq.targetWireId = null;
+    sq.trenchPath = attackMove ? [] : this.findTrenchPath(sq.team, sq.x, sq.y, tx, ty);
+    sq.trenchPathIdx = 0;
+    if (sq.trenchPath.length > 1 && sq.team === 'player' && sq.speechTimer <= 0) {
+      sq.speechText = 'Pela trincheira!';
+      sq.speechTimer = 1.6;
+    }
   }
 
   public placeTrenchLine(
@@ -904,8 +1145,18 @@ export class RTSGameEngine {
       floodWarned: false,
       drainingWorkers: 0,
       connectedBuildingIds: [...check.snappedBuildingIds],
+      networkId: 0,
+      connectedTrenchIds: [],
     };
     this.trenchSegments.push(seg);
+    this.recomputeTrenchNetworks();
+    const netSize = this.trenchNetworkSize(seg.networkId);
+    if (team === 'player' && netSize > 1) {
+      this.notify(
+        `Ramal ligado ao sistema de trincheiras (${netSize} trechos conectados) — tropas se movem pela rede sob cobertura.`,
+        'success'
+      );
+    }
 
     if (team === 'player') {
       tacticalAudio.playOrder();
@@ -945,11 +1196,149 @@ export class RTSGameEngine {
     return seg;
   }
 
+  /** Lay a barbed-wire belt. When the trace sits in front of a friendly
+   *  trench (within 85px, parallel-ish) it links to that trench as its
+   *  obstacle line. Engineers/infantry build it under the same rules. */
+  public placeWireLine(
+    team: 'player' | 'enemy',
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number
+  ): WireSegment | null {
+    const check = this.validateWireLine(team, x1, y1, x2, y2);
+    if (!check.valid) {
+      if (team === 'player') {
+        tacticalAudio.playError();
+        this.notify(check.reason || 'Traçado de arame inválido', 'warn');
+      }
+      return null;
+    }
+    this.economy[team].supply -= check.cost;
+    const dx = check.x2 - check.x1;
+    const dy = check.y2 - check.y1;
+    const length = Math.max(1, Math.hypot(dx, dy));
+    const midX = (check.x1 + check.x2) * 0.5;
+    const midY = (check.y1 + check.y2) * 0.5;
+    const guard = this.nearestTrenchPoint(team, midX, midY, 95);
+    const wire: WireSegment = {
+      id: this.uid(),
+      team,
+      x1: check.x1,
+      y1: check.y1,
+      x2: check.x2,
+      y2: check.y2,
+      length,
+      normalX: -dy / length,
+      normalY: dx / length,
+      progress: 0,
+      hp: 60,
+      maxHp: 260,
+      activeWorkers: 0,
+      underFirePaused: false,
+      trenchId: guard ? guard.seg.id : null,
+    };
+    this.wireSegments.push(wire);
+    if (team === 'player') {
+      tacticalAudio.playOrder();
+      const sel = this.squads.filter(
+        (s) => s.selected && s.team === 'player' && !s.surrendered && s.embarkedVehicleId === null
+      );
+      const crew =
+        sel.length > 0
+          ? sel
+          : this.squads
+              .filter(
+                (s) =>
+                  s.team === 'player' && !s.surrendered && s.embarkedVehicleId === null &&
+                  s.soldiers.some((sol) => sol.state === 'alive')
+              )
+              .sort((a, b) => {
+                const score = (s: Squad) =>
+                  Math.hypot(s.x - midX, s.y - midY) -
+                  (s.kind === 'engenharia' ? 260 : 0) -
+                  (s.order === 'idle' ? 140 : 0);
+                return score(a) - score(b);
+              })
+              .slice(0, 1);
+      for (const sq of crew) this.assignSquadToWire(sq, wire);
+      this.notify(
+        guard
+          ? 'Arame farpado à frente da trincheira — atacante enrosca lento e exposto. Engenheiros constroem/cortam.'
+          : 'Traçado de arame marcado — engenheiros estendem a cerca.',
+        'info'
+      );
+    }
+    return wire;
+  }
+
+  /** One-click wire in front of the nearest finished friendly trench to the
+   *  selected engineers (toward the enemy side), same paid trace. */
+  public triggerEngineerWireFront() {
+    const sq = this.squads.find(
+      (s) => s.selected && s.team === 'player' && s.kind === 'engenharia' && s.embarkedVehicleId === null
+    );
+    if (!sq) return;
+    const near = this.nearestTrenchPoint('player', sq.x, sq.y, 420);
+    if (!near) {
+      this.notify('Nenhuma trincheira pronta perto da Engenharia para proteger com arame.', 'warn');
+      return;
+    }
+    const seg = near.seg;
+    // Front = side facing the enemy base.
+    const enemyBase = this.config.playerSide === 'west' ? this.eastBase : this.westBase;
+    const midX = (seg.x1 + seg.x2) * 0.5;
+    const midY = (seg.y1 + seg.y2) * 0.5;
+    const side =
+      Math.sign((enemyBase.x - midX) * seg.normalX + (enemyBase.y - midY) * seg.normalY) || 1;
+    const off = 42 * side;
+    const wire = this.placeWireLine(
+      'player',
+      seg.x1 + seg.normalX * off,
+      seg.y1 + seg.normalY * off,
+      seg.x2 + seg.normalX * off,
+      seg.y2 + seg.normalY * off
+    );
+    if (wire) this.assignSquadToWire(sq, wire);
+  }
+
+  public assignSquadToWire(sq: Squad, wire: WireSegment) {
+    if (sq.garrisonId !== null) this.ungarrisonSquad(sq);
+    sq.order = 'wire';
+    sq.targetWireId = wire.id;
+    sq.targetTrenchId = null;
+    sq.targetBuildingId = null;
+    sq.targetVehicleId = null;
+    sq.trenchPath = [];
+    sq.targetX = (wire.x1 + wire.x2) * 0.5;
+    sq.targetY = (wire.y1 + wire.y2) * 0.5;
+    sq.isRetreating = false;
+    sq.speechText = 'Estendendo arame!';
+    sq.speechTimer = 2.0;
+  }
+
+  public assignSquadToCutWire(sq: Squad, wire: WireSegment) {
+    if (sq.garrisonId !== null) this.ungarrisonSquad(sq);
+    sq.order = 'cut_wire';
+    sq.targetWireId = wire.id;
+    sq.targetTrenchId = null;
+    sq.targetBuildingId = null;
+    sq.targetVehicleId = null;
+    sq.trenchPath = [];
+    sq.targetX = (wire.x1 + wire.x2) * 0.5;
+    sq.targetY = (wire.y1 + wire.y2) * 0.5;
+    sq.isRetreating = false;
+    sq.speechText = 'Cortando o arame!';
+    sq.speechTimer = 2.0;
+  }
+
   public assignSquadToBuild(sq: Squad, b: Building) {
     if (sq.garrisonId !== null) this.ungarrisonSquad(sq);
     sq.order = 'build';
     sq.targetBuildingId = b.id;
     sq.targetTrenchId = null;
+    sq.targetWireId = null;
+    sq.trenchPath = [];
     sq.targetVehicleId = null;
     sq.targetX = b.x;
     sq.targetY = b.y;
@@ -962,6 +1351,8 @@ export class RTSGameEngine {
     if (sq.garrisonId !== null) this.ungarrisonSquad(sq);
     sq.order = 'drain';
     sq.targetTrenchId = seg.id;
+    sq.targetWireId = null;
+    sq.trenchPath = [];
     sq.targetBuildingId = null;
     sq.targetVehicleId = null;
     sq.targetX = (seg.x1 + seg.x2) * 0.5;
@@ -975,6 +1366,8 @@ export class RTSGameEngine {
     if (sq.garrisonId !== null) this.ungarrisonSquad(sq);
     sq.order = 'dig';
     sq.targetTrenchId = seg.id;
+    sq.targetWireId = null;
+    sq.trenchPath = [];
     sq.targetBuildingId = null;
     sq.targetVehicleId = null;
     sq.targetX = (seg.x1 + seg.x2) * 0.5;
@@ -1354,6 +1747,12 @@ export class RTSGameEngine {
         trenchFlood: 0,
         inTrench: false,
         floodExposure: 0,
+        inCrater: false,
+        craterDepth: 0,
+        inWire: false,
+        mudDepth: 0,
+        bombardmentTimer: 0,
+        bombardmentIntensity: 0,
         suppressed: 0,
         crouched: false,
         brokenTimer: 0,
@@ -1425,6 +1824,9 @@ export class RTSGameEngine {
       digProgress: 0,
       targetBuildingId: null,
       targetTrenchId: null,
+      targetWireId: null,
+      trenchPath: [],
+      trenchPathIdx: 0,
       targetVehicleId: null,
       homePostX: x,
       homePostY: y,
@@ -1639,6 +2041,35 @@ export class RTSGameEngine {
       return;
     }
 
+    // Right-clicked barbed wire: own unfinished -> build it; any finished
+    // belt + engineers selected -> cut/remove it (enemy belt blocking the
+    // assault, or own belt in the way). Non-engineers just move there.
+    const clickedWire = this.wireSegments.find(
+      (w) => this.pointToSegmentInfo(wx, wy, w.x1, w.y1, w.x2, w.y2).dist <= 22
+    );
+    if (clickedWire && selSquads.length > 0 && !attackMove) {
+      const engineers = selSquads.filter((sq) => sq.kind === 'engenharia');
+      if (clickedWire.team === 'player' && clickedWire.progress < 100) {
+        for (const sq of selSquads) this.assignSquadToWire(sq, clickedWire);
+        tacticalAudio.playOrder();
+        this.spawnPing(wx, wy, '#c8cfc9');
+        return;
+      }
+      if (engineers.length > 0) {
+        for (const sq of engineers) this.assignSquadToCutWire(sq, clickedWire);
+        this.notify(
+          clickedWire.team === 'player'
+            ? 'Engenharia removendo o arame.'
+            : 'Engenharia cortando o arame inimigo — cobertura para eles!',
+          'info'
+        );
+        tacticalAudio.playOrder();
+        this.spawnPing(wx, wy, '#e8b34b');
+        return;
+      }
+      this.notify('Arame farpado: só a Engenharia corta. Infantaria enrosca lenta e exposta.', 'warn');
+    }
+
     // Check if right-clicked a drawn trench segment (unfinished -> dig, completed -> man the trench)
     const clickedTrench = this.trenchSegments.find(
       (seg) =>
@@ -1662,13 +2093,13 @@ export class RTSGameEngine {
         }
         const others = selSquads.filter((sq) => sq.kind !== 'engenharia');
         others.forEach((sq, i) => {
-          if (sq.garrisonId !== null) this.ungarrisonSquad(sq);
           const t = others.length <= 1 ? 0.5 : 0.16 + 0.68 * (i / (others.length - 1));
-          sq.targetX = clickedTrench.x1 + (clickedTrench.x2 - clickedTrench.x1) * t;
-          sq.targetY = clickedTrench.y1 + (clickedTrench.y2 - clickedTrench.y1) * t;
-          sq.order = 'move';
+          this.orderSquadMove(
+            sq,
+            clickedTrench.x1 + (clickedTrench.x2 - clickedTrench.x1) * t,
+            clickedTrench.y1 + (clickedTrench.y2 - clickedTrench.y1) * t
+          );
           sq.targetTrenchId = clickedTrench.id;
-          sq.targetBuildingId = null;
           sq.targetVehicleId = null;
         });
         tacticalAudio.playOrder();
@@ -1676,14 +2107,15 @@ export class RTSGameEngine {
         return;
       }
       selSquads.forEach((sq, i) => {
-        if (sq.garrisonId !== null) this.ungarrisonSquad(sq);
-        // Spread along the trench line so squads man separate stretches
+        // Spread along the trench line so squads man separate stretches;
+        // if already on the connected system they walk the network under cover.
         const t = selSquads.length <= 1 ? 0.5 : 0.16 + 0.68 * (i / (selSquads.length - 1));
-        sq.targetX = clickedTrench.x1 + (clickedTrench.x2 - clickedTrench.x1) * t;
-        sq.targetY = clickedTrench.y1 + (clickedTrench.y2 - clickedTrench.y1) * t;
-        sq.order = 'move';
+        this.orderSquadMove(
+          sq,
+          clickedTrench.x1 + (clickedTrench.x2 - clickedTrench.x1) * t,
+          clickedTrench.y1 + (clickedTrench.y2 - clickedTrench.y1) * t
+        );
         sq.targetTrenchId = clickedTrench.id;
-        sq.targetBuildingId = null;
         sq.targetVehicleId = null;
       });
       tacticalAudio.playOrder();
@@ -1748,12 +2180,8 @@ export class RTSGameEngine {
     let idx = 0;
 
     for (const sq of selSquads) {
-      if (sq.garrisonId !== null) this.ungarrisonSquad(sq);
       const dest = slot(idx++);
-      sq.targetX = dest.x;
-      sq.targetY = dest.y;
-      sq.order = attackMove ? 'attack_move' : 'move';
-      sq.targetBuildingId = null;
+      this.orderSquadMove(sq, dest.x, dest.y, attackMove);
       sq.targetTrenchId = null;
       sq.targetVehicleId = null;
       sq.isRetreating = false;
@@ -1995,7 +2423,6 @@ export class RTSGameEngine {
       Math.min(1, this.groundWetness + (this.rainIntensity / 85 - (1 - this.rainIntensity) / 260) * dt)
     );
 
-    if (this.trenchSegments.length === 0 && !this.buildings.some((b) => b.kind === 'trincheira')) return;
 
     // Engineers able to drain right now: alive, on a drain order or idle
     // beside the work, not pinned by suppression. Same rule for the AI.
@@ -2066,6 +2493,30 @@ export class RTSGameEngine {
           this.spawnPing(b.x, b.y, '#7fa6b8');
         } else if (b.flood < 0.35) {
           b.floodWarned = false;
+        }
+      }
+    }
+
+    // Network drainage: bailing one stretch pulls water through the joins,
+    // so connected ramais drain at 40% of the worked segment's rate.
+    for (const seg of this.trenchSegments) {
+      if (seg.drainingWorkers <= 0) continue;
+      for (const otherId of seg.connectedTrenchIds) {
+        const other = this.trenchSegments.find((t) => t.id === otherId);
+        if (other) other.flood = Math.max(0, other.flood - 0.004 * dt);
+      }
+    }
+
+    // Crater bowls pool rain into mud and dry slowly; engineers draining a
+    // nearby trench (or idle beside the crater) bail the mud out too.
+    for (const cr of this.craters) {
+      const target = this.groundWetness * (0.35 + 0.65 * cr.depth);
+      const rate = target > cr.mud ? dt / 90 : dt / 240;
+      cr.mud = Math.max(0, Math.min(1, cr.mud + Math.sign(target - cr.mud) * Math.min(Math.abs(target - cr.mud), rate)));
+      for (const d of drainers) {
+        if (Math.hypot(d.x - cr.x, d.y - cr.y) <= cr.radius + 70) {
+          cr.mud = Math.max(0, cr.mud - 0.006 * dt);
+          break;
         }
       }
     }
@@ -2326,8 +2777,9 @@ export class RTSGameEngine {
       }
     }
 
-    // Update worker-only drawn trench segments
+    // Update worker-only drawn trench segments + wire belts
     this.updateTrenchSegments(dt);
+    this.updateWireSegments(dt);
 
     // Update dedicated supply convoys for Mini Bases Avançadas (FOBs)
     this.updateFobSupplyLines(dt);
@@ -2352,7 +2804,14 @@ export class RTSGameEngine {
     for (let ti = this.trenchSegments.length - 1; ti >= 0; ti--) {
       const seg = this.trenchSegments[ti];
       if (seg.hp <= 0) {
+        // A collapsed stretch breaks the network: recompute components so
+        // protected movement stops at the gap until a ramal reconnects it.
         this.trenchSegments.splice(ti, 1);
+        this.recomputeTrenchNetworks();
+        if (seg.team === 'player') {
+          this.notify('Trecho de trincheira desabou sob bombardeio — rede cortada nesse ponto!', 'danger');
+          this.spawnPing((seg.x1 + seg.x2) * 0.5, (seg.y1 + seg.y2) * 0.5, '#e07b72');
+        }
         continue;
       }
 
@@ -2415,6 +2874,96 @@ export class RTSGameEngine {
               sq.order = 'idle';
             }
           }
+        }
+      }
+    }
+  }
+
+  /** Wire belts: built like trenches (engineers fastest, suppression pauses
+   *  work), cut only by engineers standing at the belt. A belt at hp<=0 is
+   *  gone (artillery/tracked vehicles also tear it — see splash/vehicles). */
+  private updateWireSegments(dt: number) {
+    for (let wi = this.wireSegments.length - 1; wi >= 0; wi--) {
+      const wire = this.wireSegments[wi];
+      if (wire.hp <= 0) {
+        this.wireSegments.splice(wi, 1);
+        for (const sq of this.squads) {
+          if (sq.targetWireId === wire.id) {
+            sq.targetWireId = null;
+            if (sq.order === 'wire' || sq.order === 'cut_wire') sq.order = 'idle';
+          }
+        }
+        if (wire.team === 'player') {
+          this.notify('Arame farpado destruído — a linha ficou aberta nesse trecho!', 'warn');
+          this.spawnPing((wire.x1 + wire.x2) * 0.5, (wire.y1 + wire.y2) * 0.5, '#e8b34b');
+        }
+        continue;
+      }
+
+      let builders = 0;
+      let builderWeight = 0;
+      let cutters = 0;
+      let paused = false;
+      for (const sq of this.squads) {
+        if (sq.surrendered || sq.isRetreating || sq.embarkedVehicleId !== null || sq.garrisonId !== null) continue;
+        const building =
+          sq.team === wire.team &&
+          ((sq.order === 'wire' && sq.targetWireId === wire.id) ||
+            (sq.order === 'idle' &&
+              this.pointToSegmentInfo(sq.x, sq.y, wire.x1, wire.y1, wire.x2, wire.y2).dist < 80));
+        const cutting = sq.order === 'cut_wire' && sq.targetWireId === wire.id;
+        if (!building && !cutting) continue;
+        for (const sol of sq.soldiers) {
+          if (sol.state !== 'alive') continue;
+          const info = this.pointToSegmentInfo(sol.x, sol.y, wire.x1, wire.y1, wire.x2, wire.y2);
+          const pauseThresh =
+            sol.trait === 'nervoso' ? 0.22
+            : sol.trait === 'calmo_sob_fogo' || sol.trait === 'veterano_trincheira' ? 0.72
+            : 0.45;
+          if (building && wire.progress < 100) {
+            if (info.dist > 100) continue;
+            if (sol.suppressed > pauseThresh) { paused = true; continue; }
+            builders++;
+            builderWeight +=
+              (sol.rank === 'recruta' ? 0.62 : sol.rank === 'experiente' ? 1.0 : 1.55) *
+              (sol.role === 'engenheiro' ? 1.85 : 1.0);
+          } else if (cutting) {
+            // Only engineers with cutters, right at the belt, under the
+            // same suppression rule — cutting wire in the open is exposed work.
+            if (sol.role !== 'engenheiro' || info.dist > 34) continue;
+            if (sol.suppressed > pauseThresh) { paused = true; continue; }
+            cutters++;
+          }
+        }
+      }
+      wire.activeWorkers = builders + cutters;
+      wire.underFirePaused = paused && builders + cutters === 0;
+
+      if (builders > 0 && wire.progress < 100) {
+        const rate = (100 / 9) * Math.min(2.6, builderWeight * 0.24);
+        wire.progress = Math.min(100, wire.progress + rate * dt);
+        wire.hp = Math.min(wire.maxHp, wire.hp + (wire.maxHp * 0.78 * rate * dt) / 100);
+        if (wire.progress >= 100) {
+          if (wire.team === 'player') this.notify('Arame farpado pronto — atacante enrosca lento e exposto.', 'success');
+          for (const sq of this.squads) {
+            if (sq.order === 'wire' && sq.targetWireId === wire.id) sq.order = 'idle';
+          }
+        }
+      }
+      if (cutters > 0) {
+        // ~14s for a full engineer squad at the belt; progress unravels too.
+        const cutRate = Math.min(3.2, cutters * 0.55);
+        wire.hp -= (wire.maxHp / 14) * cutRate * dt;
+        wire.progress = Math.max(0, wire.progress - (100 / 14) * cutRate * dt);
+        if (Math.random() < dt * 2 && this.particles.length < 340) {
+          const t = Math.random();
+          this.particles.push({
+            x: wire.x1 + (wire.x2 - wire.x1) * t,
+            y: wire.y1 + (wire.y2 - wire.y1) * t,
+            vx: (Math.random() - 0.5) * 30, vy: -14 - Math.random() * 16,
+            size: 1.7, endSize: 0.8, color: '#fbbf24', alpha: 0.9,
+            life: 0.3, maxLife: 0.3, kind: 'spark',
+          });
         }
       }
     }
@@ -3547,6 +4096,9 @@ export class RTSGameEngine {
             sol.inCover = true;
             sol.trenchFlood = 0;
             sol.inTrench = false;
+            sol.inCrater = false;
+            sol.inWire = false;
+            sol.mudDepth = 0;
             sol.floodExposure = Math.max(0, sol.floodExposure - dt * 0.6);
             sol.action = 'garrisoning';
             sol.crouched = sol.suppressed > 0.5;
@@ -3779,6 +4331,28 @@ export class RTSGameEngine {
         const recovery = dt * (hasCmdAura ? 6.5 : 2.6) * (1 - 0.72 * floodedFrac);
         sq.moral = Math.min(100, sq.moral + recovery);
       }
+      // Mud on the march + recent shelling grind squad morale down (floored
+      // like flooding: misery alone never surrenders a squad, it makes the
+      // next burst the one that breaks them). Deep dry trench shelters both.
+      const mudFrac =
+        aliveSoldiers.length > 0
+          ? aliveSoldiers.filter((s) => s.mudDepth > 0.45 && !s.inTrench).length / aliveSoldiers.length
+          : 0;
+      const shelled = aliveSoldiers.filter((s) => s.bombardmentTimer > 0);
+      const shelledFrac = aliveSoldiers.length > 0 ? shelled.length / aliveSoldiers.length : 0;
+      const avgShell =
+        shelled.length > 0
+          ? shelled.reduce((sum, s) => sum + s.bombardmentIntensity, 0) / shelled.length
+          : 0;
+      if (mudFrac >= 0.5 && sq.order !== 'idle') {
+        sq.moral = Math.max(Math.min(34, sq.moral), sq.moral - dt * 0.55 * mudFrac);
+      }
+      if (shelledFrac >= 0.4) {
+        sq.moral = Math.max(
+          Math.min(16, sq.moral),
+          sq.moral - dt * 1.5 * avgShell * shelledFrac
+        );
+      }
       if (floodedFrac >= 0.4) {
         const exposure = Math.min(1, Math.max(...floodedAlive.map((s) => s.floodExposure)) / 45);
         // Floor at 28 for the flood drain only — never raise morale that
@@ -3804,6 +4378,20 @@ export class RTSGameEngine {
           sol.moral = Math.max(5, sol.moral - moralDrop * dt);
         } else if (!nearCutFob && sol.trenchFlood <= 0.35) {
           sol.moral = Math.min(100, sol.moral + 2.2 * dt);
+        }
+        if (sol.bombardmentTimer > 0) {
+          // Exposed under shellfire his nerve goes first; chest-deep in a
+          // dry trench he mostly just flinches.
+          const shelter = sol.inTrench && sol.trenchFlood < 0.4 ? 0.25 : sol.inCrater || sq.garrisonId !== null ? 0.55 : 1;
+          const traitMult =
+            sol.trait === 'nervoso' ? 1.4 : sol.trait === 'calmo_sob_fogo' || sol.trait === 'veterano_trincheira' ? 0.55 : 1;
+          sol.moral = Math.max(
+            Math.min(10, sol.moral),
+            sol.moral - dt * 1.9 * sol.bombardmentIntensity * shelter * traitMult
+          );
+        }
+        if (sol.mudDepth > 0.5 && !sol.inTrench && sq.order !== 'idle') {
+          sol.moral = Math.max(Math.min(30, sol.moral), sol.moral - dt * 0.5 * sol.mudDepth);
         }
         if (sol.trenchFlood > 0.35) {
           const exposure = Math.min(1, sol.floodExposure / 45);
@@ -3883,6 +4471,21 @@ export class RTSGameEngine {
         }
       }
       const activeWorkTrench = activeDigTrench ?? activeDrainTrench;
+      // Wire work (build own belt / cut a belt): same work-order shape.
+      let activeWorkWire: WireSegment | null = null;
+      if ((sq.order === 'wire' || sq.order === 'cut_wire') && sq.targetWireId !== null) {
+        activeWorkWire =
+          this.wireSegments.find(
+            (w) => w.id === sq.targetWireId && (sq.order === 'cut_wire' || w.progress < 100)
+          ) ?? null;
+        if (!activeWorkWire) {
+          sq.order = 'idle';
+          sq.targetWireId = null;
+        } else {
+          sq.targetX = (activeWorkWire.x1 + activeWorkWire.x2) * 0.5;
+          sq.targetY = (activeWorkWire.y1 + activeWorkWire.y2) * 0.5;
+        }
+      }
 
       // Squad center & movement
       const tpl = getSquadTemplateForFaction(sq.kind, sq.faction);
@@ -3891,17 +4494,51 @@ export class RTSGameEngine {
       // Rain on the march + mud underfoot (surface-dependent) + wading out
       // of a flooded trench: the squad center slows with its soldiers.
       squadSpeed *= 1 - 0.05 * this.rainIntensity;
-      squadSpeed *= this.mudSpeedFactor(sq.x, sq.y, 'infantry');
+      // Mud holds the march: wet soil by surface, plus the mud actually
+      // under the men's boots (crater bowls, flooded ditch). Inside a dry
+      // trench network the duckboards keep them out of the worst of it.
+      const onTrenchPath = sq.trenchPath.length > 0 && sq.trenchPathIdx < sq.trenchPath.length;
+      squadSpeed *= onTrenchPath
+        ? 1 - (1 - this.mudSpeedFactor(sq.x, sq.y, 'infantry')) * 0.35
+        : this.mudSpeedFactor(sq.x, sq.y, 'infantry');
       if (aliveSoldiers.length > 0) {
         const meanFlood =
           aliveSoldiers.reduce((sum, s) => sum + s.trenchFlood, 0) / aliveSoldiers.length;
         squadSpeed *= 1 - 0.25 * meanFlood;
+        const meanMud =
+          aliveSoldiers.reduce((sum, s) => sum + s.mudDepth, 0) / aliveSoldiers.length;
+        squadSpeed *= 1 - 0.22 * meanMud;
+        // Entangled in hostile wire the whole squad crawls; own wire has
+        // known gaps and only checks the pace.
+        const wireFrac =
+          aliveSoldiers.filter((s) => s.inWire).length / aliveSoldiers.length;
+        if (wireFrac > 0) squadSpeed *= 1 - 0.55 * wireFrac;
       }
 
-      const waypoint = this.steerAroundRiver(sq.x, sq.y, sq.targetX, sq.targetY, false);
+      // Protected movement: follow the trench-network route waypoint by
+      // waypoint; the final target stays sq.targetX/Y for arrival/orders.
+      let waypoint = this.steerAroundRiver(sq.x, sq.y, sq.targetX, sq.targetY, false);
+      let pathRemaining = 0;
+      if (onTrenchPath && (sq.order === 'move' || sq.order === 'attack_move')) {
+        while (
+          sq.trenchPathIdx < sq.trenchPath.length - 1 &&
+          Math.hypot(sq.trenchPath[sq.trenchPathIdx].x - sq.x, sq.trenchPath[sq.trenchPathIdx].y - sq.y) <= 20
+        ) {
+          sq.trenchPathIdx++;
+        }
+        waypoint = sq.trenchPath[sq.trenchPathIdx];
+        for (let pi = sq.trenchPathIdx; pi < sq.trenchPath.length; pi++) {
+          const from = pi === sq.trenchPathIdx ? sq : sq.trenchPath[pi - 1];
+          pathRemaining += Math.hypot(sq.trenchPath[pi].x - from.x, sq.trenchPath[pi].y - from.y);
+        }
+      } else if (sq.trenchPath.length > 0 && sq.order !== 'move' && sq.order !== 'attack_move') {
+        sq.trenchPath = [];
+        sq.trenchPathIdx = 0;
+      }
       const dxSq = waypoint.x - sq.x;
       const dySq = waypoint.y - sq.y;
       const distSq = Math.hypot(dxSq, dySq);
+      const finalDist = Math.hypot(sq.targetX - sq.x, sq.targetY - sq.y);
 
       // Pause advance during attack_move if enemy in effective range of the squad
       let engagePause = false;
@@ -3927,23 +4564,29 @@ export class RTSGameEngine {
         }
       }
 
-      const stopDist = activeWorkBuilding ? Math.max(activeWorkBuilding.width, activeWorkBuilding.height) * 0.55 + 24 : activeWorkTrench ? 28 : 14;
+      const stopDist = activeWorkBuilding ? Math.max(activeWorkBuilding.width, activeWorkBuilding.height) * 0.55 + 24 : activeWorkTrench || activeWorkWire ? 28 : 14;
+      const travelDist = pathRemaining > 0 ? pathRemaining : distSq;
       const isMoving =
-        distSq > stopDist &&
+        travelDist > stopDist &&
+        distSq > 2 &&
         (sq.order === 'move' ||
           sq.order === 'garrison' ||
           sq.order === 'embark' ||
           sq.order === 'build' ||
           sq.order === 'dig' ||
           sq.order === 'drain' ||
+          sq.order === 'wire' ||
+          sq.order === 'cut_wire' ||
           (sq.order === 'attack_move' && !engagePause));
 
       if (isMoving) {
         const step = Math.min(distSq, squadSpeed * dt);
         sq.x += (dxSq / distSq) * step;
         sq.y += (dySq / distSq) * step;
-      } else if (distSq <= 16 && (sq.order === 'move' || sq.order === 'attack_move')) {
+      } else if (finalDist <= 16 && (sq.order === 'move' || sq.order === 'attack_move')) {
         sq.order = 'idle';
+        sq.trenchPath = [];
+        sq.trenchPathIdx = 0;
       }
 
       // Choose optional drag rescuer (protetor or closest soldier if downed comrade is out of cover)
@@ -3971,12 +4614,14 @@ export class RTSGameEngine {
       // interleave around the site/trench instead of overlapping 1:1
       let workRank = 0;
       let workCount = 1;
-      if (activeWorkBuilding || activeWorkTrench) {
+      if (activeWorkBuilding || activeWorkTrench || activeWorkWire) {
         const peers = this.squads.filter(
           (o) =>
             o.team === sq.team &&
             (activeWorkBuilding
               ? o.order === 'build' && o.targetBuildingId === activeWorkBuilding.id
+              : activeWorkWire
+              ? (o.order === 'wire' || o.order === 'cut_wire') && o.targetWireId === activeWorkWire.id
               : (o.order === 'dig' || o.order === 'drain') && o.targetTrenchId === activeWorkTrench!.id)
         );
         workCount = Math.max(1, peers.length);
@@ -3997,6 +4642,8 @@ export class RTSGameEngine {
           0,
           sol.suppressed -
             dt * (sol.inCover ? 0.62 : 0.35) * (1 - 0.45 * sol.trenchFlood) *
+              (1 - 0.3 * sol.mudDepth) *
+              (sol.bombardmentTimer > 0 ? 1 - 0.45 * sol.bombardmentIntensity : 1) *
               (sol.fallBackTimer > 0 ? 1.7 : 1)
         );
         sol.recoilTimer = Math.max(0, sol.recoilTimer - dt);
@@ -4025,7 +4672,14 @@ export class RTSGameEngine {
           // and surrender remain the squad-level outcomes above this.
           sol.brokenTimer += dt;
           const breakAfter =
-            sol.trait === 'nervoso' ? 1.3 : sol.trait === 'calmo_sob_fogo' || sol.rank === 'veterano' ? 3.4 : 2.2;
+            (sol.trait === 'nervoso' ? 1.3 : sol.trait === 'calmo_sob_fogo' || sol.rank === 'veterano' ? 3.4 : 2.2) *
+            // Shelling breaks men faster than rifle fire; deep trench holds
+            // them, open ground and wire do not.
+            (sol.bombardmentTimer > 0
+              ? sol.inTrench && sol.trenchFlood < 0.4
+                ? 1.25
+                : 1 - 0.45 * sol.bombardmentIntensity
+              : 1);
           if (sol.brokenTimer >= breakAfter) {
             sol.fallBackTimer = 2.4;
             sol.fallBackCooldown = 14;
@@ -4242,6 +4896,16 @@ export class RTSGameEngine {
           const ry = activeWorkBuilding.height * 0.52 + 16;
           desiredX = activeWorkBuilding.x + Math.cos(a) * rx;
           desiredY = activeWorkBuilding.y + Math.sin(a) * ry;
+        } else if (activeWorkWire && !isMoving) {
+          // Spread along the belt; cutters kneel right at the wire, builders
+          // work from their own side.
+          const t =
+            0.06 +
+            0.88 * ((workRank + (i + 0.5) / Math.max(1, sq.soldiers.length)) / workCount);
+          const sideDist = sq.order === 'cut_wire' ? 10 : 16;
+          const side = ((i + workRank) % 2 === 0 ? 1 : -1) * sideDist;
+          desiredX = activeWorkWire.x1 + (activeWorkWire.x2 - activeWorkWire.x1) * t + activeWorkWire.normalX * side;
+          desiredY = activeWorkWire.y1 + (activeWorkWire.y2 - activeWorkWire.y1) * t + activeWorkWire.normalY * side;
         } else if (activeWorkTrench && !isMoving) {
           const t =
             0.06 +
@@ -4269,7 +4933,7 @@ export class RTSGameEngine {
 
         // Formation/work slots never target a rooftop: push the desired
         // point out of any building footprint before steering to it.
-        if (!activeWorkTrench) {
+        if (!activeWorkTrench && !activeWorkWire) {
           const pushed = this.pushPointOutOfBuildings(desiredX, desiredY);
           desiredX = pushed.x;
           desiredY = pushed.y;
@@ -4293,7 +4957,7 @@ export class RTSGameEngine {
           sq.order === 'attack_move' &&
           !sq.isRetreating &&
           sol.suppressed > Math.max(0.45, solTol);
-        if ((isMoving && !veerToCover) || activeWorkBuilding || activeWorkTrench || sol.fallBackTimer > 0) {
+        if ((isMoving && !veerToCover) || activeWorkBuilding || activeWorkTrench || activeWorkWire || sol.fallBackTimer > 0) {
           sol.coverTargetX = null;
           sol.coverTargetY = null;
         } else {
@@ -4415,6 +5079,55 @@ export class RTSGameEngine {
         } else {
           sol.floodExposure = Math.max(0, sol.floodExposure - dt * 0.6);
         }
+        // Shell crater: shallow cover when he drops into the bowl (never as
+        // good as the deep trench), muddy floor that holds his boots.
+        sol.inCrater = false;
+        sol.craterDepth = 0;
+        let craterMud = 0;
+        for (const cr of this.craters) {
+          const cd = Math.hypot(sol.x - cr.x, sol.y - cr.y);
+          if (cd <= cr.radius * 0.92) {
+            sol.inCrater = true;
+            sol.craterDepth = cr.depth * (1 - (cd / Math.max(1, cr.radius)) * 0.45);
+            craterMud = Math.max(craterMud, cr.mud);
+            if (!sol.inTrench) sol.inCover = true;
+            break;
+          }
+        }
+        // Barbed wire: finished belt entangles him. Hostile wire strips his
+        // cover (he is upright, snagged, in the open) unless he is already
+        // down in a trench/crater; own wire only checks his pace.
+        sol.inWire = false;
+        let wireHostile = false;
+        for (const w of this.wireSegments) {
+          if (w.progress < 100) continue;
+          if (this.pointToSegmentInfo(sol.x, sol.y, w.x1, w.y1, w.x2, w.y2).dist <= 13) {
+            sol.inWire = true;
+            wireHostile = this.areHostile(sq.team, w.team);
+            break;
+          }
+        }
+        if (sol.inWire && wireHostile && !sol.inTrench && !sol.inCrater) {
+          sol.inCover = false;
+          sol.crouched = false; // snagged upright: cannot duck into cover
+          sol.suppressed = Math.min(1, sol.suppressed + dt * 0.1);
+        }
+        // Mud underfoot: soaked open soil, crater mud, flooded ditch water.
+        const surface = roadSurfaceAt(sol.x, sol.y);
+        const soilMud =
+          surface === 'paved' ? this.groundWetness * 0.12
+          : surface === 'dirt' ? this.groundWetness * 0.55
+          : this.groundWetness * 0.42;
+        sol.mudDepth = Math.max(
+          0,
+          Math.min(1, Math.max(soilMud, craterMud * 0.9, sol.trenchFlood * 0.85))
+        );
+        // Recent shelling still shaking him (bombardment morale, Rodada 3).
+        if (sol.bombardmentTimer > 0) {
+          sol.bombardmentTimer = Math.max(0, sol.bombardmentTimer - dt);
+          if (sol.bombardmentTimer === 0) sol.bombardmentIntensity = 0;
+          else sol.bombardmentIntensity = Math.max(0, sol.bombardmentIntensity - dt * 0.05);
+        }
         for (const sm of this.smokes) {
           if (Math.hypot(sol.x - sm.x, sol.y - sm.y) <= sm.radius) {
             sol.inCover = true;
@@ -4434,9 +5147,16 @@ export class RTSGameEngine {
           const catchUp = isMoving ? Math.min(70, sdist * 1.1) : 0;
           // Wading: up to -38% inside a brim-full trench.
           const wadeFactor = 1 - 0.38 * sol.trenchFlood;
+          // Mud grips boots, crater rims must be climbed, hostile wire
+          // snags every step (own wire: known gaps, half the check).
+          const terrainFactor =
+            (1 - 0.3 * sol.mudDepth) *
+            (sol.inCrater && !sol.inTrench ? 1 - 0.22 * sol.craterDepth : 1) *
+            (sol.inWire ? (wireHostile ? 0.34 : 0.68) : 1);
           const moveSpd =
             (squadSpeed * (sprinting ? 1.25 : medic && downedList.length > 0 ? 0.9 : 1.12) + catchUp) *
             wadeFactor *
+            terrainFactor *
             // Crouched under suppression he shuffles; falling back he runs.
             (sol.crouched && !sprinting ? 0.7 : 1);
           const step = Math.min(sdist, moveSpd * dt);
@@ -4480,10 +5200,11 @@ export class RTSGameEngine {
             : sol.trait === 'calmo_sob_fogo' || sol.trait === 'veterano_trincheira'
             ? 0.72
             : 0.45;
-        if (activeWorkTrench && sdist <= 28 && sol.suppressed <= pauseThresh) {
+        if ((activeWorkTrench || activeWorkWire) && sdist <= 28 && sol.suppressed <= pauseThresh) {
           sol.action = 'digging';
           sol.workAnimPhase += dt * 5.2;
-          const info = this.pointToSegmentInfo(sol.x, sol.y, activeWorkTrench.x1, activeWorkTrench.y1, activeWorkTrench.x2, activeWorkTrench.y2);
+          const workSeg = (activeWorkTrench ?? activeWorkWire)!;
+          const info = this.pointToSegmentInfo(sol.x, sol.y, workSeg.x1, workSeg.y1, workSeg.x2, workSeg.y2);
           sol.angle = Math.atan2(info.cy - sol.y, info.cx - sol.x);
           if (Math.random() < 0.03 && this.particles.length < 340) {
             // Draining tosses water/mud out of the ditch; digging in soaked
@@ -4883,7 +5604,31 @@ export class RTSGameEngine {
         const mudMult = v.inWater
           ? 1.0
           : this.mudSpeedFactor(v.x, v.y, v.spec.wheels === 0 ? 'tracked' : 'wheeled');
-        const speedMult = (v.inWater ? 0.58 : 1.0) * dryMult * mudMult;
+        // Crater bowls bog vehicles (wheeled worst); wire wraps axles of
+        // wheeled vehicles and checks them, tracked hulls crush through
+        // and tear the belt down as they cross.
+        let terrainMult = 1;
+        for (const cr of this.craters) {
+          if (Math.hypot(v.x - cr.x, v.y - cr.y) <= cr.radius) {
+            terrainMult *= 1 - (v.spec.wheels === 0 ? 0.18 : 0.34) * cr.depth * (0.5 + 0.5 * cr.mud);
+            break;
+          }
+        }
+        for (const w of this.wireSegments) {
+          if (w.progress < 100) continue;
+          if (this.pointToSegmentInfo(v.x, v.y, w.x1, w.y1, w.x2, w.y2).dist <= 20) {
+            if (v.spec.wheels === 0) {
+              terrainMult *= 0.82;
+              w.hp -= 26 * dt;
+              w.progress = Math.max(0, Math.min(w.progress, (w.hp / w.maxHp) * 100));
+            } else {
+              terrainMult *= 0.45;
+              w.hp -= 7 * dt;
+            }
+            break;
+          }
+        }
+        const speedMult = (v.inWater ? 0.58 : 1.0) * dryMult * mudMult * terrainMult;
         const targetAngle = Math.atan2(dy, dx);
         v.angle = targetAngle;
         const step = Math.min(dist, v.spec.speed * speedMult * dt);
@@ -5000,7 +5745,7 @@ export class RTSGameEngine {
       for (let k = 0; k < 4; k++) {
         const bx = a.targetX + (Math.random() - 0.5) * a.spec.radius * 0.9;
         const by = a.targetY + (Math.random() - 0.5) * a.spec.radius * 0.9;
-        this.applySplashDamage(a.team, bx, by, a.spec.radius * 0.72, a.spec.damage * 0.45, a.spec.damage * 0.6);
+        this.applySplashDamage(a.team, bx, by, a.spec.radius * 0.72, a.spec.damage * 0.45, a.spec.damage * 0.6, 'shell');
         this.spawnExplosion(bx, by, 44);
       }
     }
@@ -5032,7 +5777,15 @@ export class RTSGameEngine {
     const lowMorale = sq.moral < 22;
     const outOfAmmo = sq.ammo <= 2 && sq.moral < 48;
     const surrounded = ratio >= 2.5 && sq.moral < 42;
-    if (!lowMorale && !outOfAmmo && !surrounded) return 0;
+    // Sustained shelling of exposed men: broken nerve + hostile power near
+    // is enough even before morale fully collapses. Men in a deep trench
+    // do not count as exposed.
+    const aliveNow = sq.soldiers.filter((s) => s.state === 'alive');
+    const exposedShelled =
+      aliveNow.length > 0 &&
+      aliveNow.filter((s) => s.bombardmentTimer > 0 && !s.inTrench).length / aliveNow.length >= 0.5;
+    const shelledBroken = exposedShelled && sq.moral < 34 && ratio >= 1.4;
+    if (!lowMorale && !outOfAmmo && !surrounded && !shelledBroken) return 0;
 
     let rate = 0.2;
     const alive = sq.soldiers.filter((s) => s.state === 'alive');
@@ -5042,6 +5795,7 @@ export class RTSGameEngine {
     else if (ratio >= 2.0) rate *= 1.65;
     if (sq.ammo <= 2) rate *= 1.8;
     if (sq.moral < 12) rate *= 2.1;
+    if (shelledBroken) rate *= 1.7;
     if (sq.team === 'player') rate *= 0.45;
     return rate;
   }
@@ -5531,7 +6285,7 @@ export class RTSGameEngine {
 
       if (p.life >= p.maxLife) {
         if (p.splashRadius > 0) {
-          this.applySplashDamage(p.team, p.x, p.y, p.splashRadius, p.damage, p.antiArmor);
+          this.applySplashDamage(p.team, p.x, p.y, p.splashRadius, p.damage, p.antiArmor, p.kind);
           this.spawnExplosion(p.x, p.y, p.splashRadius * 0.75);
         } else {
           this.applyPointDamage(p.team, p.x, p.y, p.damage, p.antiArmor, p.startX, p.startY);
@@ -5637,7 +6391,13 @@ export class RTSGameEngine {
               appliedDirectional = true;
             }
           }
-          if (!appliedDirectional && sol.inCover) dmg *= 0.48 + 0.18 * sol.trenchFlood;
+          if (!appliedDirectional && sol.inCover) {
+            // Crater bowl is shallow cover; a wall/trench parapet is better.
+            dmg *= sol.inCrater && !sol.inTrench
+              ? 0.74 - 0.18 * sol.craterDepth
+              : 0.48 + 0.18 * sol.trenchFlood;
+          }
+          if (sol.inWire && !sol.inTrench && !sol.inCrater) dmg *= 1.18; // snagged upright, exposed
           if (sq.garrisonId !== null) dmg *= 0.4;
           sol.hp -= dmg;
           sol.suppressed = Math.min(1, sol.suppressed + 0.18);
@@ -5685,23 +6445,87 @@ export class RTSGameEngine {
     }
   }
 
-  private applySplashDamage(attackerTeam: TeamId, x: number, y: number, radius: number, damage: number, antiArmor: number) {
+  private applySplashDamage(
+    attackerTeam: TeamId,
+    x: number,
+    y: number,
+    radius: number,
+    damage: number,
+    antiArmor: number,
+    kind: Projectile['kind'] | 'shell' = 'shell'
+  ) {
+    // Artillery/mortar/CAS shelling is bombardment: near misses shake nerve
+    // well past the lethal radius, and repeated shells stack. Small direct
+    // explosives (rocket/FPV/AA) suppress locally but do not bombard.
+    const isBombardment = kind === 'mortar' || kind === 'shell';
+    const shakeRadius = isBombardment ? radius * 2.1 : radius;
     for (const sq of this.squads) {
       if (!this.areHostile(attackerTeam, sq.team) || sq.embarkedVehicleId !== null) continue;
       for (const sol of sq.soldiers) {
         if (sol.state !== 'alive') continue;
         const d = Math.hypot(sol.x - x, sol.y - y);
+        if (d > shakeRadius) continue;
+        // Shelter factor: chest-deep dry trench >> crater/garrison > open.
+        const shelter =
+          sol.inTrench && sol.trenchFlood < 0.4 ? 0.22
+          : sol.inTrench ? 0.45
+          : sol.inCrater ? 0.55
+          : sq.garrisonId !== null ? 0.5
+          : sol.inCover ? 0.7
+          : 1;
+        if (isBombardment) {
+          const proximity = 1 - (d / shakeRadius) * 0.65;
+          const hit = proximity * shelter;
+          sol.bombardmentTimer = Math.max(sol.bombardmentTimer, 5 + 4 * hit);
+          sol.bombardmentIntensity = Math.min(1, sol.bombardmentIntensity + 0.38 * hit);
+          sol.suppressed = Math.min(1, sol.suppressed + 0.42 * hit);
+          if (!sq.surrendered) {
+            sq.moral = Math.max(0, sq.moral - 2.6 * hit);
+            sol.moral = Math.max(4, sol.moral - 3.2 * hit);
+          }
+          if (sq.team === 'player' && shelter >= 1 && sol.bombardmentIntensity > 0.75 && sq.speechTimer <= 0) {
+            sq.speechText = 'Artilharia! Cobertura!';
+            sq.speechTimer = 2.0;
+          }
+        }
         if (d <= radius) {
           const falloff = 1 - (d / radius) * 0.6;
           let dmg = damage * falloff * (sq.surrendered ? 0.55 : 1.0);
-          if (sol.inCover) dmg *= 0.55 + 0.2 * sol.trenchFlood;
+          // Deep trench sheds most fragments; crater bowl only some; a man
+          // snagged in wire takes the burst standing up.
+          dmg *= sol.inTrench
+            ? 0.34 + 0.3 * sol.trenchFlood
+            : sol.inCrater
+            ? 0.78 - 0.2 * sol.craterDepth
+            : sol.inCover
+            ? 0.55 + 0.2 * sol.trenchFlood
+            : 1;
+          if (sol.inWire && !sol.inTrench && !sol.inCrater) dmg *= 1.15;
           sol.hp -= dmg;
-          sol.suppressed = Math.min(1, sol.suppressed + 0.35);
-          sq.moral = Math.max(0, sq.moral - 3.5);
+          sol.suppressed = Math.min(1, sol.suppressed + 0.35 * shelter + 0.1);
+          sq.moral = Math.max(0, sq.moral - 3.5 * shelter);
           if (sol.hp <= 0) {
             this.handleSoldierDownOrDead(sq, sol, attackerTeam);
           }
         }
+      }
+    }
+
+    // Shells tear the obstacle line itself: wire shreds fast, trench
+    // parapets slump slower — sustained bombardment opens the network.
+    for (const w of this.wireSegments) {
+      if (!this.areHostile(attackerTeam, w.team)) continue;
+      const d = this.pointToSegmentInfo(x, y, w.x1, w.y1, w.x2, w.y2).dist;
+      if (d <= radius + 18) {
+        w.hp -= damage * 1.15 * (1 - (d / (radius + 24)) * 0.6);
+        w.progress = Math.max(0, Math.min(w.progress, (w.hp / w.maxHp) * 100));
+      }
+    }
+    for (const seg of this.trenchSegments) {
+      if (!this.areHostile(attackerTeam, seg.team)) continue;
+      const d = this.pointToSegmentInfo(x, y, seg.x1, seg.y1, seg.x2, seg.y2).dist;
+      if (d <= radius + 14) {
+        seg.hp -= damage * 0.55 * (1 - (d / (radius + 20)) * 0.6);
       }
     }
 
@@ -5864,16 +6688,40 @@ export class RTSGameEngine {
 
   private spawnExplosion(x: number, y: number, radius: number) {
     const surface = this.surfaceAt(x, y);
-    // A fresh crater where it detonates (not in the river), kept longer now
-    // that the field tells the story of the battle.
+    // Persistent shell crater (not in the river): it never fades. A new
+    // burst inside an old bowl deepens/widens it instead of stacking a
+    // second disc, so a shelled field becomes a crater field of real
+    // cover + mud, bounded in count without erasing the battle's story.
     if (radius >= 20 && surface !== 'water') {
-      this.craters.push({
-        x,
-        y,
-        radius: Math.min(30, radius * 0.48),
-        rotation: Math.random() * Math.PI * 2,
-      });
-      if (this.craters.length > 110) this.craters.shift();
+      const newRadius = Math.min(34, radius * 0.5);
+      const depth = Math.max(0.3, Math.min(1, radius / 62));
+      const existing = this.craters.find(
+        (cr) => Math.hypot(cr.x - x, cr.y - y) <= Math.max(cr.radius, newRadius) * 0.85
+      );
+      if (existing) {
+        existing.radius = Math.min(42, Math.max(existing.radius, newRadius) + 1.6);
+        existing.depth = Math.min(1, existing.depth + depth * 0.35);
+        existing.mud = Math.min(1, existing.mud + this.groundWetness * 0.3);
+      } else if (this.craters.length < 420) {
+        this.craters.push({
+          x,
+          y,
+          radius: newRadius,
+          rotation: Math.random() * Math.PI * 2,
+          depth,
+          mud: this.groundWetness * (0.3 + 0.5 * depth),
+        });
+      } else {
+        // Field saturated: deepen the nearest bowl rather than deleting one.
+        let nearest = this.craters[0];
+        let nd = Infinity;
+        for (const cr of this.craters) {
+          const d = Math.hypot(cr.x - x, cr.y - y);
+          if (d < nd) { nd = d; nearest = cr; }
+        }
+        nearest.depth = Math.min(1, nearest.depth + 0.15);
+        nearest.radius = Math.min(42, nearest.radius + 1);
+      }
     }
     if (this.particles.length > 470) return;
     const wet = this.groundWetness > 0.3;
@@ -6295,6 +7143,8 @@ export class RTSGameEngine {
             s.order !== 'build' &&
             s.order !== 'dig' &&
             s.order !== 'drain' &&
+            s.order !== 'wire' &&
+            s.order !== 'cut_wire' &&
             s.ammo >= 18 &&
             s.moral >= 35 &&
             s.soldiers.filter((sol) => sol.state === 'alive').length > 2
@@ -6378,7 +7228,7 @@ export class RTSGameEngine {
     // rearmed (ammo >= 70) and steadied, exactly like a player squad must.
     const fallingBack = new Set<number>();
     for (const sq of enemySquads) {
-      if (sq.embarkedVehicleId !== null || sq.order === 'build' || sq.order === 'dig' || sq.order === 'drain') continue;
+      if (sq.embarkedVehicleId !== null || sq.order === 'build' || sq.order === 'dig' || sq.order === 'drain' || sq.order === 'wire' || sq.order === 'cut_wire') continue;
       const broken = aliveOf(sq) <= 2 || sq.moral < 35 || sq.ammo < 18;
       if (!broken) continue;
       const cityHub = nearestEnemyBuilding(sq.x, sq.y, ['hq', 'galpao', 'quartel', 'fabrica_municao']);
@@ -6414,6 +7264,8 @@ export class RTSGameEngine {
         s.order !== 'build' &&
         s.order !== 'dig' &&
         s.order !== 'drain' &&
+        s.order !== 'wire' &&
+        s.order !== 'cut_wire' &&
         s.ammo >= 18 &&
         s.moral >= 30
     );
@@ -6677,23 +7529,83 @@ export class RTSGameEngine {
       }
     }
 
-    // Engineers drain their own flooded trench first (same rule/cost as
-    // the player), otherwise dig one paid trench on the enemy side of the
-    // objective (max 2), then man it via the normal idle assignment below.
+    // Engineers (same rules/costs/fog as the player): drain own flooded
+    // trench first; cut a *spotted* player wire belt blocking the assault
+    // lane; otherwise build the defensive system — trench, then a ramal
+    // joining it into a network, then wire in front of the line.
     const idleEngineer = fitSquads.find((s) => s.kind === 'engenharia' && s.order === 'idle');
     const floodedOwnTrench = this.trenchSegments
       .filter((t) => t.team === 'enemy' && t.progress >= 100 && t.flood > 0.55)
       .sort((a, b) => b.flood - a.flood)[0];
+    const ownTrenches = this.trenchSegments.filter((t) => t.team === 'enemy');
+    const ownFinished = ownTrenches.filter((t) => t.progress >= 100);
+    const blockingWire = this.wireSegments.find(
+      (w) =>
+        w.team === 'player' &&
+        w.progress >= 100 &&
+        Math.hypot((w.x1 + w.x2) * 0.5 - priorityTarget.x, (w.y1 + w.y2) * 0.5 - priorityTarget.y) < 420 &&
+        this.isVisibleTo('enemy', (w.x1 + w.x2) * 0.5, (w.y1 + w.y2) * 0.5)
+    );
     if (idleEngineer && floodedOwnTrench) {
       this.assignSquadToDrain(idleEngineer, floodedOwnTrench);
-    } else if (idleEngineer && this.trenchSegments.filter((t) => t.team === 'enemy').length < 2 && econ.supply >= 110) {
-      const cx = priorityTarget.x - eDir * 135;
-      for (const dy of [0, -95, 95]) {
-        const seg = this.placeTrenchLine('enemy', cx, priorityTarget.y + dy - 70, cx, priorityTarget.y + dy + 70);
-        if (seg) {
-          this.assignSquadToTrench(idleEngineer, seg);
-          break;
+    } else if (idleEngineer && blockingWire && isAssault) {
+      this.assignSquadToCutWire(idleEngineer, blockingWire);
+    } else if (idleEngineer && ownTrenches.length < 1 && econ.supply >= 110) {
+      // Search a small grid on its own side of the objective: the fixed
+      // 135px line usually fell on the road/urban footprint and the AI
+      // never actually dug (found in Rodada 3 harness).
+      let placed: TrenchSegment | null = null;
+      for (const off of [135, 200, 265, 95]) {
+        for (const dy of [0, -95, 95, -175, 175]) {
+          const cx = priorityTarget.x - eDir * off;
+          placed = this.placeTrenchLine('enemy', cx, priorityTarget.y + dy - 70, cx, priorityTarget.y + dy + 70);
+          if (placed) break;
         }
+        if (placed) break;
+      }
+      if (placed) this.assignSquadToTrench(idleEngineer, placed);
+    } else if (idleEngineer && ownFinished.length >= 1 && econ.supply >= 80) {
+      // Ramal first (tático/comandante): extend the system from an endpoint
+      // so the line becomes a connected network (snap joins it physically).
+      // If every ramal trace is blocked, fall through to wire below instead
+      // of idling forever on a failed branch.
+      let ramal: TrenchSegment | null = null;
+      if (ownTrenches.length < 4 && econ.supply >= 130 && this.config.difficulty !== 'recruta') {
+        const anchor = ownFinished[ownFinished.length - 1];
+        const ends = [
+          { x: anchor.x1, y: anchor.y1 },
+          { x: anchor.x2, y: anchor.y2 },
+        ];
+        outer: for (const end of ends) {
+          for (const dirY of [-1, 1]) {
+            for (const bend of [55, 0, -55]) {
+              ramal = this.placeTrenchLine(
+                'enemy', end.x, end.y, end.x + eDir * bend, end.y + dirY * 135
+              );
+              if (ramal) break outer;
+            }
+          }
+        }
+      }
+      if (ramal) {
+        this.assignSquadToTrench(idleEngineer, ramal);
+      } else if (
+        !this.wireSegments.some((w) => w.team === 'enemy' && w.trenchId === ownFinished[0].id)
+      ) {
+      // Wire belt in front of its own line (toward the player side).
+      const seg = ownFinished[0];
+      const midX = (seg.x1 + seg.x2) * 0.5;
+      const midY = (seg.y1 + seg.y2) * 0.5;
+      const side = Math.sign((pBase.x - midX) * seg.normalX + (pBase.y - midY) * seg.normalY) || 1;
+      const off = 42 * side;
+      const wire = this.placeWireLine(
+        'enemy',
+        seg.x1 + seg.normalX * off,
+        seg.y1 + seg.normalY * off,
+        seg.x2 + seg.normalX * off,
+        seg.y2 + seg.normalY * off
+      );
+        if (wire) this.assignSquadToWire(idleEngineer, wire);
       }
     }
 
@@ -6825,9 +7737,12 @@ export class RTSGameEngine {
         .sort((a, b) => a.flood - b.flood)[0];
       if (!reconGate && trench && sq.kind !== 'fpv_squad' && sq.kind !== 'morteiros') {
         const t = 0.25 + (i % 3) * 0.25;
-        sq.targetX = trench.x1 + (trench.x2 - trench.x1) * t;
-        sq.targetY = trench.y1 + (trench.y2 - trench.y1) * t;
-        sq.order = 'move';
+        // Same protected network movement the player gets.
+        this.orderSquadMove(
+          sq,
+          trench.x1 + (trench.x2 - trench.x1) * t,
+          trench.y1 + (trench.y2 - trench.y1) * t
+        );
         sq.targetTrenchId = trench.id;
         continue;
       }
@@ -7046,6 +7961,16 @@ export class RTSGameEngine {
       for (const r of reserved) {
         if (Math.hypot(cx - r.x, cy - r.y) < 14) score += 20;
       }
+      // Never pick a "cover" spot inside hostile wire: snagged + exposed.
+      if (opts?.team) {
+        for (const w of this.wireSegments) {
+          if (w.progress < 100 || !this.areHostile(opts.team, w.team)) continue;
+          if (this.pointToSegmentInfo(cx, cy, w.x1, w.y1, w.x2, w.y2).dist <= 15) {
+            score += 90;
+            break;
+          }
+        }
+      }
       if (score < bestScore) {
         bestScore = score;
         best = { x: cx, y: cy };
@@ -7062,8 +7987,23 @@ export class RTSGameEngine {
       const ux = (seg.x2 - seg.x1) / segLen;
       const uy = (seg.y2 - seg.y1) / segLen;
       // A flooded trench is still cover, just worse: soldiers prefer a dry
-      // wall/post when one is comparably close.
-      consider(info.cx + ux * along, info.cy + uy * along, 30 * (1 - 0.55 * seg.flood), true);
+      // wall/post when one is comparably close. A connected system beats an
+      // isolated stretch: the network is shelter he can also move along.
+      const netBonus = Math.min(14, (this.trenchNetworkSize(seg.networkId) - 1) * 4);
+      consider(info.cx + ux * along, info.cy + uy * along, 30 * (1 - 0.55 * seg.flood) + netBonus, true);
+    }
+
+    // Shell craters: shallow cover a man drops into under fire — worse
+    // than the deep trench, better than open ground; muddy bowls less so.
+    for (const cr of this.craters) {
+      const d = Math.hypot(cr.x - x, cr.y - y);
+      if (d > radius + cr.radius) continue;
+      const a = (slotIndex * 1.7) % (Math.PI * 2);
+      consider(
+        cr.x + Math.cos(a) * cr.radius * 0.35,
+        cr.y + Math.sin(a) * cr.radius * 0.35,
+        10 + 12 * cr.depth - 6 * cr.mud
+      );
     }
 
     for (const b of this.buildings) {

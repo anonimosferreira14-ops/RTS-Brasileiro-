@@ -18,6 +18,7 @@ export default function App() {
   const [activeAirId, setActiveAirId] = useState<string | null>(null);
   const [attackMoveArmed, setAttackMoveArmed] = useState(false);
   const [trenchDrawMode, setTrenchDrawMode] = useState(false);
+  const [wireDrawMode, setWireDrawMode] = useState(false);
   const [muted, setMuted] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -42,6 +43,8 @@ export default function App() {
   attackMoveRef.current = attackMoveArmed;
   const trenchDrawRef = useRef(trenchDrawMode);
   trenchDrawRef.current = trenchDrawMode;
+  const wireDrawRef = useRef(wireDrawMode);
+  wireDrawRef.current = wireDrawMode;
 
   const startNewGame = useCallback((cfg: GameConfig) => {
     const engine = new RTSGameEngine(cfg);
@@ -53,6 +56,7 @@ export default function App() {
     setActiveAirId(null);
     setAttackMoveArmed(false);
     setTrenchDrawMode(false);
+    setWireDrawMode(false);
     trenchDragRef.current = { active: false, startX: 0, startY: 0 };
     setConfig(cfg);
     setHudTick((t) => t + 1);
@@ -87,9 +91,10 @@ export default function App() {
           setHudTick((t) => t + 1);
         }
       } else if (k === 'escape') {
-        if (trenchDrawRef.current) {
+        if (trenchDrawRef.current || wireDrawRef.current) {
           trenchDragRef.current.active = false;
           setTrenchDrawMode(false);
+          setWireDrawMode(false);
         } else if (activePlacementRef.current) setActivePlacement(null);
         else if (activeAirIdRef.current) setActiveAirId(null);
         else if (attackMoveRef.current) setAttackMoveArmed(false);
@@ -183,8 +188,10 @@ export default function App() {
             : null;
 
           let trenchPreview: TrenchDrawPreview | null = null;
-          if (trenchDrawRef.current && trenchDragRef.current.active) {
-            trenchPreview = engine.validateTrenchLine(
+          if ((trenchDrawRef.current || wireDrawRef.current) && trenchDragRef.current.active) {
+            trenchPreview = (wireDrawRef.current
+              ? engine.validateWireLine.bind(engine)
+              : engine.validateTrenchLine.bind(engine))(
               'player',
               trenchDragRef.current.startX,
               trenchDragRef.current.startY,
@@ -242,9 +249,10 @@ export default function App() {
 
     if (e.button === 2) {
       // Right click cancels trench draw, placement or air targeting, otherwise issues tactical order
-      if (trenchDrawMode) {
+      if (trenchDrawMode || wireDrawMode) {
         trenchDragRef.current.active = false;
         setTrenchDrawMode(false);
+        setWireDrawMode(false);
         return;
       }
       if (activePlacement) {
@@ -262,7 +270,7 @@ export default function App() {
     }
 
     if (e.button === 0) {
-      if (trenchDrawMode) {
+      if (trenchDrawMode || wireDrawMode) {
         trenchDragRef.current = { active: true, startX: world.x, startY: world.y };
         return;
       }
@@ -320,9 +328,12 @@ export default function App() {
       const start = trenchDragRef.current;
       trenchDragRef.current = { active: false, startX: 0, startY: 0 };
       const world = screenToWorld(e.clientX, e.clientY);
-      const seg = engine.placeTrenchLine('player', start.startX, start.startY, world.x, world.y);
+      const seg = wireDrawMode
+        ? engine.placeWireLine('player', start.startX, start.startY, world.x, world.y)
+        : engine.placeTrenchLine('player', start.startX, start.startY, world.x, world.y);
       if (seg && !e.shiftKey) {
         setTrenchDrawMode(false);
+        setWireDrawMode(false);
       }
       setHudTick((t) => t + 1);
       return;
@@ -378,11 +389,13 @@ export default function App() {
         activeAirId={activeAirId}
         attackMoveArmed={attackMoveArmed}
         trenchDrawMode={trenchDrawMode}
+        wireDrawMode={wireDrawMode}
         muted={muted}
         onSelectPlacement={(k) => {
           setActiveAirId(null);
           setAttackMoveArmed(false);
           setTrenchDrawMode(false);
+          setWireDrawMode(false);
           trenchDragRef.current.active = false;
           setActivePlacement(k);
         }}
@@ -390,6 +403,7 @@ export default function App() {
           setActivePlacement(null);
           setAttackMoveArmed(false);
           setTrenchDrawMode(false);
+          setWireDrawMode(false);
           trenchDragRef.current.active = false;
           setActiveAirId(id);
         }}
@@ -397,6 +411,7 @@ export default function App() {
           setActivePlacement(null);
           setActiveAirId(null);
           setTrenchDrawMode(false);
+          setWireDrawMode(false);
           trenchDragRef.current.active = false;
           setAttackMoveArmed((v) => !v);
         }}
@@ -404,8 +419,17 @@ export default function App() {
           setActivePlacement(null);
           setActiveAirId(null);
           setAttackMoveArmed(false);
+          setWireDrawMode(false);
           trenchDragRef.current.active = false;
           setTrenchDrawMode((v) => !v);
+        }}
+        onToggleWireDraw={() => {
+          setActivePlacement(null);
+          setActiveAirId(null);
+          setAttackMoveArmed(false);
+          setTrenchDrawMode(false);
+          trenchDragRef.current.active = false;
+          setWireDrawMode((v) => !v);
         }}
         onCancelModes={() => {
           // Direct clears only: chaining the toggle handlers above re-enabled
@@ -414,6 +438,7 @@ export default function App() {
           setActiveAirId(null);
           setAttackMoveArmed(false);
           setTrenchDrawMode(false);
+          setWireDrawMode(false);
           trenchDragRef.current.active = false;
         }}
         onTogglePause={() => {

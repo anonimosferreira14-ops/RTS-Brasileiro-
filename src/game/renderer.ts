@@ -1183,9 +1183,23 @@ export class RTSRenderer {
       // No per-crater rotation: the sprite's lit NW rim / shadowed SE lip
       // must agree with the map sun, not spin with the crater.
       ctx.drawImage(sprite, cr.x - sprite.width * 0.5, cr.y - sprite.height * 0.5);
-      // Rain-filled crater bowl
-      if (engine.groundWetness > 0.35) {
-        const w = engine.groundWetness;
+      // Deep bowl shadow (depth reads from above) + mud/water pooled by
+      // the crater's own mud level, not just global wetness.
+      if (cr.depth > 0.45) {
+        ctx.fillStyle = `rgba(12, 8, 5, ${(cr.depth - 0.45) * 0.5})`;
+        ctx.beginPath();
+        ctx.ellipse(cr.x, cr.y + cr.radius * 0.1, cr.radius * 0.52, cr.radius * 0.34, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      if (cr.mud > 0.18) {
+        const w = cr.mud;
+        ctx.fillStyle = `rgba(56, 44, 30, ${0.3 + 0.4 * w})`;
+        ctx.beginPath();
+        ctx.ellipse(cr.x, cr.y + cr.radius * 0.14, cr.radius * (0.4 + 0.38 * w), cr.radius * (0.24 + 0.24 * w), 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      if (engine.groundWetness > 0.35 && cr.mud > 0.3) {
+        const w = Math.min(engine.groundWetness, cr.mud + 0.25);
         ctx.fillStyle = `rgba(52, 74, 78, ${0.25 + 0.45 * w})`;
         ctx.beginPath();
         ctx.ellipse(cr.x, cr.y + cr.radius * 0.12, cr.radius * (0.35 + 0.4 * w), cr.radius * (0.2 + 0.24 * w), 0, 0, Math.PI * 2);
@@ -1370,6 +1384,9 @@ export class RTSRenderer {
 
     // 5b. Drawn Trench Lines (underneath buildings & units)
     this.drawTrenchSegments(ctx, engine, inView);
+    // 5b2. Barbed-wire belts + selected squad's protected network route
+    this.drawWireSegments(ctx, engine, inView);
+    this.drawTrenchPaths(ctx, engine);
 
     // 5c. Mini Base Avançada (FOB) Supply Convoys
     for (const b of engine.buildings) {
@@ -5514,7 +5531,11 @@ export class RTSRenderer {
       // height (they work beside the ditch, not in it).
       const inTrench =
         sol.inTrench && !isDigging && !isBuilding && !isCarrying && !isDragging && !isSurrendered;
-      const trenchSink = inTrench ? SOLDIER_VISUAL_HEIGHT * 0.416 * sol.heightScale : 0; // até o peito
+      const trenchSink = inTrench
+        ? SOLDIER_VISUAL_HEIGHT * 0.416 * sol.heightScale // até o peito
+        : sol.inCrater && !isDigging && !isBuilding && !isSurrendered
+        ? SOLDIER_VISUAL_HEIGHT * 0.2 * sol.craterDepth * sol.heightScale // cratera rasa: cintura
+        : 0;
 
       // --- Incapacitated: prone body, dropped weapon, pulsing cross badge ---
       if (sol.state === 'downed') {
@@ -5618,6 +5639,23 @@ export class RTSRenderer {
         ctx.fillStyle = `rgba(52, 76, 80, ${0.3 + 0.4 * sol.trenchFlood})`;
         ctx.beginPath();
         ctx.ellipse(0, 3.4, 11.5, 4.6, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Snagged in wire: coil rings around the legs, mud caked on boots.
+      if (sol.inWire && !inTrench) {
+        ctx.strokeStyle = 'rgba(198, 206, 202, 0.85)';
+        ctx.lineWidth = 1.1;
+        for (let ring = 0; ring < 2; ring++) {
+          ctx.beginPath();
+          ctx.ellipse(0, 1.5 - ring * 3.4, 8.6 - ring * 1.4, 3.6 - ring * 0.7, 0, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      }
+      if (sol.mudDepth > 0.5 && !inTrench) {
+        ctx.fillStyle = `rgba(52, 38, 24, ${0.35 + 0.4 * sol.mudDepth})`;
+        ctx.beginPath();
+        ctx.ellipse(0, 3.8, 9.5, 3.8, 0, 0, Math.PI * 2);
         ctx.fill();
       }
 
@@ -8914,6 +8952,57 @@ export class RTSRenderer {
     engine: RTSGameEngine,
     inView: (x: number, y: number, pad?: number) => boolean
   ) {
+    // Network junctions first: a dug channel + parapet disc where ramais
+    // tee into the line, so connected segments read as ONE system.
+    for (const seg of engine.trenchSegments) {
+      if (seg.progress < 100) continue;
+      for (const otherId of seg.connectedTrenchIds) {
+        if (otherId <= seg.id) continue;
+        const other = engine.trenchSegments.find((t) => t.id === otherId);
+        if (!other || other.progress < 100) continue;
+        const cand = [
+          { px: seg.x1, py: seg.y1, q: this.segClosest(seg.x1, seg.y1, other) },
+          { px: seg.x2, py: seg.y2, q: this.segClosest(seg.x2, seg.y2, other) },
+          { px: other.x1, py: other.y1, q: this.segClosest(other.x1, other.y1, seg) },
+          { px: other.x2, py: other.y2, q: this.segClosest(other.x2, other.y2, seg) },
+        ].sort((a, b) => Math.hypot(a.px - a.q.x, a.py - a.q.y) - Math.hypot(b.px - b.q.x, b.py - b.q.y))[0];
+        const jx = (cand.px + cand.q.x) * 0.5;
+        const jy = (cand.py + cand.q.y) * 0.5;
+        if (!inView(jx, jy, 80)) continue;
+        if (seg.team !== 'player' && !engine.isVisibleTo('player', jx, jy)) continue;
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = 'rgba(72, 56, 38, 0.9)';
+        ctx.lineWidth = 27;
+        ctx.beginPath();
+        ctx.moveTo(cand.px, cand.py);
+        ctx.lineTo(cand.q.x, cand.q.y);
+        ctx.stroke();
+        ctx.strokeStyle = '#14100a';
+        ctx.lineWidth = 16;
+        ctx.beginPath();
+        ctx.moveTo(cand.px, cand.py);
+        ctx.lineTo(cand.q.x, cand.q.y);
+        ctx.stroke();
+        // Junction pit disc with sandbag lip
+        ctx.fillStyle = '#171008';
+        ctx.beginPath();
+        ctx.ellipse(jx, jy, 15, 11, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(160, 130, 88, 0.55)';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.ellipse(jx, jy + 2, 15, 11, 0, 0.15 * Math.PI, 0.85 * Math.PI);
+        ctx.stroke();
+        if (seg.flood > 0.05 || other.flood > 0.05) {
+          ctx.fillStyle = `rgba(74, 102, 108, ${0.3 + 0.45 * Math.max(seg.flood, other.flood)})`;
+          ctx.beginPath();
+          ctx.ellipse(jx, jy + 2, 11, 7, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+    }
     for (const seg of engine.trenchSegments) {
       const mx = (seg.x1 + seg.x2) * 0.5;
       const my = (seg.y1 + seg.y2) * 0.5;
@@ -8926,6 +9015,160 @@ export class RTSRenderer {
       }
 
       this.drawSingleTrenchSegment(ctx, seg, engine);
+    }
+  }
+
+  private segClosest(px: number, py: number, seg: TrenchSegment): { x: number; y: number } {
+    const dx = seg.x2 - seg.x1;
+    const dy = seg.y2 - seg.y1;
+    const lenSq = dx * dx + dy * dy || 1;
+    const t = Math.max(0, Math.min(1, ((px - seg.x1) * dx + (py - seg.y1) * dy) / lenSq));
+    return { x: seg.x1 + t * dx, y: seg.y1 + t * dy };
+  }
+
+  /** Barbed-wire belt: pickets + concertina coils + crossed strands.
+   *  Unfinished = staked trace with coils laid along a growing fraction;
+   *  damaged = gaps where hp was torn away. Fog hides enemy belts. */
+  private drawWireSegments(
+    ctx: CanvasRenderingContext2D,
+    engine: RTSGameEngine,
+    inView: (x: number, y: number, pad?: number) => boolean
+  ) {
+    for (const w of engine.wireSegments) {
+      const mx = (w.x1 + w.x2) * 0.5;
+      const my = (w.y1 + w.y2) * 0.5;
+      if (!inView(mx, my, w.length * 0.6 + 60)) continue;
+      if (w.team !== 'player' && !engine.isVisibleTo('player', mx, my)) continue;
+      const ux = (w.x2 - w.x1) / Math.max(1, w.length);
+      const uy = (w.y2 - w.y1) / Math.max(1, w.length);
+      const frac = Math.max(0, Math.min(1, w.progress / 100));
+      const hpFrac = Math.max(0, Math.min(1, w.hp / w.maxHp));
+      ctx.save();
+      // Churned strip under the belt
+      ctx.strokeStyle = 'rgba(58, 46, 32, 0.4)';
+      ctx.lineWidth = 15;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(w.x1, w.y1);
+      ctx.lineTo(w.x2, w.y2);
+      ctx.stroke();
+      // Pickets (angled stakes), full trace from the start
+      ctx.strokeStyle = '#4c3a26';
+      ctx.lineWidth = 2.2;
+      for (let d = 4; d <= w.length - 2; d += 26) {
+        const px = w.x1 + ux * d;
+        const py = w.y1 + uy * d;
+        const lean = (this.trenchHash(w.id * 31 + d) - 0.5) * 5;
+        ctx.beginPath();
+        ctx.moveTo(px - w.normalX * 3, py - w.normalY * 3 + 3);
+        ctx.lineTo(px + w.normalX * 3 + lean * ux, py + w.normalY * 3 - 7);
+        ctx.stroke();
+      }
+      if (frac < 0.08) {
+        // Staked trace: string line only
+        ctx.strokeStyle = 'rgba(216, 200, 160, 0.75)';
+        ctx.lineWidth = 0.9;
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        ctx.moveTo(w.x1, w.y1);
+        ctx.lineTo(w.x2, w.y2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      } else {
+        const laid = w.length * frac;
+        // Concertina coils: overlapping rings along the laid fraction,
+        // with torn gaps once the belt is damaged.
+        for (let d = 5; d <= laid - 3; d += 8.5) {
+          const gapHash = this.trenchHash(w.id * 77 + Math.floor(d / 8.5) * 13);
+          if (hpFrac < 0.85 && gapHash > hpFrac + 0.12) continue; // torn gap
+          const px = w.x1 + ux * d;
+          const py = w.y1 + uy * d;
+          const r = 5.2 + this.trenchHash(w.id + d) * 1.6;
+          ctx.strokeStyle = 'rgba(30, 32, 30, 0.55)';
+          ctx.lineWidth = 1.7;
+          ctx.beginPath();
+          ctx.ellipse(px, py + 2.5, r, r * 0.42, Math.atan2(uy, ux), 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.strokeStyle = 'rgba(196, 204, 200, 0.8)';
+          ctx.lineWidth = 1.05;
+          ctx.beginPath();
+          ctx.ellipse(px, py, r, r * 0.62, Math.atan2(uy, ux), 0, Math.PI * 2);
+          ctx.stroke();
+          // Barbs glinting on the coil
+          ctx.strokeStyle = 'rgba(226, 232, 228, 0.65)';
+          ctx.lineWidth = 0.7;
+          for (let bIdx = 0; bIdx < 3; bIdx++) {
+            const ba = this.trenchHash(w.id * 3 + d + bIdx * 7) * Math.PI * 2;
+            const bx = px + Math.cos(ba) * r;
+            const by = py + Math.sin(ba) * r * 0.62;
+            ctx.beginPath();
+            ctx.moveTo(bx - 1.8, by - 1.8);
+            ctx.lineTo(bx + 1.8, by + 1.8);
+            ctx.moveTo(bx + 1.8, by - 1.8);
+            ctx.lineTo(bx - 1.8, by + 1.8);
+            ctx.stroke();
+          }
+        }
+        // Crossed strands between pickets over the laid fraction
+        ctx.strokeStyle = 'rgba(170, 178, 174, 0.5)';
+        ctx.lineWidth = 0.8;
+        for (let d = 4; d + 26 <= laid; d += 26) {
+          const ax = w.x1 + ux * d;
+          const ay = w.y1 + uy * d;
+          const bx = w.x1 + ux * (d + 26);
+          const by = w.y1 + uy * (d + 26);
+          ctx.beginPath();
+          ctx.moveTo(ax - w.normalX * 4, ay - w.normalY * 4 - 4);
+          ctx.lineTo(bx + w.normalX * 4, by + w.normalY * 4 - 1);
+          ctx.moveTo(ax + w.normalX * 4, ay + w.normalY * 4 - 1);
+          ctx.lineTo(bx - w.normalX * 4, by - w.normalY * 4 - 4);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+      if (w.progress < 100) {
+        this.drawMiniBar(ctx, mx, my + 18, Math.min(80, w.length * 0.6), frac, w.underFirePaused ? '#b85042' : '#9aa39c');
+        ctx.fillStyle = 'rgba(22, 26, 20, 0.9)';
+        ctx.fillRect(mx - 52, my - 30, 104, 13);
+        ctx.fillStyle = '#e8dfc8';
+        ctx.font = 'bold 8px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(
+          w.activeWorkers > 0 ? `ARAME ${Math.floor(w.progress)}% · ${w.activeWorkers}` : `ARAME AGUARDANDO ${Math.floor(w.progress)}%`,
+          mx,
+          my - 23.5
+        );
+      } else if (hpFrac < 0.98) {
+        this.drawMiniBar(ctx, mx, my + 18, Math.min(80, w.length * 0.6), hpFrac, w.team === 'player' ? '#5e88b8' : '#a84743');
+      }
+    }
+  }
+
+  /** Selected squad's route along the trench network: dashed protected
+   *  path so the player sees the men will walk the ditch, not the open. */
+  private drawTrenchPaths(ctx: CanvasRenderingContext2D, engine: RTSGameEngine) {
+    for (const sq of engine.squads) {
+      if (!sq.selected || sq.team !== 'player' || sq.trenchPath.length === 0) continue;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(132, 204, 22, 0.75)';
+      ctx.lineWidth = 2.4;
+      ctx.setLineDash([7, 6]);
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(sq.x, sq.y);
+      for (let i = sq.trenchPathIdx; i < sq.trenchPath.length; i++) {
+        ctx.lineTo(sq.trenchPath[i].x, sq.trenchPath[i].y);
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+      for (let i = sq.trenchPathIdx; i < sq.trenchPath.length; i++) {
+        ctx.fillStyle = 'rgba(190, 242, 100, 0.9)';
+        ctx.beginPath();
+        ctx.arc(sq.trenchPath[i].x, sq.trenchPath[i].y, 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
     }
   }
 
@@ -9118,16 +9361,8 @@ export class RTSRenderer {
       }
     }
 
-    // Barbed wire in front of the parapet once finished
-    if (pct >= 100) {
-      ctx.strokeStyle = 'rgba(186, 194, 190, 0.34)';
-      ctx.lineWidth = 0.8;
-      for (let x = -hl + 5; x <= hl - 4; x += 9) {
-        ctx.beginPath();
-        ctx.arc(x, -26.5, 2.9, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-    }
+    // (Rodada 3: barbed wire is a real placed belt — drawWireSegments —
+    // no longer painted decoratively on every finished trench.)
   }
 
   private getTrenchSprite(seg: TrenchSegment): HTMLCanvasElement {
@@ -9349,7 +9584,15 @@ export class RTSRenderer {
     const mx = (preview.x1 + preview.x2) * 0.5;
     const my = (preview.y1 + preview.y2) * 0.5;
     const label = preview.valid
-      ? `Trincheira · ${preview.cost} Sup${preview.snappedBuildingIds.length ? ' (Conectada)' : ''}`
+      ? `${preview.kind === 'wire' ? 'Arame farpado' : 'Trincheira'} · ${preview.cost} Sup${
+          preview.connectsToNetwork
+            ? preview.networkSize > 1
+              ? ` · liga ao sistema (${preview.networkSize} trechos)`
+              : ' · ligado à trincheira'
+            : preview.snappedBuildingIds.length
+            ? ' (Conectada)'
+            : ''
+        }`
       : preview.reason || 'Traçado inválido';
     // Screen-constant label: world-sized text was unreadable at tactical zoom
     const fs = Math.max(11, Math.min(34, 13 / Math.max(0.32, this.currentZoom)));

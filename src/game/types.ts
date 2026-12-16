@@ -31,7 +31,7 @@ export type SoldierRole =
   | 'milicia';
 
 export type Stance = 'agressiva' | 'defensiva' | 'furtiva';
-export type OrderType = 'idle' | 'move' | 'attack_move' | 'garrison' | 'embark' | 'dig' | 'build' | 'drain';
+export type OrderType = 'idle' | 'move' | 'attack_move' | 'garrison' | 'embark' | 'dig' | 'build' | 'drain' | 'wire' | 'cut_wire';
 
 export type VeterancyRank = 'recruta' | 'experiente' | 'veterano';
 export type SoldierTrait =
@@ -207,6 +207,12 @@ export interface Soldier {
   trenchFlood: number; // 0..1 flood level of the trench he is standing in (0 = dry / not in one)
   inTrench: boolean; // standing inside a finished drawn/prefab trench (renderer sinks him chest-deep)
   floodExposure: number; // seconds spent standing in a flooded trench (drives the morale drain)
+  inCrater: boolean; // standing in a shell crater (shallow cover, muddy floor)
+  craterDepth: number; // 0..1 depth of that crater
+  inWire: boolean; // entangled in finished barbed wire (slow + exposed)
+  mudDepth: number; // 0..1 mud underfoot (wet soil / crater mud / flooded ditch)
+  bombardmentTimer: number; // seconds of recent artillery/mortar exposure still shaking him
+  bombardmentIntensity: number; // 0..1 stacked shelling pressure (decays with the timer)
   suppressed: number; // 0..1
   crouched: boolean; // suppression past his tolerance: ducking/kneeling, slower, worse aim
   brokenTimer: number; // seconds pinned past tolerance (drives the individual fall-back)
@@ -261,6 +267,9 @@ export interface Squad {
   digProgress: number;
   targetBuildingId: number | null;
   targetTrenchId: number | null;
+  targetWireId: number | null;
+  trenchPath: Array<{ x: number; y: number }>; // protected route along a connected trench network
+  trenchPathIdx: number;
   targetVehicleId: number | null;
   homePostX: number;
   homePostY: number;
@@ -414,6 +423,29 @@ export interface TrenchSegment {
   floodWarned: boolean; // player already notified about this flooding episode
   drainingWorkers: number; // engineers currently draining this segment
   connectedBuildingIds: number[];
+  networkId: number; // connected-component id: segments that touch form one system (ramais included)
+  connectedTrenchIds: number[]; // segments physically joined to this one
+}
+
+/** Barbed-wire belt, drawn like a trench or laid in front of one. Finished
+ *  wire entangles hostile infantry (slow + exposed); engineers build it and
+ *  engineers cut it. Artillery and tracked vehicles tear it up. */
+export interface WireSegment {
+  id: number;
+  team: TeamId;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  length: number;
+  normalX: number;
+  normalY: number;
+  progress: number; // 0..100 (0 = staked trace, 100 = finished belt)
+  hp: number;
+  maxHp: number;
+  activeWorkers: number;
+  underFirePaused: boolean;
+  trenchId: number | null; // trench this belt guards (laid in front of it)
 }
 
 export interface UrbanBuilding {
@@ -556,6 +588,8 @@ export interface Crater {
   y: number;
   radius: number;
   rotation: number;
+  depth: number; // 0..1: shallow scrape .. deep shell hole (cover + mud)
+  mud: number; // 0..1 water/mud pooled in the bowl (rain fills, engineers drain nearby)
 }
 
 export interface Civilian {
@@ -663,6 +697,9 @@ export interface TrenchDrawPreview {
   valid: boolean;
   reason: string | null;
   snappedBuildingIds: number[];
+  kind: 'trench' | 'wire';
+  connectsToNetwork: boolean; // an endpoint snapped onto an existing friendly trench (ramal/junção)
+  networkSize: number; // segments in the system this trace would join (0 = new isolated line)
 }
 
 export interface GameConfig {

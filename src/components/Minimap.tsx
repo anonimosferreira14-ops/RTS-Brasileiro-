@@ -115,6 +115,26 @@ export function Minimap({ engine, cam, viewportW, viewportH, onJumpCamera }: Min
             ctx.stroke();
           }
 
+          // Barbed-wire belts (pale ticks in front of the line)
+          for (const w of engine.wireSegments) {
+            const mx = (w.x1 + w.x2) * 0.5;
+            const my = (w.y1 + w.y2) * 0.5;
+            if (w.team !== 'player' && !engine.isVisibleTo('player', mx, my)) continue;
+            ctx.strokeStyle =
+              w.progress >= 100
+                ? w.hp < w.maxHp * 0.45
+                  ? 'rgba(232,179,75,0.9)'
+                  : 'rgba(210,218,212,0.75)'
+                : 'rgba(181,154,88,0.7)';
+            ctx.lineWidth = 1.1;
+            ctx.setLineDash([2, 2]);
+            ctx.beginPath();
+            ctx.moveTo(w.x1 * sx, w.y1 * sy);
+            ctx.lineTo(w.x2 * sx, w.y2 * sy);
+            ctx.stroke();
+            ctx.setLineDash([]);
+          }
+
           // Buildings
           for (const b of engine.buildings) {
             if (b.team !== 'player' && !engine.isVisibleTo('player', b.x, b.y)) continue;
