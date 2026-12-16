@@ -23,6 +23,7 @@ import {
 } from './mapGen';
 import {
   Building,
+  FactionId,
   Civilian,
   FpvDrone,
   PlacementState,
@@ -1362,7 +1363,7 @@ export class RTSRenderer {
     for (const b of engine.buildings) {
       if (!inView(b.x, b.y, 160)) continue;
       if (b.team !== 'player' && !engine.isVisibleTo('player', b.x, b.y)) continue;
-      this.drawMilitaryBuilding(ctx, b, engine.time);
+      this.drawMilitaryBuilding(ctx, b, engine.time, b.team === 'player' ? engine.config.playerFaction : engine.config.enemyFaction);
       if (b.progress >= 100 && b.hp < b.maxHp * 0.68 && b.kind !== 'trincheira') {
         ctx.save();
         ctx.translate(b.x, b.y - b.height * 0.22);
@@ -3196,7 +3197,275 @@ export class RTSRenderer {
     }
   }
 
-  private drawMilitaryBuilding(ctx: CanvasRenderingContext2D, b: Building, time: number) {
+  /** Bandeira nacional ondulando (mastro já desenhado pelo chamador). */
+  private drawNationFlag(ctx: CanvasRenderingContext2D, faction: FactionId | 'rebel', x: number, y: number, w: number, time: number) {
+    const h = w * 0.62;
+    const wave = Math.sin(time * 3.2 + x * 0.05) * 1.6;
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.quadraticCurveTo(x + w * 0.55, y + wave, x + w, y + wave * 1.7);
+    ctx.lineTo(x + w, y + h + wave * 1.7);
+    ctx.quadraticCurveTo(x + w * 0.55, y + h + wave, x, y + h);
+    ctx.closePath();
+    ctx.clip();
+    if (faction === 'brasil') {
+      ctx.fillStyle = '#2f7a38'; ctx.fillRect(x, y - 3, w, h + 6);
+      ctx.fillStyle = '#e8c832';
+      ctx.beginPath();
+      ctx.moveTo(x + w / 2, y + 1); ctx.lineTo(x + w - 2, y + h / 2);
+      ctx.lineTo(x + w / 2, y + h - 1); ctx.lineTo(x + 2, y + h / 2);
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#274b8f';
+      ctx.beginPath(); ctx.arc(x + w / 2, y + h / 2, h * 0.24, 0, Math.PI * 2); ctx.fill();
+    } else if (faction === 'eua') {
+      for (let i = 0; i < 7; i++) {
+        ctx.fillStyle = i % 2 ? '#e8e2d4' : '#a83a3a';
+        ctx.fillRect(x, y - 3 + (i * (h + 6)) / 7, w, (h + 6) / 7 + 1);
+      }
+      ctx.fillStyle = '#2c3e6e'; ctx.fillRect(x, y - 3, w * 0.44, h * 0.55);
+      ctx.fillStyle = '#f2eee2';
+      for (let r = 0; r < 3; r++) for (let c = 0; c < 4; c++) ctx.fillRect(x + 2 + c * 3.4, y + 1 + r * 3.2, 1.4, 1.4);
+    } else if (faction === 'russia') {
+      ctx.fillStyle = '#e8e6e0'; ctx.fillRect(x, y - 3, w, (h + 6) / 3);
+      ctx.fillStyle = '#2c4a8a'; ctx.fillRect(x, y - 3 + (h + 6) / 3, w, (h + 6) / 3);
+      ctx.fillStyle = '#b03030'; ctx.fillRect(x, y - 3 + (2 * (h + 6)) / 3, w, (h + 6) / 3 + 1);
+    } else if (faction === 'china') {
+      ctx.fillStyle = '#b02a26'; ctx.fillRect(x, y - 3, w, h + 6);
+      ctx.fillStyle = '#e8c832';
+      const star = (sx: number, sy: number, r: number) => {
+        ctx.beginPath();
+        for (let i = 0; i < 10; i++) {
+          const a = -Math.PI / 2 + (i * Math.PI) / 5;
+          const rr = i % 2 ? r * 0.45 : r;
+          const px = sx + Math.cos(a) * rr, py = sy + Math.sin(a) * rr;
+          if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        }
+        ctx.closePath(); ctx.fill();
+      };
+      star(x + 5, y + 5, 3.4);
+      star(x + 11, y + 2.5, 1.5); star(x + 12.5, y + 6, 1.5);
+      star(x + 12.5, y + 10, 1.5); star(x + 11, y + 13, 1.5);
+    } else {
+      ctx.fillStyle = '#2a2622'; ctx.fillRect(x, y - 3, w, h + 6);
+      ctx.fillStyle = '#9c3327'; ctx.fillRect(x, y + h * 0.38, w, h * 0.26);
+      ctx.fillStyle = '#d8d2c2';
+      ctx.beginPath(); ctx.arc(x + w / 2, y + h / 2, 3, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.fillStyle = 'rgba(0,0,0,0.18)';
+    ctx.fillRect(x + w * 0.55, y - 3, w * 0.2, h + 6);
+    ctx.restore();
+    ctx.strokeStyle = 'rgba(20,18,14,0.5)'; ctx.lineWidth = 0.8;
+    ctx.strokeRect(x, y, w, h);
+  }
+
+  /**
+   * Quartel realista por nação (David 15/12 22:41): mesmo footprint e
+   * função, identidade própria — Brasil verde-oliva com alambrado,
+   * guarita e pátio de formatura; EUA expedicionário com contêiner e
+   * HESCO; Rússia verde escuro com estrela, concreto e torre; China
+   * digital com prédio administrativo e faixa vermelha; rebelde
+   * improvisado com lona e pneu. Porta sul no centro do bloco, spawn
+   * lateral marchando ao rally como já era.
+   */
+  private drawBarracks(ctx: CanvasRenderingContext2D, b: Building, faction: FactionId | 'rebel', time: number) {
+    const hw = b.width * 0.5, hh = b.height * 0.5;
+    const pal = {
+      brasil: { ground: '#5c5a4c', parade: '#6b685a', wall: '#5a6448', roof: '#46523a', trim: '#2f6d34', sign: 'QUARTEL' },
+      eua: { ground: '#6e6350', parade: '#7a6f58', wall: '#8a7f5f', roof: '#6e6450', trim: '#4a4232', sign: 'BARRACKS' },
+      russia: { ground: '#55584f', parade: '#62655c', wall: '#3d4c36', roof: '#2e3c2a', trim: '#8a2f28', sign: 'КАЗАРМА' },
+      china: { ground: '#5d5c50', parade: '#6a695c', wall: '#4c6a50', roof: '#38543c', trim: '#b02a26', sign: '营房' },
+      rebel: { ground: '#5e5340', parade: '#665a44', wall: '#6b5a44', roof: '#4d5a52', trim: '#9c3327', sign: 'BASE' },
+    }[faction];
+
+    // Pátio do aquartelamento + pátio de formatura com marcações
+    ctx.fillStyle = pal.ground;
+    ctx.fillRect(-hw, -hh, b.width, b.height);
+    ctx.fillStyle = pal.parade;
+    ctx.fillRect(-hw + 6, 8, b.width - 12, hh - 12);
+    ctx.strokeStyle = 'rgba(238, 232, 212, 0.5)'; ctx.lineWidth = 1.2;
+    ctx.strokeRect(-hw + 10, 12, b.width - 20, hh - 20);
+    ctx.beginPath();
+    ctx.moveTo(0, 12); ctx.lineTo(0, hh - 8);
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(20,18,14,0.25)';
+    for (let i = 0; i < 6; i++) ctx.fillRect(-hw + 10 + ((b.id * 37 + i * 29) % (b.width - 24)), -hh + 6 + ((b.id * 17 + i * 23) % (b.height - 16)), 7, 3);
+
+    // Bloco principal (norte): telhado, fachada sul, janelas, porta
+    const bx = -hw + 10, by = -hh + 7, bw = b.width - 20, bh = 30;
+    const facadeH = 15;
+    ctx.fillStyle = 'rgba(10,10,8,0.4)';
+    ctx.fillRect(bx + 9, by + 11, bw, bh);
+    ctx.fillStyle = pal.wall;
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.fillStyle = pal.roof;
+    ctx.fillRect(bx, by, bw, bh - facadeH);
+    ctx.strokeStyle = 'rgba(16,18,14,0.45)'; ctx.lineWidth = 1;
+    for (let rx = bx + 6; rx < bx + bw - 3; rx += 7) {
+      ctx.beginPath(); ctx.moveTo(rx, by + 2); ctx.lineTo(rx, by + bh - facadeH - 1); ctx.stroke();
+    }
+    ctx.fillStyle = 'rgba(255,240,210,0.35)';
+    ctx.fillRect(bx, by, bw, 2);
+    ctx.fillStyle = 'rgba(12,10,8,0.45)';
+    ctx.fillRect(bx, by + bh - facadeH - 2, bw, 2.4);
+    // Faixa/placa da unidade
+    ctx.fillStyle = pal.trim;
+    ctx.fillRect(bx + 4, by + bh - facadeH + 1, bw - 8, 5);
+    ctx.fillStyle = '#f2ecd8';
+    ctx.font = 'bold 5.5px "Barlow Condensed", sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(pal.sign, 0, by + bh - facadeH + 3.6);
+    // Janelas da fachada + porta central com degrau
+    for (let i = 0; i < 5; i++) {
+      const wx = bx + 9 + i * ((bw - 18) / 4);
+      if (Math.abs(wx) < 9) continue;
+      ctx.fillStyle = '#cdc7b8'; ctx.fillRect(wx - 4, by + bh - 9, 8, 7);
+      ctx.fillStyle = '#26313c'; ctx.fillRect(wx - 3, by + bh - 8, 6, 5);
+      ctx.fillStyle = 'rgba(170,196,205,0.35)'; ctx.fillRect(wx - 3, by + bh - 8, 2.6, 2.2);
+    }
+    ctx.fillStyle = '#241c14'; ctx.fillRect(-5, by + bh - 11, 10, 11);
+    ctx.fillStyle = '#8a8478'; ctx.fillRect(-7, by + bh, 14, 2.6);
+    ctx.strokeStyle = '#141210'; ctx.lineWidth = 1.1;
+    ctx.strokeRect(bx, by, bw, bh);
+
+    // Identidade por nação
+    if (faction === 'brasil') {
+      // Alambrado + guarita no portão sul + caixa d'água azul
+      ctx.strokeStyle = 'rgba(190,196,190,0.75)'; ctx.lineWidth = 1;
+      ctx.setLineDash([3, 2.4]);
+      ctx.strokeRect(-hw + 2.5, -hh + 2.5, b.width - 5, b.height - 5);
+      ctx.setLineDash([]);
+      ctx.strokeStyle = '#3c4038';
+      for (const [px, py] of [[-hw + 2.5, -hh + 2.5], [hw - 2.5, -hh + 2.5], [-hw + 2.5, hh - 2.5], [hw - 2.5, hh - 2.5], [0, hh - 2.5]] as const) {
+        ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(px, py - 6); ctx.stroke();
+      }
+      const gx = -hw + 8, gy = hh - 16;
+      ctx.fillStyle = 'rgba(10,10,8,0.4)'; ctx.fillRect(gx + 4, gy + 5, 13, 12);
+      ctx.fillStyle = '#5a6448'; ctx.fillRect(gx, gy, 13, 12);
+      ctx.fillStyle = '#2c3844'; ctx.fillRect(gx + 2, gy + 2.5, 9, 4.5);
+      ctx.fillStyle = '#7e3b2b';
+      ctx.beginPath(); ctx.moveTo(gx - 2, gy + 1); ctx.lineTo(gx + 6.5, gy - 6); ctx.lineTo(gx + 15, gy + 1); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#1f4a63';
+      ctx.beginPath(); ctx.ellipse(hw - 13, -hh + 12, 6, 4.4, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#2c6284';
+      ctx.beginPath(); ctx.ellipse(hw - 13, -hh + 10.5, 6, 4.4, 0, 0, Math.PI * 2); ctx.fill();
+    } else if (faction === 'eua') {
+      // HESCO no perímetro + contêineres empilhados + tenda multicam
+      this.drawHescoWall(ctx, b.width - 4, b.height - 4);
+      const cont = (cx: number, cy: number, col: string) => {
+        ctx.fillStyle = 'rgba(10,10,8,0.4)'; ctx.fillRect(cx + 4, cy + 5, 26, 11);
+        ctx.fillStyle = col; ctx.fillRect(cx, cy, 26, 11);
+        ctx.strokeStyle = 'rgba(16,16,14,0.55)'; ctx.lineWidth = 0.9;
+        for (let lx = cx + 3; lx < cx + 25; lx += 3.4) {
+          ctx.beginPath(); ctx.moveTo(lx, cy + 1); ctx.lineTo(lx, cy + 10); ctx.stroke();
+        }
+        ctx.strokeRect(cx, cy, 26, 11);
+      };
+      cont(hw - 32, hh - 17, '#6e5a3a');
+      cont(hw - 30, hh - 27, '#55604a');
+      ctx.fillStyle = '#8a7f5f';
+      ctx.beginPath();
+      ctx.moveTo(-hw + 6, hh - 6); ctx.lineTo(-hw + 17, hh - 19); ctx.lineTo(-hw + 28, hh - 6);
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = 'rgba(109,98,72,0.8)';
+      ctx.beginPath(); ctx.ellipse(-hw + 14, hh - 11, 5, 3, 0.4, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(-hw + 21, hh - 8, 4, 2.4, -0.3, 0, Math.PI * 2); ctx.fill();
+    } else if (faction === 'russia') {
+      // Muro de concreto, estrela na fachada, torre de vigia NE
+      ctx.strokeStyle = '#7a7d76'; ctx.lineWidth = 3.4;
+      ctx.strokeRect(-hw + 2, -hh + 2, b.width - 4, b.height - 4);
+      ctx.strokeStyle = 'rgba(30,30,28,0.5)'; ctx.lineWidth = 1;
+      for (let px = -hw + 12; px < hw - 6; px += 13) {
+        ctx.beginPath(); ctx.moveTo(px, -hh + 0.5); ctx.lineTo(px, -hh + 3.5); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(px, hh - 3.5); ctx.lineTo(px, hh - 0.5); ctx.stroke();
+      }
+      ctx.fillStyle = '#b03030';
+      const sx = bx + bw - 11, sy = by + 7;
+      ctx.beginPath();
+      for (let i = 0; i < 10; i++) {
+        const a = -Math.PI / 2 + (i * Math.PI) / 5;
+        const rr = i % 2 ? 2.4 : 5.4;
+        const px = sx + Math.cos(a) * rr, py = sy + Math.sin(a) * rr;
+        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      }
+      ctx.closePath(); ctx.fill();
+      const tx = hw - 17, ty = hh - 19;
+      ctx.strokeStyle = '#3a3d36'; ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(tx, ty + 13); ctx.lineTo(tx + 3, ty + 4);
+      ctx.moveTo(tx + 11, ty + 13); ctx.lineTo(tx + 8, ty + 4);
+      ctx.stroke();
+      ctx.fillStyle = '#33452c'; ctx.fillRect(tx - 1, ty - 5, 13, 10);
+      ctx.fillStyle = '#1c2622'; ctx.fillRect(tx + 1.5, ty - 2.5, 8, 4);
+      ctx.fillStyle = '#26331f';
+      ctx.beginPath(); ctx.moveTo(tx - 3, ty - 4); ctx.lineTo(tx + 5.5, ty - 11); ctx.lineTo(tx + 14, ty - 4); ctx.closePath(); ctx.fill();
+    } else if (faction === 'china') {
+      // Ala administrativa leste mais alta + sebe aparada + faixa vermelha
+      const ax = hw - 24, ay = -hh + 5;
+      ctx.fillStyle = 'rgba(10,10,8,0.4)'; ctx.fillRect(ax + 7, ay + 9, 19, 34);
+      ctx.fillStyle = '#55755a'; ctx.fillRect(ax, ay, 19, 34);
+      ctx.fillStyle = '#3d5c42'; ctx.fillRect(ax, ay, 19, 12);
+      ctx.fillStyle = '#b02a26'; ctx.fillRect(ax, ay + 13, 19, 4.5);
+      ctx.fillStyle = '#e8c832'; ctx.fillRect(ax + 8, ay + 14.2, 3, 2.2);
+      for (let r = 0; r < 2; r++) for (let c = 0; c < 2; c++) {
+        ctx.fillStyle = '#26313c';
+        ctx.fillRect(ax + 3.5 + c * 8.5, ay + 21 + r * 7, 5.5, 4.5);
+      }
+      ctx.strokeStyle = '#141a14'; ctx.lineWidth = 1.1; ctx.strokeRect(ax, ay, 19, 34);
+      ctx.fillStyle = '#33502e';
+      for (let hx = -hw + 8; hx < hw - 30; hx += 11) {
+        ctx.beginPath(); ctx.ellipse(hx, hh - 6, 5.4, 3.4, 0, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.fillStyle = 'rgba(140,170,100,0.6)';
+      for (let hx = -hw + 8; hx < hw - 30; hx += 11) ctx.fillRect(hx - 3, hh - 8.4, 6, 1.4);
+    } else {
+      // Rebelde improvisado: lona sobre o bloco, pneus, caixotes, pixo
+      ctx.fillStyle = 'rgba(77,90,82,0.92)';
+      ctx.beginPath();
+      ctx.moveTo(bx + 4, by + 3); ctx.lineTo(bx + bw * 0.55, by - 3); ctx.lineTo(bx + bw - 6, by + 6);
+      ctx.lineTo(bx + bw - 12, by + 13); ctx.lineTo(bx + 10, by + 12);
+      ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = 'rgba(20,24,20,0.6)'; ctx.lineWidth = 1; ctx.stroke();
+      ctx.fillStyle = '#22221f';
+      for (const [px, py] of [[-hw + 11, hh - 10], [-hw + 20, hh - 8], [hw - 14, hh - 11]] as const) {
+        ctx.beginPath(); ctx.arc(px, py, 5, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#4c4a42';
+        ctx.beginPath(); ctx.arc(px, py, 2.2, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#22221f';
+      }
+      ctx.fillStyle = '#6f5a38'; ctx.fillRect(hw - 30, hh - 18, 11, 9);
+      ctx.strokeStyle = '#463a24'; ctx.strokeRect(hw - 30, hh - 18, 11, 9);
+      ctx.strokeStyle = 'rgba(200,60,44,0.85)'; ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(bx + 8, by + bh - 4); ctx.lineTo(bx + 20, by + bh - 8); ctx.lineTo(bx + 30, by + bh - 4);
+      ctx.stroke();
+    }
+
+    // Mastro com bandeira da nação no pátio de formatura
+    const fx = hw - 16, fy = 16;
+    ctx.strokeStyle = 'rgba(10,10,8,0.4)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(fx, fy + 8); ctx.lineTo(fx + 13, fy + 24); ctx.stroke();
+    ctx.fillStyle = '#6e685c';
+    ctx.beginPath(); ctx.arc(fx, fy + 8, 4.6, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#d8d2c2'; ctx.lineWidth = 1.7;
+    ctx.beginPath(); ctx.moveTo(fx, fy + 8); ctx.lineTo(fx, fy - 26); ctx.stroke();
+    this.drawNationFlag(ctx, faction, fx + 0.8, fy - 26, 19, time);
+
+    // Caixotes/tambores junto à porta + antena de comunicações
+    ctx.fillStyle = '#5d4c30'; ctx.fillRect(-hw + 7, 2, 10, 8);
+    ctx.strokeStyle = '#3a2e1c'; ctx.lineWidth = 0.9; ctx.strokeRect(-hw + 7, 2, 10, 8);
+    ctx.fillStyle = '#4a5a3a';
+    ctx.beginPath(); ctx.arc(-hw + 22, 6, 3.6, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = 'rgba(10,10,8,0.4)'; ctx.lineWidth = 1.6;
+    ctx.beginPath(); ctx.moveTo(bx + 8, by + 6); ctx.lineTo(bx + 20, by + 20); ctx.stroke();
+    ctx.strokeStyle = '#b9bcb6'; ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(bx + 8, by + 6); ctx.lineTo(bx + 8, by - 12);
+    ctx.moveTo(bx + 4, by - 9); ctx.lineTo(bx + 12, by - 9);
+    ctx.stroke();
+  }
+
+  private drawMilitaryBuilding(ctx: CanvasRenderingContext2D, b: Building, time: number, faction: FactionId | 'rebel' = 'brasil') {
     const teamColor = b.team === 'player' ? '#5e88b8' : '#a84743';
     const damaged = b.progress >= 100 && b.hp < b.maxHp * 0.65;
 
@@ -3774,38 +4043,14 @@ export class RTSRenderer {
         ctx.beginPath();
         ctx.arc(-34, -22, 4.5, 0, Math.PI * 2);
         ctx.fill();
+      } else if (b.kind === 'quartel') {
+        this.drawBarracks(ctx, b, faction, time);
       } else {
         ctx.fillStyle = '#3d4236';
         ctx.fillRect(-b.width * 0.5, -b.height * 0.5, b.width, b.height);
         this.drawHescoWall(ctx, b.width, b.height);
 
-        if (b.kind === 'quartel') {
-          // Olive drab military barracks with corrugated roof, windows & comms antenna
-          ctx.fillStyle = '#48523d';
-          ctx.strokeStyle = '#21261b';
-          ctx.lineWidth = 1.3;
-          ctx.fillRect(-b.width * 0.36, -b.height * 0.34, b.width * 0.72, b.height * 0.68);
-          ctx.strokeRect(-b.width * 0.36, -b.height * 0.34, b.width * 0.72, b.height * 0.68);
-          ctx.strokeStyle = 'rgba(22, 26, 18, 0.45)';
-          ctx.lineWidth = 1.2;
-          for (let rx = -b.width * 0.28; rx <= b.width * 0.28; rx += 9) {
-            ctx.beginPath();
-            ctx.moveTo(rx, -b.height * 0.34);
-            ctx.lineTo(rx, b.height * 0.34);
-            ctx.stroke();
-          }
-          ctx.strokeStyle = '#5e6b4f';
-          ctx.lineWidth = 2.0;
-          ctx.beginPath();
-          ctx.moveTo(-b.width * 0.36, 0);
-          ctx.lineTo(b.width * 0.36, 0);
-          ctx.stroke();
-          // Door & windows
-          ctx.fillStyle = '#252b20';
-          ctx.fillRect(-10, b.height * 0.34 - 5, 8, 5);
-          ctx.fillStyle = '#263038';
-          ctx.fillRect(8, b.height * 0.34 - 5, 7, 4);
-        } else if (b.kind === 'fabrica_municao') {
+        if (b.kind === 'fabrica_municao') {
           ctx.fillStyle = '#514e48';
           ctx.fillRect(-b.width * 0.38, -b.height * 0.34, b.width * 0.76, b.height * 0.68);
           ctx.fillStyle = '#68645d';
