@@ -24,9 +24,12 @@ import {
   roadRoute,
   routeSamples,
   roadSurfaceAt,
+  elevationAt,
+  TACTICAL_ZONES,
   WORLD_HEIGHT,
   WORLD_WIDTH,
 } from './mapGen';
+import { AmbientLife, createAmbientLife, updateAmbientLife } from './ambient';
 import { createSoldierBio, crewDuties, emptyRecord, vehicleCallsign, vehicleCrewSize } from './lore';
 import {
   AircraftSortie,
@@ -115,6 +118,8 @@ export class RTSGameEngine {
   public capturePoints: CapturePoint[] = [];
   public props: PropItem[] = [];
   public civilians: Civilian[] = [];
+  /** Item 6: tráfego civil, aves e animais reagindo à guerra. */
+  public ambient: AmbientLife = { cars: [], birds: [], animals: [] };
   public squads: Squad[] = [];
   public vehicles: Vehicle[] = [];
   public vehicleWrecks: VehicleWreck[] = []; // Round I: burnt hulls left on the field
@@ -283,6 +288,7 @@ export class RTSGameEngine {
     this.capturePoints = map.capturePoints;
     this.props = map.props;
     this.civilians = map.civilians;
+    this.ambient = createAmbientLife(map.farms);
     this.westBase = map.westBase;
     this.eastBase = map.eastBase;
 
@@ -2759,6 +2765,7 @@ export class RTSGameEngine {
     this.updateIntelReveals(dt);
     this.updateCapturePointsAndTickets(dt);
     this.updateCivilians(dt);
+    updateAmbientLife(this.ambient, dt, this.time, this.projectiles);
     this.updateAICommander(dt);
 
     this.fogTick++;
@@ -6845,6 +6852,23 @@ export class RTSGameEngine {
               : 0.48 + 0.18 * sol.trenchFlood;
           }
           if (sol.inWire && !sol.inTrench && !sol.inCrater) dmg *= 1.18; // snagged upright, exposed
+          // Item 6: altura com consequência — atirar da colina rende mais,
+          // atirar morro acima rende menos (limitado, nunca decide sozinho).
+          if (shooterX !== undefined && shooterY !== undefined) {
+            const dh = elevationAt(shooterX, shooterY) - elevationAt(sol.x, sol.y);
+            dmg *= Math.max(0.85, Math.min(1.18, 1 + dh * 0.32));
+          }
+          // Item 6: mato fechado/pedra ao lado é cobertura leve de emboscada
+          // (só quando ele não já está em cobertura melhor).
+          if (!appliedDirectional && !sol.inCover && !sol.inWire) {
+            for (const pr of this.props) {
+              if (pr.kind !== 'bush' && pr.kind !== 'rock') continue;
+              if (Math.hypot(pr.x - sol.x, pr.y - sol.y) < 30) {
+                dmg *= pr.kind === 'rock' ? 0.8 : 0.86;
+                break;
+              }
+            }
+          }
           if (sq.garrisonId !== null) dmg *= 0.4;
           sol.hp -= dmg;
           this.damageSoldierRecord(sol, dmg, source);
@@ -7461,8 +7485,11 @@ export class RTSGameEngine {
         const awayX = c.x - threat.x;
         const awayY = c.y - threat.y;
         const len = Math.max(1, Math.hypot(awayX, awayY));
-        c.targetX = Math.max(120, Math.min(WORLD_WIDTH - 120, c.x + (awayX / len) * 260));
-        c.targetY = Math.max(120, Math.min(WORLD_HEIGHT - 120, c.y + (awayY / len) * 260));
+        // Item 6: corre para casa se casa está longe do tiro; senão foge
+        // na direção oposta ao projétil, como antes.
+        const homeSafe = Math.hypot(c.homeX - threat.x, c.homeY - threat.y) > 420;
+        c.targetX = homeSafe ? c.homeX : Math.max(120, Math.min(WORLD_WIDTH - 120, c.x + (awayX / len) * 260));
+        c.targetY = homeSafe ? c.homeY : Math.max(120, Math.min(WORLD_HEIGHT - 120, c.y + (awayY / len) * 260));
       } else {
         c.panic = false;
         if (c.activity === 'fleeing') {
@@ -8148,10 +8175,27 @@ export class RTSGameEngine {
       );
       if (feedingPost) continue;
       const isScout = scoutId !== null && sq.id === scoutId;
+      // Item 6: um terço da força de assalto entra pelo flanco nomeado
+      // (Mata do Flanco ao sul, Colina do Mirante ao norte, alternando com
+      // a lane) em vez de todo mundo descer a avenida — defesa só frontal
+      // passa a ser punida, e a picada/ponte estreita vira frente real.
+      // Só enquanto está longe da zona; ao chegar, o próximo tick manda
+      // direto ao objetivo (sem loop de waypoint).
+      const flankZone = TACTICAL_ZONES.find(
+        (z) => z.id === (this.aiMemory.lastAttackLane === 'north' ? 'mata_flanco' : 'mirante')
+      );
+      const flankDest =
+        isAssault && !reconGate && i % 3 === 1 && flankZone &&
+        Math.hypot(sq.x - flankZone.x, sq.y - flankZone.y) > 300 &&
+        Math.hypot(sq.x - priorityTarget.x, sq.y - priorityTarget.y) > 700
+          ? { x: flankZone.x, y: flankZone.y }
+          : null;
       const dest = isScout && scoutDest
         ? scoutDest
         : reconGate && stagingDest
         ? stagingDest
+        : flankDest
+        ? flankDest
         : i % 3 === 2 && candidates.length > 1 && candidates[1].defenders <= 12
         ? candidates[1]
         : priorityTarget;
@@ -8506,10 +8550,10 @@ export class RTSGameEngine {
     }
 
     for (const p of this.props) {
-      if (p.kind !== 'barricade' && p.kind !== 'crates' && p.kind !== 'car' && p.kind !== 'car_wreck' && p.kind !== 'tree') continue;
+      if (p.kind !== 'barricade' && p.kind !== 'crates' && p.kind !== 'car' && p.kind !== 'car_wreck' && p.kind !== 'tree' && p.kind !== 'bush' && p.kind !== 'rock') continue;
       const a = (slotIndex * 1.15) % (Math.PI * 2);
       const r = p.kind === 'tree' ? 19 : 22;
-      consider(p.x + Math.cos(a) * r, p.y + Math.sin(a) * r, p.kind === 'tree' ? 8 : 16);
+      consider(p.x + Math.cos(a) * r, p.y + Math.sin(a) * r, p.kind === 'tree' || p.kind === 'bush' ? 8 : p.kind === 'rock' ? 14 : 16);
     }
 
     return best;

@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { RTSGameEngine } from '../game/engine';
-import { BRIDGES, CITY_ZONE_RADIUS, EAST_BASE, getRiverCenterX, MAIN_ROADS, WEST_BASE, WORLD_HEIGHT, WORLD_WIDTH } from '../game/mapGen';
+import { BRIDGES, CITY_ZONE_RADIUS, EAST_BASE, getRiverCenterX, MAIN_ROADS, TACTICAL_ZONES, WEST_BASE, WORLD_HEIGHT, WORLD_WIDTH, sx as mapSx, sy as mapSy } from '../game/mapGen';
 import { CameraState } from '../game/renderer';
 
 interface MinimapProps {
@@ -32,7 +32,7 @@ export function Minimap({ engine, cam, viewportW, viewportH, onJumpCamera }: Min
           ctx.fillStyle = '#232b1e';
           ctx.fillRect(0, 0, MINI_W, MINI_H);
           ctx.fillStyle = 'rgba(96, 92, 74, 0.55)';
-          ctx.fillRect(1900 * sx, 510 * sy, 1160 * sx, 1700 * sy); // cidade central
+          ctx.fillRect(mapSx(2744) * sx, mapSy(650) * sy, (mapSx(4256) - mapSx(2744)) * sx, (mapSy(3100) - mapSy(650)) * sy); // cidade central
           ctx.fillStyle = 'rgba(70, 96, 128, 0.35)';
           ctx.beginPath(); ctx.arc(WEST_BASE.x * sx, WEST_BASE.y * sy, CITY_ZONE_RADIUS * sx, 0, Math.PI * 2); ctx.fill();
           ctx.fillStyle = 'rgba(128, 70, 64, 0.35)';
@@ -70,6 +70,23 @@ export function Minimap({ engine, cam, viewportW, viewportH, onJumpCamera }: Min
           ctx.fillStyle = '#9aa0a2';
           for (const b of BRIDGES) {
             ctx.fillRect((b.x - b.width * 0.5) * sx, (b.y - 14) * sy, b.width * sx, Math.max(2, 28 * sy));
+          }
+
+          // Item 6: terreno tático nomeado (colina/mata/gargalo) como
+          // losango discreto — rota de flanco legível no planejamento.
+          for (const z of TACTICAL_ZONES) {
+            const zx = z.x * sx;
+            const zy = z.y * sy;
+            ctx.fillStyle = z.kind === 'colina' ? 'rgba(232,222,190,0.85)'
+              : z.kind === 'mata' ? 'rgba(110,160,90,0.85)'
+              : 'rgba(200,180,130,0.85)';
+            ctx.beginPath();
+            ctx.moveTo(zx, zy - 3.4);
+            ctx.lineTo(zx + 3.4, zy);
+            ctx.lineTo(zx, zy + 3.4);
+            ctx.lineTo(zx - 3.4, zy);
+            ctx.closePath();
+            ctx.fill();
           }
 
           // Farms

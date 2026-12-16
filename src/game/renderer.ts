@@ -22,6 +22,10 @@ import {
   WEST_BASE,
   WORLD_HEIGHT,
   WORLD_WIDTH,
+  TACTICAL_ZONES,
+  elevationAt,
+  sx,
+  sy,
 } from './mapGen';
 import {
   Building,
@@ -56,7 +60,7 @@ export interface DragBox {
 // comes low from the NW and every cast shadow falls long toward the SE,
 // elongated by SHADOW_DX/DY per unit of object height. Terrain hillshade,
 // road/river banks, building/vehicle/prop/tree shadows share this direction.
-const TERRAIN_SCALE = 0.62; // mapa maior (rodada P) sem estourar memória do bake
+const TERRAIN_SCALE = 0.52; // item 6: mundo 8198x4460 com o mesmo teto de memória do bake
 const SHADOW_DX = 0.92;
 const SHADOW_DY = 1.18;
 
@@ -284,8 +288,8 @@ export class RTSRenderer {
             0.38 * fbm(wx * 0.0042 + 31.7, wy * 0.0042 - 17.3, 307)) /
           0.95;
         // Flattening masks (1 = fully levelled toward the plain)
-        const cityDx = Math.max(1900 - wx, 0, wx - 3060);
-        const cityDy = Math.max(510 - wy, 0, wy - 2210);
+        const cityDx = Math.max(sx(2744) - wx, 0, wx - sx(4256));
+        const cityDy = Math.max(sy(650) - wy, 0, wy - sy(3100));
         let flat = 1 - smoothstep(0, 280, Math.hypot(cityDx, cityDy));
         for (const base of [
           [WEST_BASE.x, WEST_BASE.y],
@@ -305,6 +309,7 @@ export class RTSRenderer {
         flat = Math.max(flat, valley * 0.8);
         h = h * (1 - flat * 0.76) + 0.46 * flat * 0.76;
         h -= valley * 0.3; // incised river valley below the plain
+        h += elevationAt(wx, wy) * 0.34; // item 6: colinas nomeadas sobem no relevo
         heights[gy * HG_W + gx] = h;
       }
     }
@@ -1176,6 +1181,32 @@ export class RTSRenderer {
       this.drawGroundPuddles(ctx, engine, visX0, visY0, visX1, visY1);
     }
 
+    // 2c. Item 6: terreno tático nomeado — anel discreto + nome quando a
+    // câmera está afastada o bastante para planejar rota (some no zoom de
+    // combate para não poluir). É conhecimento de mapa, não intel: fica
+    // sob a névoa como o resto do chão.
+    if (cam.zoom < 0.85) {
+      ctx.save();
+      ctx.textAlign = 'center';
+      for (const z of TACTICAL_ZONES) {
+        if (!inView(z.x, z.y, z.radius)) continue;
+        ctx.strokeStyle = 'rgba(232, 222, 190, 0.20)';
+        ctx.lineWidth = 1.6 / Math.max(0.3, cam.zoom);
+        ctx.setLineDash([10, 9]);
+        ctx.beginPath();
+        ctx.arc(z.x, z.y, z.radius, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        const fs = Math.max(15, 17 / Math.max(0.35, cam.zoom));
+        ctx.font = `600 ${fs}px system-ui, sans-serif`;
+        ctx.fillStyle = 'rgba(20, 24, 16, 0.55)';
+        ctx.fillText(z.name, z.x + 1.5, z.y - z.radius - 8 + 1.5);
+        ctx.fillStyle = 'rgba(240, 234, 210, 0.82)';
+        ctx.fillText(z.name, z.x, z.y - z.radius - 8);
+      }
+      ctx.restore();
+    }
+
     // 3. Persistent Shell Craters (cached irregular sprites, no circles)
     for (const cr of engine.craters) {
       if (!inView(cr.x, cr.y, 60)) continue;
@@ -1430,6 +1461,10 @@ export class RTSRenderer {
         this.drawLampPole(ctx, p.x, p.y, p.rotation, engine.isNight());
       } else if (p.kind === 'crates') {
         this.drawCrates(ctx, p.x, p.y, p.rotation);
+      } else if (p.kind === 'bush') {
+        this.drawBush(ctx, p.x, p.y, p.scale, p.color, p.rotation, engine.time, engine.rainIntensity);
+      } else if (p.kind === 'rock') {
+        this.drawRock(ctx, p.x, p.y, p.scale, p.color, p.rotation);
       } else if (p.kind === 'fence') {
         if (!this.houseFenceIds.has(p.id)) this.drawFence(ctx, p.x, p.y, p.rotation, p.scale);
       }
@@ -1466,6 +1501,18 @@ export class RTSRenderer {
       if (!inView(c.x, c.y, 30)) continue;
       if (!engine.isVisibleTo('player', c.x, c.y)) continue;
       this.drawCivilian(ctx, c, engine.time);
+    }
+
+    // 9b. Item 6: vida ambiente — tráfego civil na via, animais pastando.
+    for (const car of engine.ambient.cars) {
+      if (!inView(car.x, car.y, 70)) continue;
+      if (!engine.isVisibleTo('player', car.x, car.y)) continue;
+      this.drawAmbientCar(ctx, car, nightFactor);
+    }
+    for (const a of engine.ambient.animals) {
+      if (!inView(a.x, a.y, 50)) continue;
+      if (!engine.isVisibleTo('player', a.x, a.y)) continue;
+      this.drawAmbientAnimal(ctx, a);
     }
 
     // 10. Squads & Soldiers
@@ -1561,7 +1608,8 @@ export class RTSRenderer {
     for (const p of engine.props) {
       if (p.kind !== 'tree' && p.kind !== 'palm') continue;
       if (!inView(p.x, p.y, 70)) continue;
-      this.drawTree(ctx, p.x, p.y, p.kind, p.scale, p.color, p.rotation);
+      const sway = Math.sin(engine.time * 1.15 + p.x * 0.013 + p.y * 0.017) * (1.1 + engine.rainIntensity * 2.2);
+      this.drawTree(ctx, p.x + sway, p.y + sway * 0.35, p.kind, p.scale, p.color, p.rotation);
     }
 
     // 13. Smokes, Projectiles & Particles (Round I layered effects)
@@ -1583,6 +1631,13 @@ export class RTSRenderer {
     for (const air of engine.aircraft) {
       if (!inView(air.x, air.y, 220)) continue;
       this.drawAircraft(ctx, air, engine.time);
+    }
+
+    // 14b. Item 6: aves — sombra no chão + corpo; bando que levanta é
+    // sinal de tiroteio para quem está olhando o setor.
+    for (const b of engine.ambient.birds) {
+      if (!inView(b.x, b.y, 60)) continue;
+      this.drawAmbientBird(ctx, b, engine.time);
     }
 
     // 15. Soft Blurred Fog of War Layer
@@ -9086,6 +9141,203 @@ export class RTSRenderer {
     ctx.save();
     ctx.imageSmoothingEnabled = true;
     ctx.drawImage(this.fogCanvas, 0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+    ctx.restore();
+  }
+
+
+  // Item 6: mato/arbusto com balanço de vento (mais forte na chuva).
+  private drawBush(
+    ctx: CanvasRenderingContext2D,
+    x: number, y: number, scale: number, color: string, rot: number,
+    time: number, rain: number
+  ) {
+    const sway = Math.sin(time * 1.6 + x * 0.021 + y * 0.013) * (0.8 + rain * 1.8) * scale;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.fillStyle = 'rgba(24, 30, 18, 0.35)';
+    ctx.beginPath();
+    ctx.ellipse(5 * scale, 4 * scale, 15 * scale, 6 * scale, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.rotate(rot);
+    const blobs: Array<[number, number, number]> = [
+      [0, 0, 13], [-9, 3, 9], [9, 3, 10], [-4, -6, 9], [6, -5, 8],
+    ];
+    for (let i = 0; i < blobs.length; i++) {
+      const [bx, by, br] = blobs[i];
+      ctx.fillStyle = i % 2 === 0 ? color : '#2a4222';
+      ctx.beginPath();
+      ctx.arc((bx + sway) * scale, by * scale, br * scale, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = 'rgba(190, 205, 140, 0.20)';
+    ctx.beginPath();
+    ctx.arc((-3 + sway) * scale, -6 * scale, 6 * scale, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  private drawRock(
+    ctx: CanvasRenderingContext2D,
+    x: number, y: number, scale: number, color: string, rot: number
+  ) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(rot);
+    ctx.fillStyle = 'rgba(24, 26, 20, 0.4)';
+    ctx.beginPath();
+    ctx.ellipse(7 * scale, 5 * scale, 16 * scale, 7 * scale, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = color;
+    ctx.strokeStyle = 'rgba(30, 30, 26, 0.65)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    const pts: Array<[number, number]> = [
+      [-15, 6], [-10, -7], [1, -12], [13, -6], [16, 5], [6, 10], [-7, 10],
+    ];
+    pts.forEach(([px, py], i) => {
+      if (i === 0) ctx.moveTo(px * scale, py * scale);
+      else ctx.lineTo(px * scale, py * scale);
+    });
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(235, 232, 220, 0.28)';
+    ctx.beginPath();
+    ctx.moveTo(-10 * scale, -7 * scale);
+    ctx.lineTo(1 * scale, -12 * scale);
+    ctx.lineTo(6 * scale, -2 * scale);
+    ctx.lineTo(-4 * scale, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  private drawAmbientCar(
+    ctx: CanvasRenderingContext2D,
+    car: { x: number; y: number; angle: number; color: string; kind: string; panicTimer: number },
+    nightFactor: number
+  ) {
+    if (car.kind === 'moto') {
+      ctx.save();
+      ctx.translate(car.x, car.y);
+      ctx.rotate(car.angle);
+      ctx.fillStyle = 'rgba(20, 22, 16, 0.4)';
+      ctx.fillRect(-9, 2, 20, 5);
+      ctx.fillStyle = '#26282a';
+      ctx.fillRect(-11, -2, 22, 4);
+      ctx.fillStyle = car.color;
+      ctx.fillRect(-4, -3.4, 9, 6.8);
+      ctx.fillStyle = '#3a3f45'; // capacete
+      ctx.beginPath();
+      ctx.arc(1, 0, 3.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      return;
+    }
+    this.drawPropCar(ctx, car.x, car.y, car.angle, false, car.color);
+    if (nightFactor > 0.25) {
+      ctx.save();
+      ctx.translate(car.x, car.y);
+      ctx.rotate(car.angle);
+      ctx.fillStyle = `rgba(255, 236, 170, ${0.16 * nightFactor})`;
+      ctx.beginPath();
+      ctx.moveTo(22, -7);
+      ctx.lineTo(78, -20);
+      ctx.lineTo(78, 20);
+      ctx.lineTo(22, 7);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+    if (car.panicTimer > 0) {
+      ctx.save();
+      ctx.fillStyle = 'rgba(240, 234, 210, 0.9)';
+      ctx.font = '700 15px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('!', car.x, car.y - 26);
+      ctx.restore();
+    }
+  }
+
+  private drawAmbientAnimal(
+    ctx: CanvasRenderingContext2D,
+    a: { x: number; y: number; angle: number; kind: string; color: string; phase: number }
+  ) {
+    ctx.save();
+    ctx.translate(a.x, a.y);
+    ctx.fillStyle = 'rgba(24, 28, 18, 0.35)';
+    ctx.beginPath();
+    ctx.ellipse(4, 4, a.kind === 'cachorro' ? 9 : 17, a.kind === 'cachorro' ? 4 : 7, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.rotate(a.angle);
+    const bob = Math.sin(a.phase) * 0.8;
+    if (a.kind === 'cachorro') {
+      ctx.fillStyle = a.color;
+      ctx.fillRect(-8, -3 + bob * 0.4, 15, 6);
+      ctx.beginPath();
+      ctx.arc(9, bob * 0.4, 3.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = a.color;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(-8, 0);
+      ctx.lineTo(-13, -4 + Math.sin(a.phase * 1.7) * 2);
+      ctx.stroke();
+    } else {
+      const legSwing = Math.sin(a.phase) * 3;
+      ctx.strokeStyle = 'rgba(40, 34, 28, 0.8)';
+      ctx.lineWidth = 2.4;
+      for (const [lx, ly] of [[-10, -5], [-10, 5], [10, -5], [10, 5]] as const) {
+        ctx.beginPath();
+        ctx.moveTo(lx, ly);
+        ctx.lineTo(lx + legSwing * (ly < 0 ? 1 : -1) * 0.5, ly * 1.25);
+        ctx.stroke();
+      }
+      ctx.fillStyle = a.color;
+      ctx.beginPath();
+      ctx.ellipse(0, bob * 0.3, 16, 8.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      if (a.kind === 'gado') {
+        ctx.fillStyle = 'rgba(240, 236, 226, 0.5)';
+        ctx.beginPath();
+        ctx.ellipse(-4, -2, 7, 4.5, 0.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = a.color;
+      ctx.beginPath();
+      ctx.ellipse(17, bob * 0.3 + (a.kind === 'gado' ? 2.5 : -1), 6, 4.6, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(40, 34, 28, 0.7)';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(-16, 0);
+      ctx.lineTo(-21, 4 + Math.sin(a.phase * 0.8) * 2.5);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  private drawAmbientBird(
+    ctx: CanvasRenderingContext2D,
+    b: { x: number; y: number; phase: number; scatter: number },
+    time: number
+  ) {
+    const alt = 26 + b.scatter * 46;
+    const flap = Math.sin(time * (9 + b.scatter * 7) + b.phase * 7) * (4.5 + b.scatter * 2.5);
+    ctx.save();
+    ctx.fillStyle = 'rgba(22, 26, 18, 0.28)';
+    ctx.beginPath();
+    ctx.ellipse(b.x + alt * 0.55, b.y + alt * 0.4, 7, 3, 0.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.translate(b.x, b.y - alt);
+    ctx.strokeStyle = 'rgba(38, 42, 36, 0.92)';
+    ctx.lineWidth = 2;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-8, flap);
+    ctx.quadraticCurveTo(-3, -2.5, 0, 0);
+    ctx.quadraticCurveTo(3, -2.5, 8, flap);
+    ctx.stroke();
     ctx.restore();
   }
 

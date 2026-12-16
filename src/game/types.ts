@@ -662,6 +662,55 @@ export interface Civilian {
   shirtColor: string;
   speed: number;
   panic: boolean;
+  /** Item 6: daily-life role shown in the routine (market, farm, school...). */
+  role?: 'morador' | 'feirante' | 'agricultor' | 'estudante' | 'entregador';
+}
+
+/** Item 6: named tactical ground (hill, narrow bridge, woods, crossroads).
+ *  Terrain knowledge, not a capture point: it shapes routes, elevation and
+ *  cover so frontal assault, flank, ambush and logistics cuts all differ. */
+export interface TacticalZone {
+  id: string;
+  name: string;
+  kind: 'colina' | 'ponte_estreita' | 'mata' | 'encruzilhada' | 'rua_estreita';
+  x: number;
+  y: number;
+  radius: number;
+  note: string;
+}
+
+/** Item 6 ambient life: civilian traffic on the road graph. */
+export interface AmbientCar {
+  id: number;
+  x: number; y: number; angle: number;
+  route: Array<{ x: number; y: number }>;
+  routeIdx: number;
+  speed: number;
+  color: string;
+  kind: 'carro' | 'pickup' | 'moto';
+  panicTimer: number;
+  waitTimer: number;
+  phase: number;
+}
+
+export interface AmbientBird {
+  id: number;
+  x: number; y: number;
+  cx: number; cy: number;
+  orbitR: number; orbitSpeed: number; phase: number;
+  scatter: number; // 0 calm .. 1 flushed by gunfire
+  vx: number; vy: number;
+}
+
+export interface AmbientAnimal {
+  id: number;
+  kind: 'gado' | 'cavalo' | 'cachorro';
+  x: number; y: number; angle: number;
+  homeX: number; homeY: number;
+  targetX: number; targetY: number;
+  grazeTimer: number;
+  phase: number;
+  color: string;
 }
 
 export interface FpvDrone {
@@ -698,7 +747,7 @@ export interface FpvDrone {
 
 export interface PropItem {
   id: number;
-  kind: 'tree' | 'palm' | 'lamp' | 'car' | 'car_wreck' | 'barricade' | 'crates' | 'fence';
+  kind: 'tree' | 'palm' | 'bush' | 'rock' | 'lamp' | 'car' | 'car_wreck' | 'barricade' | 'crates' | 'fence';
   x: number;
   y: number;
   rotation: number;
