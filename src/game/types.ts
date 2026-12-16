@@ -205,6 +205,7 @@ export interface Soldier {
   inCover: boolean;
   directionalCover: number; // 0..1 directional protection from drawn trenches
   trenchFlood: number; // 0..1 flood level of the trench he is standing in (0 = dry / not in one)
+  inTrench: boolean; // standing inside a finished drawn/prefab trench (renderer sinks him chest-deep)
   floodExposure: number; // seconds spent standing in a flooded trench (drives the morale drain)
   suppressed: number; // 0..1
   // Cached autonomous cover decision (re-evaluated on a staggered tick, not per frame)

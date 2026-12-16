@@ -180,7 +180,7 @@ export const BUILDING_SPECS: Record<BuildingKind, BuildingSpec> = {
     name: 'Posto de Metralhadora',
     tab: 'defesa',
     description:
-      'Casamata automática com metralhadora pesada contra infantaria. Munição finita (240 tiros): reabastece perto de Galpão/Quartel/Fábrica/FOB, de comboio ou com infantaria/engenharia ao lado.',
+      'Casamata automática com metralhadora pesada contra infantaria. Munição finita (240 tiros, ~60s de fogo contínuo): reabastece devagar perto de Galpão/Quartel/Fábrica/FOB, de comboio ou com infantaria/engenharia ao lado — sem acompanhar o consumo sob fogo.',
     costSupply: 110,
     costFood: 0,
     buildTime: 14,

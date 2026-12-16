@@ -1154,7 +1154,7 @@ export function GameHUD({
                         : 'text-[#d4c486]'
                     }`}
                   >
-                    Munição {Math.ceil(selectedBuildings[0].turretAmmo ?? 0)}/{selectedBuildings[0].turretMaxAmmo}{' '}
+                    Munição {Math.floor(selectedBuildings[0].turretAmmo ?? 0)}/{selectedBuildings[0].turretMaxAmmo}{' '}
                     {BUILDING_SPECS[selectedBuildings[0].kind].turretAmmoLabel}
                     {(selectedBuildings[0].turretAmmo ?? 0) < 1
                       ? ' · SEM MUNIÇÃO — não atira, vulnerável · FOB/comboio/infantaria ao lado'
@@ -1249,7 +1249,7 @@ export function GameHUD({
             <strong className="text-white">Progressão:</strong> Quartel (200 Sup) → Fábrica de Munição (250 Sup) → Oficina Blindada (300 Sup). Segurar o Centro B dá +30% por entrega.
           </p>
           <p className="text-white/80 leading-relaxed">
-            <strong className="text-white">Logística:</strong> munição não regenera sozinha — esquadrão sem munição não atira; reabasteça perto de Galpão, Quartel, Fábrica ou FOB abastecida. Posto MG (240 tiros) e Bateria AA (24 mísseis) também têm munição finita: secos, não atiram e ficam vulneráveis; reabastecem perto dessas estruturas, de comboio ao lado ou com infantaria/engenharia junto ao posto (eles cedem da própria munição, guardando reserva). Blindado sem combustível anda em marcha lenta e reabastece no HQ, Oficina ou Galpão, consumindo o estoque de combustível.
+            <strong className="text-white">Logística:</strong> munição não regenera sozinha — esquadrão sem munição não atira; reabasteça perto de Galpão, Quartel, Fábrica ou FOB abastecida. Posto MG (240 tiros) e Bateria AA (24 mísseis) também têm munição finita: secos, não atiram e ficam vulneráveis; reabastecem devagar perto dessas estruturas, de comboio ao lado ou com infantaria/engenharia junto ao posto (eles cedem da própria munição, guardando reserva) — o reabastecimento NÃO acompanha o fogo contínuo: atirando sem parar, a munição do posto cai mesmo com infantaria ao lado. Blindado sem combustível anda em marcha lenta e reabastece no HQ, Oficina ou Galpão, consumindo o estoque de combustível.
           </p>
           <p className="text-white/80 leading-relaxed">
             <strong className="text-white">Tickets:</strong> segurar menos pontos A/B/C sangra tickets por minuto (o número vermelho ao lado dos tickets); cada soldado morto custa 0,5 ticket e cada blindado perdido, 3 — preservar a tropa também ganha a partida.

@@ -2965,14 +2965,16 @@ export class RTSRenderer {
       const hw = b.width * 0.5;
       const hh = b.height * 0.5;
 
-      // Berm shadow spilling SE, then the churned mud rim
+      // Berm shadow spilling SE, then the churned mud apron. The visual
+      // ditch is taller than the 30px footprint (deep pit + parapet +
+      // near wall), like the drawn trench strip — no flat brown tray.
       ctx.fillStyle = 'rgba(12, 11, 8, 0.3)';
       ctx.beginPath();
-      ctx.roundRect(-hw - 4, -hh - 1, b.width + 20, b.height + 16, 10);
+      ctx.roundRect(-hw - 4, -hh - 3, b.width + 20, b.height + 26, 10);
       ctx.fill();
-      ctx.fillStyle = 'rgba(66, 50, 34, 0.78)';
+      ctx.fillStyle = 'rgba(56, 42, 28, 0.8)';
       ctx.beginPath();
-      ctx.roundRect(-hw - 10, -hh - 8, b.width + 20, b.height + 16, 10);
+      ctx.roundRect(-hw - 10, -hh - 10, b.width + 20, b.height + 26, 10);
       ctx.fill();
 
       if (b.progress < 100) {
@@ -3023,22 +3025,36 @@ export class RTSRenderer {
         }
         this.drawMiniBar(ctx, 0, hh + 7, b.width * 0.72, pct / 100, '#b97724');
       } else {
-        // 2. Earth parapet berm
-        ctx.fillStyle = '#5f4b34';
+        // 2. Spoil parapet mound on the fire (north) side only — a full
+        // rim all around is what made this read as a brown tray.
+        for (let mx = -hw + 2; mx <= hw - 2; mx += 11) {
+          ctx.fillStyle = '#5f4b34';
+          ctx.beginPath();
+          ctx.ellipse(mx, -hh - 4, 7.5, 4.2, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = 'rgba(150, 122, 84, 0.35)';
+          ctx.beginPath();
+          ctx.ellipse(mx - 2, -hh - 5.5, 4, 2, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // 3. Deep shadowed trench pit, extended toward the camera so the
+        // near wall has a face (soldiers sink chest-deep into it).
+        ctx.fillStyle = '#100b07';
         ctx.beginPath();
-        ctx.roundRect(-hw - 5, -hh - 5, b.width + 10, b.height + 10, 8);
+        ctx.roundRect(-hw + 2, -hh + 1, b.width - 4, b.height + 8, 4);
         ctx.fill();
 
-        // 3. Deep shadowed trench pit
-        ctx.fillStyle = '#140f0a';
-        ctx.beginPath();
-        ctx.roundRect(-hw + 3, -hh + 3, b.width - 6, b.height - 4, 4);
-        ctx.fill();
-
-        // 4. Timber revetment wall & stakes
-        const wallH = 9;
-        ctx.fillStyle = '#4c3621';
-        ctx.fillRect(-hw + 4, -hh + 3, b.width - 8, wallH);
+        // 4. Far wall: dark earth face + timber revetment & stakes
+        const wallH = 13;
+        ctx.fillStyle = '#2e2114';
+        ctx.fillRect(-hw + 4, -hh + 2, b.width - 8, wallH);
+        ctx.fillStyle = 'rgba(122, 94, 60, 0.5)';
+        ctx.fillRect(-hw + 4, -hh + 2, b.width - 8, 1.6);
+        ctx.fillStyle = 'rgba(76, 54, 33, 0.55)';
+        for (let py = -hh + 4; py < -hh + 2 + wallH - 2; py += 4.2) {
+          ctx.fillRect(-hw + 4, py, b.width - 8, 2.6);
+        }
         ctx.strokeStyle = '#6c4e31';
         ctx.lineWidth = 1;
         for (let py = -hh + 5; py < -hh + 3 + wallH; py += 3) {
@@ -3054,54 +3070,64 @@ export class RTSRenderer {
 
         // 5. Recessed floor (offset toward camera = depth) & longitudinal
         // duckboard planks with sparse battens, broken into lengths
-        ctx.fillStyle = '#211911';
-        ctx.fillRect(-hw + 5, -hh + 3 + wallH, b.width - 10, b.height - 8 - wallH);
+        ctx.fillStyle = '#1b130c';
+        ctx.fillRect(-hw + 5, -hh + 2 + wallH, b.width - 10, b.height + 4 - wallH);
         ctx.fillStyle = '#5c4328';
         for (let dx = -hw + 7; dx <= hw - 20; dx += 17) {
-          ctx.fillRect(dx, -hh + wallH + 5, 14, 3);
-          ctx.fillRect(dx + 6, -hh + wallH + 10, 14, 3);
+          ctx.fillRect(dx, -hh + wallH + 4, 14, 3);
+          ctx.fillRect(dx + 6, -hh + wallH + 9, 14, 3);
         }
         ctx.fillStyle = '#453218';
         for (let dx = -hw + 18; dx <= hw - 12; dx += 34) {
-          ctx.fillRect(dx, -hh + wallH + 4, 3, Math.max(6, b.height - wallH - 11));
+          ctx.fillRect(dx, -hh + wallH + 3, 3, Math.max(6, b.height - wallH - 6));
         }
-        // Near-lip highlight sells the drop into the pit from a high camera
-        ctx.strokeStyle = 'rgba(156, 128, 86, 0.6)';
-        ctx.lineWidth = 1.4;
+        // Near (camera-side) earth wall face below the lip: dark cut earth
+        // with stakes; drawSquad repaints this band over a manning
+        // soldier's legs so he sits chest-deep behind it.
+        ctx.fillStyle = '#2a1e12';
+        ctx.fillRect(-hw + 3, hh - 1, b.width - 6, 9);
+        ctx.fillStyle = 'rgba(8, 5, 3, 0.5)';
+        ctx.fillRect(-hw + 3, hh + 5, b.width - 6, 3);
+        ctx.fillStyle = '#1d140c';
+        for (let px = -hw + 10; px <= hw - 8; px += 13) {
+          ctx.fillRect(px - 1.1, hh - 1, 2.2, 8);
+        }
+        ctx.strokeStyle = 'rgba(170, 140, 92, 0.75)';
+        ctx.lineWidth = 1.6;
         ctx.beginPath();
-        ctx.moveTo(-hw + 4, hh - 3);
-        ctx.lineTo(hw - 4, hh - 3);
+        ctx.moveTo(-hw + 3, hh - 1);
+        ctx.lineTo(hw - 3, hh - 1);
         ctx.stroke();
 
         // 5b. Rainwater flooding: pool rises over the duckboards, sky
         // reflection + ripples, mud slumping over the rim.
         const flood = b.flood ?? 0;
         if (flood > 0.03) {
-          const waterH = (b.height - 10) * (0.25 + 0.65 * flood);
+          const waterH = b.height * (0.3 + 0.78 * flood); // surface climbs the far wall as flood rises
           ctx.fillStyle = `rgba(46, 68, 72, ${0.45 + 0.42 * flood})`;
           ctx.beginPath();
-          ctx.roundRect(-hw + 5, hh - 4 - waterH, b.width - 10, waterH, 3);
+          ctx.roundRect(-hw + 5, hh + 6 - waterH, b.width - 10, waterH, 3);
           ctx.fill();
           ctx.fillStyle = `rgba(150, 178, 184, ${0.14 + 0.26 * flood})`;
           ctx.beginPath();
-          ctx.ellipse(-hw * 0.25, hh - 5 - waterH * 0.72, hw * 0.55, Math.max(1.6, waterH * 0.2), 0, 0, Math.PI * 2);
+          ctx.ellipse(-hw * 0.25, hh + 5 - waterH * 0.72, hw * 0.55, Math.max(1.6, waterH * 0.2), 0, 0, Math.PI * 2);
           ctx.fill();
           ctx.strokeStyle = `rgba(216, 232, 234, ${0.14 + 0.3 * flood})`;
           ctx.lineWidth = 1;
           ctx.beginPath();
-          ctx.moveTo(-hw + 9, hh - 4 - waterH + 1.5);
-          ctx.lineTo(hw - 14, hh - 4 - waterH + 1.5);
+          ctx.moveTo(-hw + 9, hh + 6 - waterH + 1.5);
+          ctx.lineTo(hw - 14, hh + 6 - waterH + 1.5);
           ctx.stroke();
           for (let ri = 0; ri < 3; ri++) {
             const phase = (time * 1.6 + ri * 0.37 + b.id * 0.13) % 1;
             ctx.strokeStyle = `rgba(205, 226, 230, ${(1 - phase) * 0.35})`;
             ctx.beginPath();
-            ctx.ellipse(-hw + 14 + ri * (b.width - 28) * 0.5, hh - 4 - waterH * 0.45, 1.5 + phase * 5, (1.5 + phase * 5) * 0.42, 0, 0, Math.PI * 2);
+            ctx.ellipse(-hw + 14 + ri * (b.width - 28) * 0.5, hh + 6 - waterH * 0.45, 1.5 + phase * 5, (1.5 + phase * 5) * 0.42, 0, 0, Math.PI * 2);
             ctx.stroke();
           }
           ctx.fillStyle = `rgba(40, 30, 19, ${0.3 + 0.4 * flood})`;
           ctx.beginPath();
-          ctx.ellipse(0, hh + 3, hw + 4, 4.5, 0, 0, Math.PI * 2);
+          ctx.ellipse(0, hh + 9, hw + 4, 4.5, 0, 0, Math.PI * 2);
           ctx.fill();
           if (flood >= 0.35) {
             const draining = (b.drainingWorkers ?? 0) > 0;
@@ -3111,25 +3137,24 @@ export class RTSRenderer {
             ctx.font = 'bold 8px "JetBrains Mono", monospace';
             const tw = ctx.measureText(label).width + 12;
             ctx.fillStyle = draining ? 'rgba(38, 62, 58, 0.92)' : 'rgba(34, 54, 66, 0.92)';
-            ctx.fillRect(-tw * 0.5, -hh - 24, tw, 13);
+            ctx.fillRect(-tw * 0.5, -hh - 32, tw, 13);
             ctx.fillStyle = '#dcebee';
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
-            ctx.fillText(label, 0, -hh - 17.5);
+            ctx.fillText(label, 0, -hh - 25.5);
           }
         }
 
-        // 6. Sandbags along parapet
+        // 6. Sandbags: double staggered row on the fire-side parapet only
+        // (the camera side is the open near wall, not a tray rim).
         ctx.fillStyle = '#8e7d60';
         ctx.strokeStyle = '#463a28';
         ctx.lineWidth = 0.9;
         for (let sx = -hw + 1; sx <= hw - 10; sx += 10) {
           ctx.fillRect(sx, -hh - 3, 9, 5);
           ctx.strokeRect(sx, -hh - 3, 9, 5);
-          if (Math.abs(sx) > 10) {
-            ctx.fillRect(sx, hh - 1, 9, 5);
-            ctx.strokeRect(sx, hh - 1, 9, 5);
-          }
+          ctx.fillRect(sx + 5, -hh - 7.5, 9, 5);
+          ctx.strokeRect(sx + 5, -hh - 7.5, 9, 5);
         }
         ctx.fillRect(-hw - 2, -hh + 2, 5, 9);
         ctx.strokeRect(-hw - 2, -hh + 2, 5, 9);
@@ -3141,16 +3166,16 @@ export class RTSRenderer {
         ctx.lineWidth = 0.8;
         for (let wx = -hw + 4; wx <= hw - 6; wx += 8) {
           ctx.beginPath();
-          ctx.arc(wx, -hh - 6, 3.2, 0, Math.PI * 2);
+          ctx.arc(wx, -hh - 13, 3.2, 0, Math.PI * 2);
           ctx.stroke();
         }
       }
 
       if (b.selected) {
-        this.drawSelectionBrackets(ctx, b.width + 16, b.height + 16);
+        this.drawSelectionBrackets(ctx, b.width + 16, b.height + 30);
       }
       if (b.hp < b.maxHp || b.selected) {
-        this.drawMiniBar(ctx, 0, hh + 12, b.width * 0.78, b.hp / b.maxHp, teamColor);
+        this.drawMiniBar(ctx, 0, hh + 17, b.width * 0.78, b.hp / b.maxHp, teamColor);
       }
 
       ctx.restore();
@@ -3651,7 +3676,19 @@ export class RTSRenderer {
         ammoRatio,
         ammoRatio <= 0.25 ? '#c0392b' : '#c9a646'
       );
-      if ((b.turretAmmo ?? 0) < 1 || ammoRatio <= 0.25) {
+      // Selected post shows the exact belt count over the bar, so the
+      // drain under fire (and the slow refill) reads on the map itself.
+      if (b.selected) {
+        const label = `MUN ${Math.floor(b.turretAmmo ?? 0)}/${b.turretMaxAmmo}${b.turretResupplySource ? ` · +${b.turretResupplySource}` : ''}`;
+        ctx.font = 'bold 8px "JetBrains Mono", monospace';
+        const tw = ctx.measureText(label).width + 12;
+        ctx.fillStyle = 'rgba(24, 26, 21, 0.92)';
+        ctx.fillRect(-tw * 0.5, -b.height * 0.5 - 23, tw, 12);
+        ctx.fillStyle = ammoRatio <= 0.25 ? '#f0b8a8' : '#e8dfc8';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, 0, -b.height * 0.5 - 17);
+      } else if ((b.turretAmmo ?? 0) < 1 || ammoRatio <= 0.25) {
         const label = (b.turretAmmo ?? 0) < 1 ? 'SEM MUNIÇÃO' : 'MUN BAIXA';
         ctx.font = 'bold 8px "JetBrains Mono", monospace';
         const tw = ctx.measureText(label).width + 12;
@@ -4582,11 +4619,18 @@ export class RTSRenderer {
       const aimX = Math.cos(sol.angle);
       const aimY = Math.sin(sol.angle);
       const facing = aimX >= -0.05 ? 1 : -1;
+      // Chest-deep in a finished trench (item 3): body sunk ~20px so the
+      // chest meets the lip, legs hidden behind the near earth wall drawn
+      // below. Digging/building/carrying/dragging/surrendered stay full
+      // height (they work beside the ditch, not in it).
+      const inTrench =
+        sol.inTrench && !isDigging && !isBuilding && !isCarrying && !isDragging && !isSurrendered;
+      const trenchSink = inTrench ? 11.6 * scale : 0;
 
       // --- Incapacitated: prone body, dropped weapon, pulsing cross badge ---
       if (sol.state === 'downed') {
         ctx.save();
-        ctx.translate(sol.x, sol.y);
+        ctx.translate(sol.x, sol.y + (sol.inTrench ? 7 : 0));
         ctx.scale(scale, scale);
         ctx.fillStyle = 'rgba(10, 11, 8, 0.4)';
         ctx.beginPath();
@@ -4681,7 +4725,7 @@ export class RTSRenderer {
       // Standing in floodwater (Round G): pool around the boots + ripple.
       // Drawn under the bigger body; a second ripple after the boots sells
       // the waterline over the boot tops.
-      if (sol.trenchFlood > 0.3) {
+      if (sol.trenchFlood > 0.3 && !inTrench) {
         ctx.fillStyle = `rgba(52, 76, 80, ${0.3 + 0.4 * sol.trenchFlood})`;
         ctx.beginPath();
         ctx.ellipse(0, 3.4, 11.5, 4.6, 0, 0, Math.PI * 2);
@@ -4714,20 +4758,93 @@ export class RTSRenderer {
         ctx.stroke();
       }
 
-      // Cast shadow to the SE, elongated by the taller figure
+      // Cast shadow to the SE, elongated by the taller figure (clipped
+      // short inside a trench: the wall swallows most of it)
+      const shadowLen = inTrench ? 0.38 : 1;
       ctx.fillStyle = 'rgba(10, 11, 8, 0.36)';
       ctx.beginPath();
       ctx.moveTo(-3.4, 0.6);
       ctx.lineTo(3.4, 0.6);
-      ctx.lineTo(23 * scale * 0.72, 15.5 * scale * 0.72);
-      ctx.lineTo(15.5 * scale * 0.72, 18 * scale * 0.72);
+      ctx.lineTo(23 * scale * 0.72 * shadowLen, 15.5 * scale * 0.72 * shadowLen);
+      ctx.lineTo(15.5 * scale * 0.72 * shadowLen, 18 * scale * 0.72 * shadowLen);
       ctx.closePath();
       ctx.fill();
+
+      // Near earth wall of the ditch, in front of the sunk soldier: dark
+      // cut-earth face with revetment stakes and a lit lip at chest
+      // height. Floodwater rises up this face toward his chest as the
+      // trench fills (surface line + ripples), so alagamento reads on
+      // the man, not just as a blue strip on the ground.
+      if (inTrench) {
+        const bandHalf = 19;
+        const lipY = 1.5;
+        const bandBottom = 17.5;
+        const lipPt = (bx: number) =>
+          lipY + this.hash01(Math.round((sol.x + bx) / 7) * 3.7) * 1.5;
+        ctx.beginPath();
+        for (let bx = -bandHalf; bx <= bandHalf; bx += 6.3) {
+          if (bx === -bandHalf) ctx.moveTo(bx, lipPt(bx));
+          else ctx.lineTo(bx, lipPt(bx));
+        }
+        ctx.lineTo(bandHalf, bandBottom);
+        ctx.lineTo(-bandHalf, bandBottom);
+        ctx.closePath();
+        ctx.fillStyle = '#332619';
+        ctx.fill();
+        ctx.save();
+        ctx.clip();
+        ctx.fillStyle = 'rgba(140, 110, 70, 0.35)'; // lit upper cut
+        ctx.fillRect(-bandHalf, lipY, bandHalf * 2, 3.2);
+        ctx.fillStyle = 'rgba(8, 5, 3, 0.55)'; // shadowed foot
+        ctx.fillRect(-bandHalf, bandBottom - 4.5, bandHalf * 2, 4.5);
+        ctx.fillStyle = 'rgba(20, 14, 8, 0.8)'; // revetment stakes
+        for (let sx = -bandHalf + 3; sx <= bandHalf - 2; sx += 7) {
+          const wx = Math.round((sol.x + sx) / 7) * 7 - sol.x;
+          ctx.fillRect(wx - 1.1, lipY, 2.2, bandBottom - lipY);
+        }
+        ctx.fillStyle = 'rgba(120, 96, 62, 0.5)'; // stones/roots in the cut
+        for (let i = 0; i < 7; i++) {
+          const px = -bandHalf + 3 + this.hash01(sol.id * 17 + i * 31) * (bandHalf * 2 - 6);
+          const py = lipY + 4 + this.hash01(sol.id * 23 + i * 41) * 10;
+          ctx.beginPath();
+          ctx.ellipse(px, py, 1.6, 1.0, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        if (sol.trenchFlood > 0.03) {
+          const surfY = 15.5 - sol.trenchFlood * 12.5; // climbs to the chest at flood=1
+          ctx.fillStyle = `rgba(46, 68, 72, ${0.55 + 0.35 * sol.trenchFlood})`;
+          ctx.fillRect(-bandHalf, surfY, bandHalf * 2, bandBottom - surfY);
+          ctx.fillStyle = `rgba(150, 178, 184, ${0.18 + 0.24 * sol.trenchFlood})`;
+          ctx.fillRect(-bandHalf, surfY, bandHalf * 2, 2.2);
+          ctx.strokeStyle = `rgba(216, 232, 234, ${0.25 + 0.35 * sol.trenchFlood})`;
+          ctx.lineWidth = 1.1;
+          ctx.beginPath();
+          ctx.moveTo(-bandHalf + 2, surfY + 0.6);
+          ctx.lineTo(bandHalf - 2, surfY + 0.6);
+          ctx.stroke();
+          const phase = (time * 1.8 + sol.id * 0.37) % 1;
+          ctx.strokeStyle = `rgba(205, 226, 230, ${(1 - phase) * 0.45})`;
+          ctx.lineWidth = 0.9;
+          ctx.beginPath();
+          ctx.ellipse(0, surfY + 2.6, 3 + phase * 7, (3 + phase * 7) * 0.32, 0, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.restore();
+        ctx.strokeStyle = 'rgba(175, 144, 94, 0.8)'; // bright lip line
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        for (let bx = -bandHalf; bx <= bandHalf; bx += 6.3) {
+          if (bx === -bandHalf) ctx.moveTo(bx, lipPt(bx));
+          else ctx.lineTo(bx, lipPt(bx));
+        }
+        ctx.stroke();
+      }
 
       if (sq.garrisonTransition === 'entering' && sq.garrisonTransitionTimer < 0.28) {
         ctx.globalAlpha = Math.max(0.25, sq.garrisonTransitionTimer / 0.28);
       }
 
+      ctx.translate(0, trenchSink);
       ctx.scale(scale, scale);
 
       // --- Pose --------------------------------------------------------------
@@ -4737,7 +4854,7 @@ export class RTSRenderer {
       const kneeling =
         isSurrendered ||
         isTreating ||
-        (sol.inCover && !isMoving && !isDigging && !isBuilding && !isDragging);
+        (sol.inCover && !inTrench && !isMoving && !isDigging && !isBuilding && !isDragging);
       const crouchShift = isSurrendered
         ? 3.6
         : isTreating
@@ -4805,7 +4922,7 @@ export class RTSRenderer {
           { hipX: 1.2, kneeX: 2.8 + facing * bend * 0.6, kneeY: hipY * 0.55, footX: 3.0, footY: -0.2, far: false },
         ];
       }
-      for (const leg of legs) {
+      if (!inTrench) for (const leg of legs) { // legs are behind the near earth wall
         ctx.strokeStyle = '#101208';
         ctx.lineWidth = 4.15;
         ctx.lineCap = 'round';
@@ -4841,8 +4958,9 @@ export class RTSRenderer {
         ctx.fillRect(leg.footX - 1.55, leg.footY - 1.75, 2.45, 0.55);
       }
 
-      // Flood ripple over the boot tops (Round G waterline)
-      if (sol.trenchFlood > 0.3) {
+      // Flood ripple over the boot tops (Round G waterline; in the ditch
+      // the rising water band on the wall face shows it instead)
+      if (sol.trenchFlood > 0.3 && !inTrench) {
         const phase = (time * 1.8 + sol.id * 0.37) % 1;
         ctx.strokeStyle = `rgba(205, 226, 230, ${(1 - phase) * 0.45})`;
         ctx.lineWidth = 0.8;
@@ -4853,7 +4971,7 @@ export class RTSRenderer {
 
       // --- Upper body: painted kit sprite + arms + weapon ----------------------
       const mortarDeployed =
-        sol.role === 'morteiro' && !isMoving && !isSurrendered && !isDigging && !isBuilding;
+        sol.role === 'morteiro' && !inTrench && !isMoving && !isSurrendered && !isDigging && !isBuilding;
       const kit = this.getSoldierKit(sq, sol, pal, !mortarDeployed);
 
       ctx.save();
@@ -4861,8 +4979,17 @@ export class RTSRenderer {
       ctx.translate(0, -8.4);
       ctx.rotate(lean);
       ctx.translate(0, 8.4);
-      // Sprite blit (flipped when facing left), width varies per soldier
+      // Sprite blit (flipped when facing left), width varies per soldier.
+      // In a trench the kit is clipped at the chest (local y=-10.6): head,
+      // shoulders and upper vest above the lip, everything below hidden
+      // by the near earth wall. Arms/weapon stay unclipped, resting on
+      // the parapet.
       ctx.save();
+      if (inTrench) {
+        ctx.beginPath();
+        ctx.rect(-14, -29, 28, 18.4);
+        ctx.clip();
+      }
       ctx.scale(facing * widthScale, 1);
       ctx.drawImage(kit, -12.5, -28.5, 22.5, 29.5);
       ctx.restore();
@@ -5288,12 +5415,12 @@ export class RTSRenderer {
       ctx.restore(); // soldier
 
       if (sol.hp < sol.maxHp && !isSurrendered) {
-        this.drawMiniBar(ctx, sol.x, sol.y - 39, 14, sol.hp / sol.maxHp, sq.team === 'player' ? '#5e88b8' : '#a84743');
+        this.drawMiniBar(ctx, sol.x, sol.y - (inTrench ? 22 : 39), 14, sol.hp / sol.maxHp, sq.team === 'player' ? '#5e88b8' : '#a84743');
       }
       if (sol.suppressed > 0.55 && !isSurrendered) {
         // Pinned marker: amber chevrons pressing down over the helmet
         ctx.save();
-        ctx.translate(sol.x, sol.y - 45);
+        ctx.translate(sol.x, sol.y - (inTrench ? 28 : 45));
         ctx.strokeStyle = 'rgba(217, 164, 65, 0.95)';
         ctx.lineWidth = 1.9;
         ctx.lineCap = 'round';
@@ -7933,9 +8060,13 @@ export class RTSRenderer {
 
   /**
    * One trench strip in local coords (length along +x, fire side = -y).
-   * Depth is faked for the high camera: far (fire-side) timber wall band,
-   * floor offset toward the viewer, bright near lip, spoil parapet and
-   * sandbags only on the fire side. Stages by progress: staked trace ->
+   * Depth is faked for the high camera: far (fire-side) dark earth wall
+   * band with timber revetment, floor offset toward the viewer, bright
+   * near lip, spoil parapet and sandbags only on the fire side. The
+   * finished pit is WIDE (half-width ~11.5px, was 6.8) so a soldier
+   * standing in it reads as chest-deep in a ditch, not on a sandbag
+   * parapet (playtest item 3); drawSquad sinks him and paints the near
+   * earth wall over his legs. Stages by progress: staked trace ->
    * shallow scrape -> deep pit with revetment -> boards + sandbags + wire.
    * Duckboards run lengthwise in broken lengths, never cross-ties.
    */
@@ -7947,7 +8078,7 @@ export class RTSRenderer {
     // Churned-earth apron, widening as digging progresses
     ctx.fillStyle = `rgba(62, 48, 32, ${0.34 + d * 0.42})`;
     ctx.beginPath();
-    const apron = 11 + d * 5;
+    const apron = 15 + d * 7;
     for (let x = -hl - 6; x <= hl + 6; x += 18) {
       const y = -apron + (hash(x) - 0.5) * 3;
       if (x === -hl - 6) ctx.moveTo(x, y); else ctx.lineTo(x, y);
@@ -7961,16 +8092,16 @@ export class RTSRenderer {
       const r = (4.6 + hash(i) * 3.4) * (0.3 + d * 0.85);
       ctx.fillStyle = i % 2 ? '#5f4b34' : '#6d573c';
       ctx.beginPath();
-      ctx.ellipse(x, -10.5 - d * 1.5, r, r * 0.52, 0, 0, Math.PI * 2);
+      ctx.ellipse(x, -16.5 - d * 2, r, r * 0.52, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = 'rgba(150, 122, 84, 0.35)';
       ctx.beginPath();
-      ctx.ellipse(x - r * 0.25, -11.5 - d * 1.5, r * 0.55, r * 0.26, 0, 0, Math.PI * 2);
+      ctx.ellipse(x - r * 0.25, -17.5 - d * 2, r * 0.55, r * 0.26, 0, 0, Math.PI * 2);
       ctx.fill();
       const rr = r * 0.62;
       ctx.fillStyle = i % 2 ? '#665136' : '#59452e';
       ctx.beginPath();
-      ctx.ellipse(x + 6, 10.5, rr, rr * 0.5, 0, 0, Math.PI * 2);
+      ctx.ellipse(x + 6, 16.5, rr, rr * 0.5, 0, 0, Math.PI * 2);
       ctx.fill();
     }
 
@@ -7985,20 +8116,20 @@ export class RTSRenderer {
       ctx.strokeStyle = 'rgba(216, 200, 160, 0.8)';
       ctx.lineWidth = 0.9;
       ctx.setLineDash([5, 4]);
-      for (const sy of [-7.5, 7.5]) {
+      for (const sy of [-11, 11]) {
         ctx.beginPath(); ctx.moveTo(-hl, sy); ctx.lineTo(hl, sy); ctx.stroke();
       }
       ctx.setLineDash([]);
       ctx.fillStyle = '#8b683e';
       for (let x = -hl + 4; x <= hl - 2; x += 27) {
-        ctx.fillRect(x - 1, -10, 2, 6);
-        ctx.fillRect(x - 1, 4.5, 2, 6);
+        ctx.fillRect(x - 1, -14, 2, 6);
+        ctx.fillRect(x - 1, 8.5, 2, 6);
       }
       return;
     }
 
     // Pit: width/depth grow with progress, edges jittered (hand-dug)
-    const pitHalf = 2.4 + 4.4 * Math.min(1, (pct - 5) / 70);
+    const pitHalf = 3 + 8.5 * Math.min(1, (pct - 5) / 70); // finished: 11.5px half-width
     const pitPath = (inset: number) => {
       ctx.beginPath();
       for (let x = -hl + inset; x <= hl - inset; x += 16) {
@@ -8024,14 +8155,24 @@ export class RTSRenderer {
       ctx.fill();
     }
 
-    // Far wall: timber revetment band installed along a growing fraction
+    // Far wall: tall DARK EARTH face (the depth cue) with timber revetment
+    // installed along a growing fraction. Finished wall band ~9.5px of the
+    // 23px-wide pit, strata lines darkening downward into shadow.
     if (pct > 38) {
       const frac = Math.min(1, (pct - 38) / 52);
-      const wallH = 1.4 + 3.1 * Math.min(1, (pct - 38) / 45);
+      const wallH = 2 + 7.5 * Math.min(1, (pct - 38) / 45);
       const x0 = -hl + 3;
       const x1 = x0 + (length - 6) * frac;
-      ctx.fillStyle = '#4c3621';
+      ctx.fillStyle = '#2e2114';
       ctx.fillRect(x0, -pitHalf, x1 - x0, wallH);
+      ctx.fillStyle = 'rgba(122, 94, 60, 0.5)'; // lit top edge of the cut
+      ctx.fillRect(x0, -pitHalf, x1 - x0, 1.4);
+      ctx.fillStyle = 'rgba(8, 5, 3, 0.55)'; // shadowed foot of the wall
+      ctx.fillRect(x0, -pitHalf + wallH - 2.2, x1 - x0, 2.2);
+      ctx.fillStyle = 'rgba(76, 54, 33, 0.5)'; // timber revetment planks over the earth
+      for (let i = 0; i < 3; i++) {
+        ctx.fillRect(x0, -pitHalf + (wallH * i) / 3 + 0.8, x1 - x0, Math.max(1, wallH / 3 - 1.6));
+      }
       ctx.strokeStyle = 'rgba(140, 104, 64, 0.55)';
       ctx.lineWidth = 0.8;
       for (let i = 1; i <= 2; i++) {
@@ -8056,11 +8197,11 @@ export class RTSRenderer {
       const laid = (length - 14) * frac;
       ctx.fillStyle = '#5c4328';
       for (let x = -hl + 7, i = 0; x <= -hl + 7 + laid - 16; x += 19, i++) {
-        ctx.fillRect(x, -1.6, 16, 2.4);
-        ctx.fillRect(x + 7, 2.2, 16, 2.4);
+        ctx.fillRect(x, -0.5, 16, 2.6);
+        ctx.fillRect(x + 7, 4.6, 16, 2.6);
       }
       ctx.fillStyle = '#453218'; // sparse battens under the planks
-      for (let x = -hl + 16; x <= -hl + 7 + laid - 4; x += 41) ctx.fillRect(x, -2.4, 2.6, 7.6);
+      for (let x = -hl + 16; x <= -hl + 7 + laid - 4; x += 41) ctx.fillRect(x, -1.4, 2.6, 10.4);
     }
 
     // Bright near lip + dark far edge = the drop, readable from above
@@ -8083,7 +8224,7 @@ export class RTSRenderer {
       const frac = Math.min(1, (pct - 62) / 38);
       const rows = pct > 86 ? 2 : 1;
       for (let row = 0; row < rows; row++) {
-        const by = -pitHalf - 5.4 - row * 3.6;
+        const by = -pitHalf - 5.6 - row * 3.8;
         for (let x = -hl + 1 + row * 5, i = 0; x <= -hl + 1 + (length - 10) * frac; x += 10, i++) {
           ctx.save();
           ctx.translate(x + 4.5, by + (hash(i + row * 40) - 0.5) * 1.2);
@@ -8106,7 +8247,7 @@ export class RTSRenderer {
       ctx.lineWidth = 0.8;
       for (let x = -hl + 5; x <= hl - 4; x += 9) {
         ctx.beginPath();
-        ctx.arc(x, -17.5, 2.9, 0, Math.PI * 2);
+        ctx.arc(x, -26.5, 2.9, 0, Math.PI * 2);
         ctx.stroke();
       }
     }
@@ -8145,20 +8286,20 @@ export class RTSRenderer {
       ctx.save();
       ctx.lineCap = 'round';
       ctx.strokeStyle = 'rgba(72, 56, 38, 0.85)';
-      ctx.lineWidth = 17;
+      ctx.lineWidth = 25;
       ctx.beginPath();
       ctx.moveTo(ex, ey);
       ctx.lineTo(b.x, b.y);
       ctx.stroke();
-      ctx.strokeStyle = seg.progress >= 100 ? '#18120c' : '#3a2d1f';
-      ctx.lineWidth = 9;
+      ctx.strokeStyle = seg.progress >= 100 ? '#14100a' : '#3a2d1f';
+      ctx.lineWidth = 15;
       ctx.beginPath();
       ctx.moveTo(ex, ey);
       ctx.lineTo(b.x, b.y);
       ctx.stroke();
       if (seg.flood > 0.05) {
         ctx.strokeStyle = `rgba(74, 102, 108, ${0.25 + 0.55 * seg.flood})`;
-        ctx.lineWidth = 2 + 4 * seg.flood;
+        ctx.lineWidth = 3 + 8 * seg.flood;
         ctx.beginPath();
         ctx.moveTo(ex, ey);
         ctx.lineTo(b.x, b.y);
@@ -8168,8 +8309,8 @@ export class RTSRenderer {
       ctx.strokeStyle = 'rgba(160, 130, 88, 0.5)';
       ctx.lineWidth = 1.4;
       ctx.beginPath();
-      ctx.moveTo(ex, ey + 5);
-      ctx.lineTo(b.x, b.y + 5);
+      ctx.moveTo(ex, ey + 8);
+      ctx.lineTo(b.x, b.y + 8);
       ctx.stroke();
       ctx.restore();
     }
@@ -8187,9 +8328,9 @@ export class RTSRenderer {
 
     if (seg.progress < 100) {
       const pct = Math.max(0, Math.min(100, seg.progress));
-      this.drawMiniBar(ctx, mx, my + 16, Math.min(90, seg.length * 0.65), pct / 100, seg.underFirePaused ? '#b85042' : '#c28b30');
+      this.drawMiniBar(ctx, mx, my + 24, Math.min(90, seg.length * 0.65), pct / 100, seg.underFirePaused ? '#b85042' : '#c28b30');
       ctx.fillStyle = 'rgba(22, 26, 20, 0.9)';
-      ctx.fillRect(mx - 52, my - 30, 104, 13);
+      ctx.fillRect(mx - 52, my - 38, 104, 13);
       ctx.fillStyle = '#e8dfc8';
       ctx.font = 'bold 8px "JetBrains Mono", monospace';
       ctx.textAlign = 'center';
@@ -8197,16 +8338,16 @@ export class RTSRenderer {
       ctx.fillText(
         seg.activeWorkers > 0 ? `CAVANDO ${Math.floor(pct)}% · ${seg.activeWorkers}` : `AGUARDANDO CAVADORES ${Math.floor(pct)}%`,
         mx,
-        my - 23.5
+        my - 31.5
       );
       if (seg.underFirePaused) {
         ctx.fillStyle = 'rgba(112, 34, 28, 0.9)';
-        ctx.fillRect(mx - 36, my - 24, 72, 11);
+        ctx.fillRect(mx - 36, my - 32, 72, 11);
         ctx.fillStyle = '#f2d9d4';
         ctx.font = 'bold 7.5px "JetBrains Mono", monospace';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText('EM FOGO · PAUSADO', mx, my - 18.5);
+        ctx.fillText('EM FOGO · PAUSADO', mx, my - 26.5);
       }
       return;
     }
@@ -8219,17 +8360,17 @@ export class RTSRenderer {
       ctx.font = 'bold 8px "JetBrains Mono", monospace';
       const tw = ctx.measureText(label).width + 12;
       ctx.fillStyle = draining ? 'rgba(38, 62, 58, 0.92)' : 'rgba(34, 54, 66, 0.92)';
-      ctx.fillRect(mx - tw * 0.5, my - 30, tw, 13);
+      ctx.fillRect(mx - tw * 0.5, my - 38, tw, 13);
       ctx.strokeStyle = draining ? 'rgba(126, 178, 160, 0.7)' : 'rgba(127, 166, 184, 0.7)';
       ctx.lineWidth = 1;
-      ctx.strokeRect(mx - tw * 0.5, my - 30, tw, 13);
+      ctx.strokeRect(mx - tw * 0.5, my - 38, tw, 13);
       ctx.fillStyle = '#dcebee';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(label, mx, my - 23.5);
+      ctx.fillText(label, mx, my - 31.5);
     }
     if (seg.hp < seg.maxHp) {
-      this.drawMiniBar(ctx, mx, my + 16, Math.min(84, seg.length * 0.6), seg.hp / seg.maxHp, seg.team === 'player' ? '#5e88b8' : '#a84743');
+      this.drawMiniBar(ctx, mx, my + 24, Math.min(84, seg.length * 0.6), seg.hp / seg.maxHp, seg.team === 'player' ? '#5e88b8' : '#a84743');
     }
   }
 
@@ -8247,19 +8388,20 @@ export class RTSRenderer {
     // Saturated mud apron + splatter along both lips
     ctx.fillStyle = `rgba(38, 28, 18, ${0.16 + 0.3 * f})`;
     ctx.beginPath();
-    ctx.ellipse(0, 0, hl + 8, 13 + 4 * f, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, 0, hl + 8, 19 + 5 * f, 0, 0, Math.PI * 2);
     ctx.fill();
     for (let x = -hl + 3, i = 0; x <= hl - 3; x += 11, i++) {
       const side = i % 2 === 0 ? 1 : -1;
       ctx.fillStyle = `rgba(44, 33, 21, ${0.35 + 0.4 * f})`;
       ctx.beginPath();
-      ctx.ellipse(x + (hash(i) - 0.5) * 5, side * (9.5 + hash(i + 40) * 4), 3.5 + hash(i + 80) * 4, 1.8 + hash(i + 120) * 1.6, 0, 0, Math.PI * 2);
+      ctx.ellipse(x + (hash(i) - 0.5) * 5, side * (14 + hash(i + 40) * 5), 3.5 + hash(i + 80) * 4, 1.8 + hash(i + 120) * 1.6, 0, 0, Math.PI * 2);
       ctx.fill();
     }
 
     // Water pools: low spots fill first (hash gate), merging as f rises.
-    // Pool half-width grows toward the pit walls (pitHalf ~6.8 finished).
-    const poolHalf = 1.1 + 4.9 * f;
+    // Pool half-width grows toward the pit walls (pitHalf ~11.5 finished):
+    // at f=1 the water surface reaches both lips of the deep ditch.
+    const poolHalf = 1.5 + 9.6 * f;
     for (let x = -hl + 9, i = 0; x <= hl - 9; x += 17, i++) {
       if (hash(i + 200) > 0.25 + 0.85 * f) continue;
       const rx = 10 + hash(i + 240) * 9 + 6 * f;
@@ -8293,7 +8435,7 @@ export class RTSRenderer {
     // Submerged duckboards darken under deep water
     if (f > 0.55) {
       ctx.fillStyle = `rgba(30, 44, 48, ${(f - 0.55) * 0.55})`;
-      ctx.fillRect(-hl + 6, -3.4, seg.length - 12, 6.8);
+      ctx.fillRect(-hl + 6, -6, seg.length - 12, 12);
     }
   }
 

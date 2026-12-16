@@ -1236,6 +1236,7 @@ export class RTSGameEngine {
         inCover: false,
         directionalCover: 0,
         trenchFlood: 0,
+        inTrench: false,
         floodExposure: 0,
         suppressed: 0,
         coverTargetX: null,
@@ -2279,11 +2280,22 @@ export class RTSGameEngine {
   // bunker_aa (24 missiles). Resupply mirrors the squad chain and is fully
   // symmetric (enemy AI posts obey the same numbers): best single source
   // wins, no stacking. Rates are % of the post's load per second.
-  //   supply hub (HQ/Galpão/Quartel/Fábrica, 240m)  9%/s, free like squads
-  //   stocked FOB (265m)                            9%/s, drains fobAmmo
-  //   farm/FOB convoy truck alongside (140m)        7%/s, eats truck cargo
-  //   Engenharia squad alongside (95m)              6%/s, paid from squad ammo
-  //   any other infantry alongside (95m)            3%/s, paid from squad ammo
+  //   supply hub (HQ/Galpão/Quartel/Fábrica, 240m)  1.25%/s, free like squads
+  //   stocked FOB (265m)                            1.05%/s, drains fobAmmo
+  //   farm/FOB convoy truck alongside (140m)        0.9%/s, eats truck cargo
+  //   Engenharia squad alongside (95m)              0.75%/s, paid from squad ammo
+  //   any other infantry alongside (95m)            0.45%/s, paid from squad ammo
+  // AUDIT (playtest 15/12, item 4): the old rates (9/9/7/6/3 %/s) ALL beat
+  // the posto_mg's consumption (1 round per 0.25s cooldown = 4 rounds/s =
+  // 1.67%/s of 240): even plain infantry alongside refilled 7.2 rounds/s, so
+  // the counter stayed pinned at 240/240 under fire and low/empty warnings
+  // could never trigger. Every source now refills SLOWER than sustained
+  // fire (hub 3.0, FOB 2.52, convoy 2.16, engenharia 1.8, infantaria 1.08
+  // rounds/s vs 4.0 consumed): the belt visibly drains while shooting, a
+  // feeder only stretches the post's endurance, and a full refill from
+  // empty takes ~80s at a hub to ~220s from infantry hands — resupply is a
+  // between-waves job, not an instant top-up. Same for AA (0.91 missiles/s
+  // consumed vs at most 0.30/s refilled).
   // Squads keep a reserve (engenharia 25, others 40) so feeding a post never
   // disarms its own defenders. Field resupply (everything except the hub)
   // slows up to -35% in heavy rain: wet belts and missiles handled in mud.
@@ -2314,7 +2326,7 @@ export class RTSGameEngine {
       b.turretAmmoLowWarned = true;
       if (b.team === 'player') {
         this.notify(
-          `${b.name} com munição baixa (${Math.ceil(b.turretAmmo)}/${max}). Planeje FOB, comboio ou infantaria ao lado.`,
+          `${b.name} com munição baixa (${Math.floor(b.turretAmmo)}/${max}). Planeje FOB, comboio ou infantaria ao lado.`,
           'warn'
         );
       }
@@ -2339,7 +2351,7 @@ export class RTSGameEngine {
         Math.hypot(hb.x - b.x, hb.y - b.y) < 240
     );
     if (nearHub) {
-      ratePctPerSec = 9;
+      ratePctPerSec = 1.25;
       source = 'Galpão/Quartel';
     } else {
       const fob = this.buildings.find(
@@ -2354,7 +2366,7 @@ export class RTSGameEngine {
       );
       if (fob?.fobSupply) {
         const fobSupply = fob.fobSupply;
-        ratePctPerSec = 9 * rainFactor;
+        ratePctPerSec = 1.05 * rainFactor;
         source = 'FOB';
         pay = (addedPct) => {
           fobSupply.fobAmmo = Math.max(0, fobSupply.fobAmmo - addedPct * 0.22);
@@ -2380,7 +2392,7 @@ export class RTSGameEngine {
             Math.hypot(fb.fobSupply.truckX - b.x, fb.fobSupply.truckY - b.y) < 140
         );
         if (farmTruck || fobTruck?.fobSupply) {
-          ratePctPerSec = 7 * rainFactor;
+          ratePctPerSec = 0.9 * rainFactor;
           source = 'Comboio';
           const cargoOf = () => (farmTruck ? farmTruck.truck.cargo : fobTruck!.fobSupply!.cargo);
           maxAddedPct = cargoOf() / 0.045;
@@ -2410,7 +2422,7 @@ export class RTSGameEngine {
             const engineer = feeder.kind === 'engenharia';
             const reserve = engineer ? 25 : 40;
             const costPerPct = engineer ? 0.18 : 0.23;
-            ratePctPerSec = (engineer ? 6 : 3) * rainFactor;
+            ratePctPerSec = (engineer ? 0.75 : 0.45) * rainFactor;
             source = engineer ? 'Engenharia' : 'Infantaria';
             maxAddedPct = (feeder.ammo - reserve) / costPerPct;
             pay = (addedPct) => {
@@ -2984,6 +2996,7 @@ export class RTSGameEngine {
             sol.y = ub.y + (wi < 3 ? -ub.height * 0.16 : ub.height * 0.22);
             sol.inCover = true;
             sol.trenchFlood = 0;
+            sol.inTrench = false;
             sol.floodExposure = Math.max(0, sol.floodExposure - dt * 0.6);
             sol.action = 'garrisoning';
             this.updateSoldierCombat(sq, sol, dt, true);
@@ -3484,10 +3497,15 @@ export class RTSGameEngine {
         // gives cover — degraded by flooding (he must stand higher in the
         // water to see/shoot, and the parapet slumps into mud).
         sol.trenchFlood = 0;
+        sol.inTrench = false;
         for (const seg of this.trenchSegments) {
           if (seg.progress < 100) continue;
-          if (this.pointToSegmentInfo(sol.x, sol.y, seg.x1, seg.y1, seg.x2, seg.y2).dist <= 22) {
+          const segDist = this.pointToSegmentInfo(sol.x, sol.y, seg.x1, seg.y1, seg.x2, seg.y2).dist;
+          if (segDist <= 22) {
             sol.inCover = true;
+            // Sunk chest-deep only over the pit itself (half-width ~11.5);
+            // on the parapet edge he still gets cover standing up.
+            sol.inTrench = segDist <= 15;
             sol.trenchFlood = seg.flood;
             sol.directionalCover = 1 - 0.45 * seg.flood;
             break;
@@ -3502,6 +3520,7 @@ export class RTSGameEngine {
               Math.abs(sol.y - b.y) <= b.height * 0.75
             ) {
               sol.inCover = true;
+              sol.inTrench = Math.abs(sol.x - b.x) <= b.width * 0.52 && Math.abs(sol.y - b.y) <= b.height * 0.62;
               sol.trenchFlood = b.flood ?? 0;
               break;
             }
