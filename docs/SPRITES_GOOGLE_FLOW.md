@@ -55,15 +55,33 @@ Arquivo avulso por tipo também funciona e tem prioridade sobre a folha
 (ex.: `brasil/sniper_sudeste.png`, `brasil/guarani_sudeste.png`), se um
 dia quiser refazer um boneco só em qualidade maior.
 
-**Já no jogo:** `public/sprites/brasil/infantaria-a_sudeste.png` — a sua
-folha dos 5 brasileiros, magenta recortado, estrela do Gemini removida,
-pés alinhados. Esses 5 tipos brasileiros já aparecem com sprite; todo o
-resto segue procedural até a folha existir. Como o push pelo conector
-GitHub é só texto, essa folha também vai embutida em base64
-(`src/game/spriteData.ts`) para funcionar no AI Studio mesmo antes de o
-PNG subir ao repo; o loader prefere o arquivo quando ele existir. Para
-as próximas folhas, salve o PNG na pasta e suba pelo AI Studio/GitHub —
-ou peça para embutir igual.
+**Já no jogo (lote Flow 16/12/2026, processado por
+`tools/process_flow_sprites.py`):** 35 folhas normalizadas em
+`public/sprites/` e embutidas em WebP base64 (`src/game/spriteData.ts`,
+~1,9 MB) porque o push pelo conector GitHub é só texto; o loader prefere
+o arquivo quando ele existir.
+
+- Infantaria-a (fuzileiro/MG/sniper/médico/engenheiro): Brasil, EUA,
+  Rússia e China nas 4 diagonais (Rússia noroeste = espelho do
+  nordeste); rebeldes sudeste + nordeste (sudoeste/noroeste = espelho).
+  A folha rebelde traz os mesmos 5 tipos das nações, remapeados para
+  rebelde_ak/rebelde_rpg/rebelde_aa/milicia/fpv — visual provisório até
+  folha rebelde própria de RPG/AA/FPV.
+- Veículos sudoeste (espelho cobre sudeste), 5 células na ordem da
+  folha: Brasil Guarani/Centauro/Leopard/Guaicurus/caminhão; EUA
+  Stryker/Bradley/Abrams/Humvee/caminhão; Rússia BTR/BMP/T-90/Tigr/Grad
+  (Msta-S segue procedural); rebeldes technical/ZU-23/caminhão/moto/
+  trator blindado (só a technical é unidade hoje). **China veículos
+  ainda não veio.**
+- Animação do fuzileiro brasileiro: andar/atirar/agachar (4 quadros) e
+  render (5), sudeste + espelho; de costas vale a folha de direção.
+- Prédios isométricos: quartel por nação (treino no pátio desenha por
+  cima; em construção segue procedural) e casa/mercado/escola/posto/
+  igreja (só inteiro e sem guarnição; guarnecido volta o procedural
+  com interior). Apartamento e praça seguem procedurais.
+- Ainda falta gerar: infantaria-b/c de todas as nações, veículos da
+  China, folha rebelde RPG/AA/FPV, animação das outras nações/tipos e
+  cavar (segue procedural).
 
 ## Bloco de estilo (cole no começo de todo prompt)
 

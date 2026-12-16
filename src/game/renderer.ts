@@ -13,6 +13,8 @@ import {
 import {
   SPRITE_CONFIG,
   drawSpriteFrame,
+  getAnimSprite,
+  getBuildingSprite,
   getSoldierSprite,
   getVehicleSprite,
 } from './sprites';
@@ -2496,6 +2498,18 @@ export class RTSRenderer {
     const sprite = this.getUrbanSprite(ub, roofAlpha);
     ctx.drawImage(sprite, ub.x - hw - 10, ub.y - hh - 20);
 
+    // Prédio isométrico do Flow por cima do procedural — só inteiro e
+    // sem guarnição: guarnecido volta o procedural, que tem interior,
+    // janela e soldado na abertura. Danificado/ruína idem.
+    if (roofAlpha === 1 && ub.damageState === 'inteiro' && ub.kind !== 'praca' && ub.kind !== 'apartamento') {
+      const buildingSprite = getBuildingSprite('predios', ub.kind);
+      if (buildingSprite) {
+        drawSpriteFrame(ctx, buildingSprite, ub.x, ub.y + hh + 8, {
+          height: ub.height * 1.62,
+        });
+      }
+    }
+
     ctx.save();
     ctx.translate(ub.x, ub.y);
 
@@ -3970,6 +3984,18 @@ export class RTSRenderer {
     ctx.moveTo(bx + 8, by + 6); ctx.lineTo(bx + 8, by - 12);
     ctx.moveTo(bx + 4, by - 9); ctx.lineTo(bx + 12, by - 9);
     ctx.stroke();
+
+    // Quartel isométrico do Flow por cima do procedural (identidade
+    // por nação já vem na arte); treino no pátio desenha depois, por
+    // cima. Em construção segue o procedural com estágios.
+    if (b.progress >= 100) {
+      const barracksSprite = getBuildingSprite(faction, 'quartel');
+      if (barracksSprite) {
+        drawSpriteFrame(ctx, barracksSprite, 0, hh + 10, {
+          height: b.height * 1.58,
+        });
+      }
+    }
 
     // --- Item 2: trainees in the yard while a squad is being generated ---
     // Head of this quartel's queue = the class under instruction: half on
@@ -6118,17 +6144,41 @@ export class RTSRenderer {
       // mesmos nos dois caminhos.
       const spriteUsable =
         !isSurrendered && !isDigging && !isBuilding && !isCarrying && !isDragging;
-      const soldierSprite = spriteUsable
-        ? getSoldierSprite(sq.faction, sol.role, sol.angle)
-        : null;
+      // Animação de quadros (lote Flow): só fuzileiro brasileiro e só
+      // virado p/ sul/leste/oeste — de costas vale a folha de direção.
+      let animSprite = null as ReturnType<typeof getAnimSprite>;
+      if (sq.faction === 'brasil' && sol.role === 'fuzileiro' && aimY > -0.35 && !inTrench) {
+        if (isSurrendered) {
+          animSprite = getAnimSprite('render', 3 + (Math.floor(time * 1.1 + sol.id) % 2), sol.angle);
+        } else if (isMoving && !isCarrying) {
+          const ph = ((sol.walkPhase % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+          animSprite = getAnimSprite('andar', Math.floor(ph / (Math.PI / 2)) % 4, sol.angle);
+        } else if (isFiring) {
+          animSprite = getAnimSprite(
+            'atirar',
+            sol.recoilTimer > 0.12 ? 1 : sol.recoilTimer > 0.05 ? 2 : 3,
+            sol.angle
+          );
+        } else if ((sol.crouched || sol.inCover) && !isDigging && !isBuilding && !isDragging) {
+          animSprite = getAnimSprite('agachar', 2, sol.angle);
+        }
+      }
+      const soldierSprite =
+        animSprite ??
+        (spriteUsable ? getSoldierSprite(sq.faction, sol.role, sol.angle) : null);
       if (soldierSprite) {
-        const bob = isMoving
+        const bob = animSprite
+          ? 0
+          : isMoving
           ? Math.abs(Math.cos(sol.walkPhase)) * (isRunning ? 1.05 : 0.7) * scale
           : Math.sin(time * 2.1 + sol.id * 1.37) * 0.16 * scale;
         const crouchFrac =
-          (sol.crouched || (sol.inCover && !isMoving)) && !inTrench ? 0.84 : 1;
-        const targetH =
-          SOLDIER_VISUAL_HEIGHT * sol.heightScale * crouchFrac;
+          !animSprite && (sol.crouched || (sol.inCover && !isMoving)) && !inTrench ? 0.84 : 1;
+        // Quadro de animação mais baixo (agachar/render) não estica:
+        // altura segue a fração da célula que a figura ocupa.
+        const targetH = animSprite
+          ? SOLDIER_VISUAL_HEIGHT * sol.heightScale * (soldierSprite.h / soldierSprite.refH) * 1.08
+          : SOLDIER_VISUAL_HEIGHT * sol.heightScale * crouchFrac;
         ctx.save();
         if (inTrench) {
           // Mesmo corte no peito do kit procedural: pernas atrás da parede.
@@ -6155,7 +6205,7 @@ export class RTSRenderer {
         ctx.strokeStyle = 'rgba(10,10,8,0.7)';
         ctx.lineWidth = 0.55;
         ctx.stroke();
-        if (sol.recoilTimer > 0.085) {
+        if (!animSprite && sol.recoilTimer > 0.085) {
           const tipX = aimX * targetH * 0.62;
           const tipY = trenchSink - targetH * 0.68 + aimY * targetH * 0.3;
           const fs = 2.5 * scale + (sol.recoilTimer / 0.18) * 2.3 * scale;

@@ -93,6 +93,9 @@ export interface SpriteFrame {
   /** Tamanho do recorte aparado, em px da folha. */
   w: number;
   h: number;
+  /** Altura da célula da folha (referência p/ quadro de animação
+   *  mais baixo que o de pé: agachar/render não esticam). */
+  refH: number;
   /** Âncora dentro do recorte (px): pés do soldado / centro do veículo. */
   anchorX: number;
   anchorY: number;
@@ -159,16 +162,19 @@ export const SPRITE_CONFIG = {
   ] as SheetLayout[],
   /** Ordem das células de veiculos_<direcao>.png por nação (ids de
    *  factions.ts). Rebelde: só a technical. */
+  // Ordem real das folhas do lote Flow 16/12/2026 (5 células; tipos
+  // sem spec no jogo — caminhão, BMP, Grad, moto, trator — ficam
+  // guardados na folha até existirem como unidade).
   vehicleSheetOrder: {
-    brasil: ['guarani', 'guaicurus', 'centauro2', 'leopard1a5'],
-    eua: ['stryker', 'humvee', 'bradley', 'abrams'],
-    russia: ['btr82', 'tigr', 'msta', 't90'],
+    brasil: ['guarani', 'centauro2', 'leopard1a5', 'guaicurus', 'caminhao'],
+    eua: ['stryker', 'bradley', 'abrams', 'humvee', 'caminhao'],
+    russia: ['btr82', 'bmp', 't90', 'tigr', 'grad'],
     china: ['zbl08', 'dongfeng', 'plz05', 'type99'],
-    rebeldes: ['rebel_technical'],
+    rebeldes: ['rebel_technical', 'rebel_aa_vehicle', 'caminhao', 'moto', 'trator'],
   } as Record<string, string[]>,
 };
 
-type NationFolder = FactionId | 'rebeldes';
+type NationFolder = FactionId | 'rebeldes' | 'predios';
 
 function nationFolder(faction: FactionId | 'rebel'): NationFolder {
   return faction === 'rebel' ? 'rebeldes' : faction;
@@ -351,6 +357,7 @@ function extractFrame(
     canvas: frameCanvas,
     w: fw,
     h: fh,
+    refH: ch,
     anchorX: fw / 2,
     anchorY:
       layout.anchor === 'feet' ? fh : fh * SPRITE_CONFIG.vehicleAnchorYFrac,
@@ -496,6 +503,56 @@ export function getVehicleSprite(
     nation,
     candidatesFor(specId, [group], directionFromAngle(angle), 'center')
   );
+}
+
+/** Quadro de animação do fuzileiro brasileiro (folhas anim-* do lote
+ *  Flow: andar/atirar/agachar 4 quadros, render 5). Só sudeste foi
+ *  gerado; sudoeste sai espelhado. Direção norte não usa animação
+ *  (quem chama decide) para não mostrar frente andando de costas. */
+export function getAnimSprite(
+  anim: 'andar' | 'atirar' | 'agachar' | 'render',
+  frameIndex: number,
+  angle: number
+): SpriteFrame | null {
+  const frames = anim === 'render' ? 5 : 4;
+  const layout: SheetLayout = {
+    sheet: `anim-${anim}`,
+    cols: frames,
+    rows: 1,
+    types: Array.from({ length: frames }, (_, i) => `f${i}`),
+    anchor: 'feet',
+  };
+  const idx = Math.max(0, Math.min(frames - 1, frameIndex));
+  const dir = directionFromAngle(angle);
+  const candidates: Candidate[] = [
+    { layout, cellIndex: idx, dir, flip: false },
+  ];
+  const mirror = MIRROR[dir];
+  if (mirror) candidates.push({ layout, cellIndex: idx, dir: mirror, flip: true });
+  if (dir !== 'sudeste' && mirror !== 'sudeste') {
+    candidates.push({ layout, cellIndex: idx, dir: 'sudeste', flip: false });
+  }
+  return resolveFrame('brasil', candidates);
+}
+
+/** Prédio isométrico do lote Flow (quartel por nação em
+ *  <nacao>/quartel_sudeste.png; civis em predios/<kind>_sudeste.png).
+ *  Âncora nos pés = canto sul do losango isométrico. */
+export function getBuildingSprite(
+  folder: FactionId | 'rebel' | 'predios',
+  sheet: string
+): SpriteFrame | null {
+  const nation: NationFolder = folder === 'rebel' ? 'rebeldes' : folder;
+  const layout: SheetLayout = {
+    sheet,
+    cols: 1,
+    rows: 1,
+    types: [sheet],
+    anchor: 'feet',
+  };
+  return resolveFrame(nation, [
+    { layout, cellIndex: 0, dir: 'sudeste', flip: false },
+  ]);
 }
 
 /** Desenha o frame com a âncora em (x, y) e altura/largura alvo de
