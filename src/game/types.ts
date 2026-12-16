@@ -11,6 +11,7 @@ export type SquadKind =
   | 'morteiros'
   | 'engenharia'
   | 'comandante'
+  | 'suprimento'
   | 'fpv_squad'
   | 'fpv_rebel';
 export type SoldierRole =
@@ -24,6 +25,7 @@ export type SoldierRole =
   | 'granadeiro'
   | 'engenheiro'
   | 'comandante'
+  | 'suprimento'
   | 'manpads'
   | 'rebelde_ak'
   | 'rebelde_rpg'

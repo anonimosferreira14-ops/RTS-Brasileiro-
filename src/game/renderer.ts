@@ -2557,7 +2557,7 @@ export class RTSRenderer {
           magDrop: 0,
           detail: this.currentZoom >= 0.42,
           backblast: sol.recoilTimer > 0.09,
-        }) * 0.92;
+        }, garrisonSquad.faction) * 0.92;
         ctx.restore();
         const tipX = gunX + Math.cos(theta) * gunLen;
         const tipY = gunY + Math.sin(theta) * gunLen;
@@ -4949,7 +4949,7 @@ export class RTSRenderer {
     }
 
     // Rifle slung diagonally on the back (medico / FPV: hands stay free)
-    if (sol.role === 'medico' || sol.role === 'fpv') {
+    if (sol.role === 'medico' || sol.role === 'fpv' || sol.role === 'suprimento') {
       ctx.strokeStyle = OUT;
       ctx.lineWidth = 2.6;
       ctx.lineCap = 'round';
@@ -5034,6 +5034,38 @@ export class RTSRenderer {
       ctx.fillStyle = '#c8ccd0';
       ctx.fillRect(-8.0, packY + 3.4, 0.9, 1.4);
       ctx.fillRect(-4.5, packY + 3.4, 0.9, 1.4);
+    } else if (sol.role === 'suprimento') {
+      // Caixa de munição grande nas costas: madeira, cinta, projéteis em
+      // cima e faixa clara de stencil — lê de longe como logística.
+      ctx.fillStyle = OUT;
+      rr(-9.7, packY - 2.6, 6.4, packH + 3.2, 1.2);
+      ctx.fill();
+      ctx.fillStyle = '#6e5636';
+      rr(-9.2, packY - 2.1, 5.4, packH + 2.2, 0.9);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(36,26,15,0.7)';
+      ctx.lineWidth = 0.7;
+      ctx.beginPath();
+      ctx.moveTo(-9.2, packY + 1.6);
+      ctx.lineTo(-3.8, packY + 1.6);
+      ctx.moveTo(-6.5, packY - 2.1);
+      ctx.lineTo(-6.5, packY + packH + 0.1);
+      ctx.stroke();
+      ctx.fillStyle = '#d8c9a0';
+      ctx.fillRect(-8.9, packY - 1.4, 3.4, 1.25);
+      ctx.fillStyle = '#c9a13e';
+      for (let bI = 0; bI < 3; bI++) {
+        ctx.beginPath();
+        ctx.moveTo(-8.6 + bI * 1.7, packY - 2.1);
+        ctx.lineTo(-8.05 + bI * 1.7, packY - 4.3);
+        ctx.lineTo(-7.5 + bI * 1.7, packY - 2.1);
+        ctx.closePath();
+        ctx.fill();
+      }
+      // Cantis pendurados na lateral
+      ctx.fillStyle = '#3d4c2c';
+      rr(-9.4, packY + packH - 1.6, 1.9, 3.0, 0.7);
+      ctx.fill();
     } else if (sol.role === 'engenheiro') {
       ctx.fillStyle = '#c46a1e';
       ctx.fillRect(-8.2, packY + 4.2, 4.6, 1.7);
@@ -5181,6 +5213,34 @@ export class RTSRenderer {
     } else if (pal.isRebel) {
       ctx.fillStyle = '#a83a2a';
       ctx.fillRect(-3.5, -14.6, 3.3, 1.5);
+    } else if (sq.faction === 'eua') {
+      // Patch EUA: listras + campo azul
+      ctx.fillStyle = '#b8b2a4';
+      ctx.fillRect(-3.35, -15.0, 3.0, 2.1);
+      ctx.fillStyle = '#8c3a34';
+      for (let sI = 0; sI < 3; sI++) ctx.fillRect(-3.35, -15.0 + sI * 0.72, 3.0, 0.36);
+      ctx.fillStyle = '#2c3e63';
+      ctx.fillRect(-3.35, -15.0, 1.45, 1.1);
+    } else if (sq.faction === 'russia') {
+      // Patch Rússia: tricolor horizontal apagada (Ratnik)
+      ctx.fillStyle = '#c9c9c2';
+      ctx.fillRect(-3.35, -15.0, 3.0, 0.7);
+      ctx.fillStyle = '#2c4470';
+      ctx.fillRect(-3.35, -14.3, 3.0, 0.7);
+      ctx.fillStyle = '#8c2f28';
+      ctx.fillRect(-3.35, -13.6, 3.0, 0.7);
+    } else if (sq.faction === 'china') {
+      // Patch China: vermelho com estrela amarela (Type 21)
+      ctx.fillStyle = '#9c2b24';
+      ctx.fillRect(-3.35, -15.0, 3.0, 2.1);
+      ctx.fillStyle = '#e8c33a';
+      ctx.beginPath();
+      ctx.arc(-2.55, -14.35, 0.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(-1.35, -14.75, 0.26, 0, Math.PI * 2);
+      ctx.arc(-1.15, -14.05, 0.26, 0, Math.PI * 2);
+      ctx.fill();
     } else {
       ctx.fillStyle = pal.band;
       ctx.fillRect(-3.35, -15.0, 3.0, 2.1);
@@ -5415,8 +5475,12 @@ export class RTSRenderer {
   private drawWeapon(
     ctx: CanvasRenderingContext2D,
     sol: Soldier,
-    opts: { bipod: boolean; magDrop: number; detail: boolean; backblast: boolean }
+    opts: { bipod: boolean; magDrop: number; detail: boolean; backblast: boolean },
+    faction: FactionId | 'rebel' = 'brasil'
   ): number {
+    // Item 3: arma por país legível na silhueta — BR IA2 verde-oliva,
+    // EUA M4 tan/curto, Rússia AK-12 escuro/carregador curvo, China
+    // QBZ-95 bullpup (carregador atrás do punho), rebelde AK de madeira.
     const OUT = '#0e100c';
     const body = '#262a24';
     const dark = '#171a15';
@@ -5430,7 +5494,15 @@ export class RTSRenderer {
       ctx.beginPath();
       ctx.roundRect(-6.4, -2.15, 14.2, 4.3, 1.6);
       ctx.fill();
-      ctx.fillStyle = manpads ? '#3c4a34' : '#4e6329';
+      ctx.fillStyle = manpads
+        ? faction === 'eua'
+          ? '#6b6248' // Stinger tan-oliva
+          : faction === 'russia'
+          ? '#2f4030' // Verba verde escuro
+          : faction === 'china'
+          ? '#3d5c42' // QW digital
+          : '#3c4a34' // BR Igla/RBS
+        : '#4e6329';
       ctx.beginPath();
       ctx.roundRect(-6.0, -1.75, 13.4, 3.5, 1.4);
       ctx.fill();
@@ -5453,7 +5525,7 @@ export class RTSRenderer {
         ctx.fillRect(2.2, -4.3, 3.2, 2.6);
         ctx.fillStyle = '#46545e';
         ctx.fillRect(4.9, -3.9, 0.7, 1.8);
-        ctx.fillStyle = '#c23b2e';
+        ctx.fillStyle = faction === 'eua' ? '#8a7f5c' : faction === 'china' ? '#c9a13e' : '#c23b2e';
         ctx.fillRect(-6.0, -1.75, 1.1, 3.5);
       } else {
         // RPG/AT warhead cone at the muzzle
@@ -5590,6 +5662,16 @@ export class RTSRenderer {
 
     // Rifle family (fuzileiro / granadeiro / engenheiro / comandante / rebel AK)
     const wood = isRebelGun ? '#7a5230' : null;
+    const furniture =
+      wood ??
+      (faction === 'eua'
+        ? '#8a7a56' // M4 tan
+        : faction === 'russia'
+        ? '#23281f' // AK-12 preto-esverdeado
+        : faction === 'china'
+        ? '#2e4034' // QBZ-95
+        : '#4c5c33'); // IA2 verde-oliva
+    const bullpup = faction === 'china' && !isRebelGun;
     ctx.fillStyle = OUT;
     ctx.beginPath();
     ctx.roundRect(-3.6, -1.35, 7.6, 2.7, 0.8);
@@ -5598,17 +5680,22 @@ export class RTSRenderer {
     ctx.beginPath();
     ctx.roundRect(-3.25, -1.05, 6.9, 2.1, 0.7);
     ctx.fill();
-    // Stock
-    ctx.fillStyle = wood ?? dark;
+    // Stock (EUA: coronha retrátil curta com entalhe; bullpup: integrada)
+    ctx.fillStyle = furniture;
     ctx.beginPath();
+    const stockBack = faction === 'eua' && !isRebelGun ? -5.2 : bullpup ? -5.6 : -6.3;
     ctx.moveTo(-3.4, -1.15);
-    ctx.lineTo(-6.3, -0.55);
-    ctx.lineTo(-6.3, 1.75);
+    ctx.lineTo(stockBack, -0.55);
+    ctx.lineTo(stockBack, 1.75);
     ctx.lineTo(-3.4, 1.15);
     ctx.closePath();
     ctx.fill();
+    if (faction === 'eua' && !isRebelGun) {
+      ctx.fillStyle = dark;
+      ctx.fillRect(-5.2, -0.2, 1.1, 1.5);
+    }
     // Handguard + barrel + muzzle
-    ctx.fillStyle = wood ?? '#31362c';
+    ctx.fillStyle = furniture;
     ctx.beginPath();
     ctx.roundRect(3.4, -1.0, 4.1, 2.0, 0.7);
     ctx.fill();
@@ -5628,16 +5715,18 @@ export class RTSRenderer {
       ctx.fillStyle = '#39402e';
       ctx.fillRect(7.3, 1.25, 0.8, 1.55);
     }
-    // Curved magazine (AK curves harder), drops out while reloading
-    const magCurve = isRebelGun ? 1.5 : 0.85;
+    // Curved magazine (AK curves harder; M4 quase reto; bullpup atrás
+    // do punho), drops out while reloading
+    const magCurve = isRebelGun ? 1.5 : faction === 'russia' ? 1.35 : faction === 'eua' ? 0.35 : 0.85;
+    const magX0 = bullpup ? -2.9 : 0.55;
     ctx.fillStyle = isRebelGun ? '#3a332a' : '#1e211b';
     ctx.strokeStyle = OUT;
     ctx.lineWidth = 0.6;
     ctx.beginPath();
-    ctx.moveTo(0.55, 0.95 + opts.magDrop);
-    ctx.quadraticCurveTo(0.75 + magCurve * 0.4, 2.9 + opts.magDrop, 1.15 + magCurve, 4.15 + opts.magDrop);
-    ctx.lineTo(2.45 + magCurve, 3.75 + opts.magDrop);
-    ctx.quadraticCurveTo(2.15 + magCurve * 0.35, 2.2 + opts.magDrop, 2.15, 0.95 + opts.magDrop);
+    ctx.moveTo(magX0, 0.95 + opts.magDrop);
+    ctx.quadraticCurveTo(magX0 + 0.2 + magCurve * 0.4, 2.9 + opts.magDrop, magX0 + 0.6 + magCurve, 4.15 + opts.magDrop);
+    ctx.lineTo(magX0 + 1.9 + magCurve, 3.75 + opts.magDrop);
+    ctx.quadraticCurveTo(magX0 + 1.6 + magCurve * 0.35, 2.2 + opts.magDrop, magX0 + 1.6, 0.95 + opts.magDrop);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
@@ -5650,10 +5739,21 @@ export class RTSRenderer {
     ctx.lineTo(-2.15, 2.85);
     ctx.closePath();
     ctx.fill();
-    if (!isRebelGun) {
-      // Red-dot sight + foregrip
+    if (bullpup) {
+      // Alça de transporte longa do QBZ-95 sobre o receptor
+      ctx.strokeStyle = dark;
+      ctx.lineWidth = 1.15;
+      ctx.beginPath();
+      ctx.moveTo(-3.2, -1.35);
+      ctx.lineTo(-3.2, -3.1);
+      ctx.lineTo(3.6, -3.1);
+      ctx.lineTo(3.6, -1.35);
+      ctx.stroke();
+    } else if (!isRebelGun) {
+      // Red-dot sight + foregrip (EUA: ACOG maior)
       ctx.fillStyle = '#14161a';
-      ctx.fillRect(0.7, -2.75, 1.9, 1.65);
+      if (faction === 'eua') ctx.fillRect(0.4, -3.15, 2.7, 2.0);
+      else ctx.fillRect(0.7, -2.75, 1.9, 1.65);
       ctx.fillStyle = '#7d2a22';
       ctx.beginPath();
       ctx.arc(2.05, -1.95, 0.34, 0, Math.PI * 2);
@@ -5677,7 +5777,7 @@ export class RTSRenderer {
       if (sol.state === 'dead') continue;
       const pal = this.soldierPalette(sq, sol);
       const scale = sol.heightScale * SOLDIER_DRAW_SCALE; // escala: 1,80 m ref., ~38,5 visual
-      const widthScale = 0.94 + this.hash01(sol.id * 13 + 1) * 0.12;
+      const widthScale = 0.9 + this.hash01(sol.id * 13 + 1) * 0.18; // constituição individual
       const isSurrendered = sq.surrendered || sol.action === 'surrendered';
       const isRunning = sol.action === 'running';
       const isWalking = sol.action === 'walking' || sol.action === 'entering' || sol.action === 'exiting';
@@ -5768,9 +5868,9 @@ export class RTSRenderer {
         ctx.translate(1.5, 5.6);
         ctx.rotate(0.35);
         ctx.scale(0.92, 0.92);
-        this.drawWeapon(ctx, sol.role === 'medico' || sol.role === 'fpv' ? { ...sol, role: 'fuzileiro' } : sol, {
+        this.drawWeapon(ctx, sol.role === 'medico' || sol.role === 'fpv' || sol.role === 'suprimento' ? { ...sol, role: 'fuzileiro' } : sol, {
           bipod: false, magDrop: 0, detail: false, backblast: false,
-        });
+        }, sq.faction);
         ctx.restore();
         ctx.restore();
         // Cross badge floats above so the medic target reads at any zoom
@@ -5844,6 +5944,17 @@ export class RTSRenderer {
         ctx.stroke();
       }
 
+      // Sombra de contato macia sob as botas (ancora o boneco no chão)
+      if (!inTrench) {
+        ctx.fillStyle = 'rgba(10, 11, 8, 0.30)';
+        ctx.beginPath();
+        ctx.ellipse(1.5, 2.6, 10.5 * scale, 4.4 * scale, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(10, 11, 8, 0.22)';
+        ctx.beginPath();
+        ctx.ellipse(1.5, 2.6, 7 * scale, 3 * scale, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
       // Cast shadow to the SE, elongated by the taller figure (clipped
       // short inside a trench: the wall swallows most of it)
       const shadowLen = inTrench ? 0.38 : 1;
@@ -6055,6 +6166,13 @@ export class RTSRenderer {
         ctx.fillRect(leg.footX - 1.55, leg.footY - 1.75, 2.45, 0.55);
       }
 
+      // Lama grudada nas pernas/botas conforme o solo (item 4)
+      if (!inTrench && sol.mudDepth > 0.25) {
+        ctx.fillStyle = `rgba(66, 48, 30, ${0.25 + 0.45 * sol.mudDepth})`;
+        ctx.beginPath();
+        ctx.ellipse(0, -1.6, 5.6, 2.6, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
       // Flood ripple over the boot tops (Round G waterline; in the ditch
       // the rising water band on the wall face shows it instead)
       if (sol.trenchFlood > 0.3 && !inTrench) {
@@ -6071,8 +6189,17 @@ export class RTSRenderer {
         sol.role === 'morteiro' && !inTrench && !isMoving && !isSurrendered && !isDigging && !isBuilding;
       const kit = this.getSoldierKit(sq, sol, pal, !mortarDeployed);
 
+      const recoilKick = isFiring ? Math.min(1, sol.recoilTimer / 0.18) : 0;
+      // Tremor sob supressão: nervoso treme mais, veterano quase nada.
+      const flinch =
+        sol.suppressed > 0.45
+          ? Math.sin(time * 37 + sol.id * 9.1) *
+            (sol.suppressed - 0.45) *
+            2.2 *
+            (sol.trait === 'nervoso' ? 1.4 : sol.rank === 'veterano' ? 0.55 : 1)
+          : 0;
       ctx.save();
-      ctx.translate(0, crouchShift - bob);
+      ctx.translate(flinch - aimX * recoilKick * 1.15, crouchShift - bob - aimY * recoilKick * 0.5);
       ctx.translate(0, -8.4);
       ctx.rotate(lean);
       ctx.translate(0, 8.4);
@@ -6087,7 +6214,9 @@ export class RTSRenderer {
         ctx.rect(-14, -29, 28, 18.4);
         ctx.clip();
       }
-      ctx.scale(facing * widthScale, 1);
+      // Respiração sutil parado; corpo firme correndo/atirando.
+      const breath = !isMoving && !isFiring ? 1 + Math.sin(time * 2.1 + sol.id * 1.37) * 0.009 : 1;
+      ctx.scale(facing * widthScale, breath);
       ctx.drawImage(kit, -12.5, -28.5, 22.5, 29.5);
       ctx.restore();
 
@@ -6103,9 +6232,9 @@ export class RTSRenderer {
         ctx.save();
         ctx.translate(0, handsY - 0.7);
         ctx.scale(0.94, 0.94);
-        this.drawWeapon(ctx, sol.role === 'medico' || sol.role === 'fpv' || sol.role === 'morteiro'
+        this.drawWeapon(ctx, sol.role === 'medico' || sol.role === 'fpv' || sol.role === 'morteiro' || sol.role === 'suprimento'
           ? { ...sol, role: 'fuzileiro' }
-          : sol, { bipod: false, magDrop: 0, detail, backblast: false });
+          : sol, { bipod: false, magDrop: 0, detail, backblast: false }, sq.faction);
         ctx.restore();
         if (sol.id === ordered[0]?.id) {
           const wave = Math.sin(time * 7 + sq.id) * 1.7;
@@ -6288,6 +6417,30 @@ export class RTSRenderer {
         ctx.moveTo(cxp + 1.9, cyp - 1.3);
         ctx.lineTo(cxp + 2.7, cyp - 4.0);
         ctx.stroke();
+      } else if (sol.role === 'suprimento' && !isFiring && !isReloading) {
+        // Caixa de munição no peito (fuzil nas costas, no kit): logística
+        // legível de longe; sob fogo ele larga a pose e atira.
+        const sway = isMoving ? Math.sin(ph) * 0.7 : 0;
+        this.drawArm(ctx, -1.4 * facing, -13.4, 0.4 * facing, -10.4, 3.2 * facing, -9.2 + sway * 0.3, farSleeve);
+        ctx.fillStyle = '#6e5636';
+        ctx.strokeStyle = '#241a0f';
+        ctx.lineWidth = 0.85;
+        ctx.beginPath();
+        ctx.roundRect(-1.6, -14.1 + sway * 0.3, 7.2, 5.0, 0.7);
+        ctx.fill();
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(36,26,15,0.65)';
+        ctx.beginPath();
+        ctx.moveTo(-1.6, -11.6 + sway * 0.3);
+        ctx.lineTo(5.6, -11.6 + sway * 0.3);
+        ctx.moveTo(2.0, -14.1 + sway * 0.3);
+        ctx.lineTo(2.0, -9.1 + sway * 0.3);
+        ctx.stroke();
+        ctx.fillStyle = '#d8c9a0';
+        ctx.fillRect(0.2, -13.5 + sway * 0.3, 3.4, 1.25);
+        ctx.fillStyle = '#c9a13e';
+        for (let bI = 0; bI < 3; bI++) ctx.fillRect(3.9 + bI * 0.62, -13.6 + sway * 0.3, 0.42, 1.5);
+        this.drawArm(ctx, 1.9 * facing, -13.2, 3.6 * facing, -10.8, 5.2 * facing, -9.4 + sway * 0.3, sleeve);
       } else if (sol.role === 'medico') {
         // Aid bag in the far hand, near arm swings / reaches
         const swing = isMoving ? Math.sin(ph) * 2.1 : Math.sin(time * 2.1 + sol.id) * 0.4;
@@ -6440,7 +6593,7 @@ export class RTSRenderer {
           magDrop,
           detail,
           backblast: sol.recoilTimer > 0.09,
-        });
+        }, sq.faction);
         ctx.restore();
         if (isReloading) {
           // Hand feeding the magazine, spare mag in the fingers

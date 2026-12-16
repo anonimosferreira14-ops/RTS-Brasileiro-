@@ -42,7 +42,7 @@ const FACTION_SOLDIER_NAMES: Record<FactionId | 'rebel', string[]> = {
   ],
 };
 
-const SKIN_TONES = ['#d6ad8b', '#bd8f6a', '#9c6e4b', '#754e34', '#e0bfa0'];
+const SKIN_TONES = ['#d6ad8b', '#bd8f6a', '#9c6e4b', '#754e34', '#e0bfa0', '#5d3d28', '#c99b76'];
 
 export interface UniqueSoldierProfile {
   name: string;
@@ -88,6 +88,7 @@ export function createUniqueSoldierProfile(
   if (role === 'medico' && Math.random() < 0.65) trait = 'protetor_esquadrao';
   if (role === 'sniper' && Math.random() < 0.55) trait = 'bom_de_mira';
   if (role === 'engenheiro' && Math.random() < 0.55) trait = 'veterano_trincheira';
+  if (role === 'suprimento' && Math.random() < 0.5) trait = 'protetor_esquadrao';
 
   let accuracy = rank === 'veterano' ? 1.16 : rank === 'experiente' ? 0.96 : 0.7;
   if (trait === 'bom_de_mira') accuracy += 0.16;
@@ -201,6 +202,17 @@ export const SQUAD_TEMPLATES: Record<SquadKind, SquadTemplate> = {
     speed: 72,
     sightRange: 381,
     roles: ['comandante', 'manpads', 'manpads', 'sniper', 'mg', 'medico'],
+  },
+  suprimento: {
+    kind: 'suprimento',
+    name: 'Logística de Combate',
+    shortDesc: '3 carregadores de munição + 2 fuzileiros: transfere munição aos pelotões próximos (sai do estoque dele) e levanta a moral fora de fogo. Reabasteça ele no Galpão/Quartel/FOB.',
+    costSupply: 80,
+    costFood: 20,
+    buildTime: 7,
+    speed: 62,
+    sightRange: 282,
+    roles: ['suprimento', 'suprimento', 'suprimento', 'fuzileiro', 'fuzileiro'],
   },
   fpv_squad: {
     kind: 'fpv_squad',
@@ -500,6 +512,17 @@ export const ROLE_STATS: Record<SoldierRole, RoleStats> = {
     splash: 0,
     kind: 'bullet',
     label: 'Comandante',
+  },
+  suprimento: {
+    hp: 100,
+    range: 150,
+    damage: 9,
+    antiArmor: 1,
+    antiAir: false,
+    fireRate: 1.1,
+    splash: 0,
+    kind: 'bullet',
+    label: 'Suprimento/Logística',
   },
   manpads: {
     hp: 100,

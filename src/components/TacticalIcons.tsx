@@ -173,6 +173,14 @@ export function TacticalCardSilhouette({ id, className = 'w-14 h-9' }: IconProps
           <line x1="46" y1="30" x2="54" y2="10" strokeWidth="2" />
         </svg>
       );
+    case 'suprimento':
+      return (
+        <svg viewBox="0 0 64 40" className={className} fill="none" stroke="currentColor" strokeWidth="1.6">
+          <rect x="16" y="14" width="32" height="18" rx="2" fill="currentColor" fillOpacity="0.3" />
+          <path d="M16 23 H48 M32 14 V32" />
+          <path d="M24 14 L27 6 L30 14 M34 14 L37 6 L40 14" strokeWidth="1.8" />
+        </svg>
+      );
     case 'fpv_squad':
     case 'fpv_rebel':
       return (

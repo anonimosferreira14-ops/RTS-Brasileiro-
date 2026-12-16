@@ -118,6 +118,7 @@ const ROLE_PROFESSIONS: Partial<Record<SoldierRole, string[]>> = {
   manpads: ['técnico eletrônico', 'operador de radar civil'],
   comandante: ['professor', 'gerente de loja', 'sargento da reserva'],
   rocket: ['soldador', 'mecânico', 'operário metalúrgico'],
+  suprimento: ['entregador', 'caminhoneiro', 'estoquista', 'operador de empilhadeira'],
 };
 
 const MOTIVES: Record<FactionId | 'rebel', string[]> = {
@@ -327,6 +328,7 @@ export const ROLE_LORE: Record<SoldierRole, LoreSheet> = {
   granadeiro: { title: 'Granadeiro', purpose: 'Explosivos de curto alcance para limpar cobertura, vala e esquina.', lore: 'Onde o fuzil não alcança atrás do muro, a granada dele chega por cima.' },
   engenheiro: { title: 'Engenheiro de combate', purpose: 'Cava trincheira, estende arame, constrói obra, drena vala alagada e repara blindado.', lore: 'A guerra se decide na pá tanto quanto no fuzil — e ninguém cava, constrói e conserta como ele.' },
   comandante: { title: 'Comandante', purpose: 'Aura de moral sobre os pelotões próximos e liderança sob fogo.', lore: 'A voz no rádio que ninguém quer decepcionar. Onde ele está, a linha dobra — mas não quebra.' },
+  suprimento: { title: 'Suprimento/Logística', purpose: 'Carrega munição nas costas e transfere aos pelotões próximos; fora de fogo, comida e água levantam a moral. O estoque dele é finito: reabasteça no Galpão, Quartel ou FOB.', lore: 'Ninguém faz filme sobre quem carrega a caixa — mas sem ele, o fuzil do herói vira peso morto em dez minutos.' },
   manpads: { title: 'Antiaérea MANPADS', purpose: 'Míssil portátil terra-ar contra helicópteros, aeronaves e drones.', lore: 'Um tubo no ombro contra milhões em aeronave. O céu, aqui, tem dono — e é ele.' },
   rebelde_ak: { title: 'Guerrilheiro', purpose: 'Infantaria rebelde que segura as barricadas e os pontos da cidade.', lore: 'Conhece cada beco pelo nome. Não tem quartel nem uniforme — tem a cidade inteira como trincheira.' },
   rebelde_rpg: { title: 'Guerrilheiro RPG', purpose: 'Antitanque improvisado das células rebeldes.', lore: 'Um RPG velho, dois foguetes e a certeza de que blindado nenhum passa na rua dele.' },

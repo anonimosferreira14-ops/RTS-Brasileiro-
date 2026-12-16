@@ -1869,7 +1869,7 @@ export class RTSGameEngine {
         coverDecisionTimer: idx * 0.07, // stagger cover decisions across the squad
         fireCooldown: Math.random() * 0.5,
         walkPhase: Math.random() * Math.PI * 2,
-        heightScale: 0.94 + Math.random() * 0.14,
+        heightScale: 0.92 + Math.random() * 0.16, // variação individual de altura (item 4)
         colorJitter: (Math.random() - 0.5) * 0.12,
         healingTargetId: null,
         droneStock: role === 'fpv' ? (faction === 'china' ? 4 : 3) : 0,
@@ -3327,19 +3327,20 @@ export class RTSGameEngine {
                 sq.embarkedVehicleId === null &&
                 sq.soldiers.some((sol) => sol.state === 'alive') &&
                 Math.hypot(sq.x - b.x, sq.y - b.y) < 95 &&
-                sq.ammo > (sq.kind === 'engenharia' ? 25 : 40)
+                sq.ammo > (sq.kind === 'suprimento' ? 15 : sq.kind === 'engenharia' ? 25 : 40)
             )
             .sort((s1, s2) => {
-              const e1 = s1.kind === 'engenharia' ? 0 : 1;
-              const e2 = s2.kind === 'engenharia' ? 0 : 1;
+              const e1 = s1.kind === 'suprimento' ? 0 : s1.kind === 'engenharia' ? 1 : 2;
+              const e2 = s2.kind === 'suprimento' ? 0 : s2.kind === 'engenharia' ? 1 : 2;
               return e1 - e2 || Math.hypot(s1.x - b.x, s1.y - b.y) - Math.hypot(s2.x - b.x, s2.y - b.y);
             })[0];
           if (feeder) {
             const engineer = feeder.kind === 'engenharia';
-            const reserve = engineer ? 25 : 40;
-            const costPerPct = engineer ? 0.18 : 0.23;
-            ratePctPerSec = (engineer ? 0.75 : 0.45) * rainFactor;
-            source = engineer ? 'Engenharia' : 'Infantaria';
+            const supplierKind = feeder.kind === 'suprimento';
+            const reserve = supplierKind ? 15 : engineer ? 25 : 40;
+            const costPerPct = supplierKind ? 0.1 : engineer ? 0.18 : 0.23;
+            ratePctPerSec = (supplierKind ? 1.0 : engineer ? 0.75 : 0.45) * rainFactor;
+            source = supplierKind ? 'Suprimento' : engineer ? 'Engenharia' : 'Infantaria';
             maxAddedPct = (feeder.ammo - reserve) / costPerPct;
             pay = (addedPct) => {
               feeder.ammo = Math.max(reserve, feeder.ammo - addedPct * costPerPct);
@@ -4052,6 +4053,22 @@ export class RTSGameEngine {
     return Math.max(0.2, Math.min(0.9, tol));
   }
 
+  // Item 5 (lista David): medo individual 0..1 — o soldado teme pela vida.
+  // Recruta nervoso de moral baixa ~0.9 (busca cobertura ao VER o inimigo,
+  // hesita no avanço, quebra cedo); veterano calmo ~0.1 (segura a posição,
+  // só encosta na cobertura ao lado). Nunca vira covarde inútil: ordem
+  // 'move' continua obedecida e o recuo individual segue com cooldown.
+  private fearFactor(sol: Soldier): number {
+    let fear = sol.rank === 'veterano' ? 0.18 : sol.rank === 'experiente' ? 0.38 : 0.62;
+    if (sol.trait === 'nervoso') fear += 0.22;
+    else if (sol.trait === 'calmo_sob_fogo') fear -= 0.18;
+    else if (sol.trait === 'veterano_trincheira') fear -= 0.12;
+    else if (sol.trait === 'protetor_esquadrao') fear -= 0.06;
+    fear += (55 - sol.courage) / 160;
+    fear += (70 - sol.moral) / 220;
+    return Math.max(0.05, Math.min(0.95, fear));
+  }
+
   private updateSquads(dt: number) {
     for (let si = this.squads.length - 1; si >= 0; si--) {
       const sq = this.squads[si];
@@ -4259,7 +4276,34 @@ export class RTSGameEngine {
           : null);
       if (nearSupplyHub) {
         sq.ammo = Math.min(sq.maxAmmo, sq.ammo + 12 * dt);
-      } else if (
+      }
+      // Item 3: tropa de suprimento/logística — transfere munição do
+      // próprio estoque aos pelotões amigos próximos (físico e finito:
+      // quando o estoque dele seca, ele precisa voltar ao hub/FOB).
+      // Fora de fogo, comida/água também levantam a moral devagar.
+      if (!sq.surrendered && sq.embarkedVehicleId === null && sq.team !== 'rebel') {
+        const supplier = this.squads.find(
+          (o) =>
+            o.id !== sq.id &&
+            o.team === sq.team &&
+            !o.surrendered &&
+            o.embarkedVehicleId === null &&
+            o.ammo > 18 &&
+            o.soldiers.some((sol) => sol.state === 'alive' && sol.role === 'suprimento') &&
+            Math.hypot(o.x - sq.x, o.y - sq.y) < 180
+        );
+        if (supplier) {
+          if (sq.ammo < sq.maxAmmo) {
+            const gain = Math.min(6 * dt, sq.maxAmmo - sq.ammo, (supplier.ammo - 18) / 0.55);
+            if (gain > 0) {
+              sq.ammo += gain;
+              supplier.ammo -= gain * 0.55;
+            }
+          }
+          if (!enemyNear && sq.moral < 100) sq.moral = Math.min(100, sq.moral + 0.5 * dt);
+        }
+      }
+      if (
         sq.team === 'rebel' &&
         !enemyNear &&
         Math.hypot(sq.x - sq.homePostX, sq.y - sq.homePostY) < 95
@@ -4876,7 +4920,22 @@ export class RTSGameEngine {
         // crouches/kneels (renderer pose), moves slower and aims worse
         // (combat spread/rate/hesitation read the same tolerance).
         const solTol = this.suppressionTolerance(sol);
+        const solFear = this.fearFactor(sol);
         sol.crouched = sol.suppressed > Math.max(0.3, solTol * 0.6) && sol.fallBackTimer <= 0;
+        // Ao VER o inimigo de perto (antes do primeiro tiro), o homem
+        // medroso já se abaixa; o veterano fica de pé mirando.
+        if (
+          !sol.crouched &&
+          squadThreat &&
+          solFear > 0.58 &&
+          sol.role !== 'medico' &&
+          sol.role !== 'fpv' &&
+          sol.role !== 'morteiro' &&
+          sol.fallBackTimer <= 0 &&
+          Math.hypot(sol.x - squadThreat.x, sol.y - squadThreat.y) < 240
+        ) {
+          sol.crouched = true;
+        }
         sol.fallBackCooldown = Math.max(0, sol.fallBackCooldown - dt);
         if (sol.fallBackTimer > 0) {
           sol.fallBackTimer = Math.max(0, sol.fallBackTimer - dt);
@@ -4897,6 +4956,9 @@ export class RTSGameEngine {
           sol.brokenTimer += dt;
           const breakAfter =
             (sol.trait === 'nervoso' ? 1.3 : sol.trait === 'calmo_sob_fogo' || sol.rank === 'veterano' ? 3.4 : 2.2) *
+            // Medo individual (rank/traço/coragem/moral): nervoso quebra
+            // ~40% mais cedo, veterano firme segura ~20% mais.
+            Math.max(0.55, 1.25 - solFear * 0.65) *
             // Shelling breaks men faster than rifle fire; deep trench holds
             // them, open ground and wire do not.
             (sol.bombardmentTimer > 0
@@ -5176,11 +5238,20 @@ export class RTSGameEngine {
         // without abandoning the advance; a plain move order is obeyed.
         sol.coverDecisionTimer -= dt;
         const underFire = sol.suppressed > 0.12;
+        // Inimigo à vista (ainda sem tiro): já conta para buscar proteção,
+        // na medida do medo de cada um.
+        const threatDist = squadThreat
+          ? Math.hypot(sol.x - squadThreat.x, sol.y - squadThreat.y)
+          : Infinity;
+        const threatVisible = threatDist < 360;
         const veerToCover =
           isMoving &&
           sq.order === 'attack_move' &&
           !sq.isRetreating &&
-          sol.suppressed > Math.max(0.45, solTol);
+          (sol.suppressed > Math.max(0.45, solTol) ||
+            // Marchando e viu o inimigo de perto: o medroso desvia para a
+            // cobertura ao lado do slot sem abandonar o avanço; o firme segue.
+            (threatDist < 260 && solFear > 0.55 && !prevInCover));
         if ((isMoving && !veerToCover) || activeWorkBuilding || activeWorkTrench || activeWorkWire || sol.fallBackTimer > 0) {
           sol.coverTargetX = null;
           sol.coverTargetY = null;
@@ -5208,7 +5279,9 @@ export class RTSGameEngine {
               const seekRadius = veerToCover
                 ? 62
                 : underFire
-                ? 95 + sol.suppressed * 55 + (sol.trait === 'nervoso' ? 20 : 0) + roleBias
+                ? 95 + sol.suppressed * 55 + solFear * 35 + roleBias
+                : threatVisible
+                ? 55 + solFear * 85 + roleBias
                 : 42 + roleBias;
               const cover = this.findNearestCover(desiredX, desiredY, seekRadius, i, sq.x, sq.y, {
                 threat: squadThreat,
@@ -5218,8 +5291,15 @@ export class RTSGameEngine {
                   sol.trait === 'veterano_trincheira' || sol.role === 'mg' || sol.role === 'rocket',
               });
               // In peacetime only step to cover that is right beside his
-              // slot — no wandering off formation for a distant wall.
-              if (cover && (underFire || Math.hypot(cover.x - desiredX, cover.y - desiredY) <= 38)) {
+              // slot — no wandering off formation for a distant wall. Com
+              // inimigo à vista, o medroso aceita cobertura mais longe do
+              // slot; o veterano só encosta na que está ao lado.
+              const acceptDist = underFire
+                ? Infinity
+                : threatVisible
+                ? 34 + solFear * 70
+                : 38;
+              if (cover && Math.hypot(cover.x - desiredX, cover.y - desiredY) <= acceptDist) {
                 sol.coverTargetX = cover.x;
                 sol.coverTargetY = cover.y;
               } else {
@@ -5377,10 +5457,23 @@ export class RTSGameEngine {
             (1 - 0.3 * sol.mudDepth) *
             (sol.inCrater && !sol.inTrench ? 1 - 0.22 * sol.craterDepth : 1) *
             (sol.inWire ? (wireHostile ? 0.34 : 0.68) : 1);
+          // Hesitação no avanço: rumo ao inimigo visível, o medroso
+          // encurta o passo (até ~-27%); veterano quase não sente.
+          // Ordem 'move' e recuo nunca hesitam — obediência intacta.
+          let hesitationFactor = 1;
+          if (sq.order === 'attack_move' && squadThreat && !sprinting && sdist > 1) {
+            const td = Math.hypot(squadThreat.x - sol.x, squadThreat.y - sol.y) || 1;
+            const toward = ((squadThreat.x - sol.x) / td) * (sdx / sdist) +
+              ((squadThreat.y - sol.y) / td) * (sdy / sdist);
+            if (toward > 0.3 && td < 360) {
+              hesitationFactor = 1 - solFear * 0.3 * (1 - td / 360) * toward;
+            }
+          }
           const moveSpd =
             (squadSpeed * (sprinting ? 1.25 : medic && downedList.length > 0 ? 0.9 : 1.12) + catchUp) *
             wadeFactor *
             terrainFactor *
+            hesitationFactor *
             // Crouched under suppression he shuffles; falling back he runs.
             (sol.crouched && !sprinting ? 0.7 : 1);
           const step = Math.min(sdist, moveSpd * dt);
@@ -7550,6 +7643,8 @@ export class RTSGameEngine {
       const kind: SquadKind =
         !enemySquads.some((s) => s.kind === 'engenharia') && this.time > 40 && Math.random() < 0.3
           ? 'engenharia' // builders/trench diggers, same paid queue as the player
+          : !enemySquads.some((s) => s.kind === 'suprimento') && enemySquads.length >= 3 && Math.random() < 0.16
+          ? 'suprimento' // logística móvel: munição perto da frente, mesma fila paga
           : this.aiMemory.playerArmorSightings > 2 && Math.random() < 0.35
           ? 'morteiros'
           : Math.random() < fpvChance
