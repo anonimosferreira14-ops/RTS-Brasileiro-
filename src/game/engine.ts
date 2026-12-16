@@ -180,7 +180,7 @@ export class RTSGameEngine {
     this.fogEnemy = new Uint8Array(FOG_COLS * FOG_ROWS);
 
     const startSupply = config.philosophy === 'economica' ? 490 : 450;
-    const startFood = config.philosophy === 'economica' ? 130 : 100;
+    const startFood = config.philosophy === 'economica' ? 105 : 80;
     const startFuel = 80;
 
     this.economy = {
@@ -199,7 +199,7 @@ export class RTSGameEngine {
       },
       enemy: {
         supply: 450,
-        food: 100,
+        food: 80,
         fuel: 80,
         maxSupply: 700,
         supplyIncomePerMin: 0,
@@ -2061,12 +2061,12 @@ export class RTSGameEngine {
       econ.fuelIncomePerMin = 10 + pistas * 8;
       econ.fuel = Math.min(300, econ.fuel + (econ.fuelIncomePerMin / 60) * dt);
 
-      // Food upkeep scales with army size: 0.25/min per living soldier.
+      // Food upkeep scales with army size: 0.32/min per living soldier.
       // Starving only blocks recruiting/refining (food floors at 0), no death spiral.
       const aliveSoldiers = this.squads
         .filter((sq) => sq.team === team)
         .reduce((sum, sq) => sum + sq.soldiers.filter((sol) => sol.state === 'alive').length, 0);
-      econ.foodUpkeepPerMin = aliveSoldiers * 0.25;
+      econ.foodUpkeepPerMin = aliveSoldiers * 0.32;
       econ.food = Math.max(0, econ.food - (econ.foodUpkeepPerMin / 60) * dt);
 
       // Decay recent physical convoy rate tracker smoothly (60s rolling average)
@@ -2077,7 +2077,7 @@ export class RTSGameEngine {
       let factoryRatePerMin = 0;
       for (const _fab of fabricas) {
         if (econ.food > 0.5) {
-          const foodConsumed = Math.min(econ.food, (20 / 60) * dt);
+          const foodConsumed = Math.min(econ.food, (16 / 60) * dt);
           econ.food -= foodConsumed;
           // Display the rate actually refined (was a flat +20 even when the
           // food stock ran dry mid-second and almost nothing was converted).
@@ -2658,7 +2658,9 @@ export class RTSGameEngine {
             this.buildings.filter((b) => b.team === 'enemy' && b.kind === 'fazenda' && b.progress >= 100).length * 0.25
           : 1.0;
 
-      h.storedFood = Math.min(90, h.storedFood + dt * 1.4 * ownerBonus);
+      // Tighter opening: ~48 food/min per farm (was 84) so scarcity bites
+      // before the first big spend, not only after it.
+      h.storedFood = Math.min(90, h.storedFood + dt * 0.8 * ownerBonus);
 
       // Convoy truck logic
       const t = farm.truck;
@@ -2743,9 +2745,9 @@ export class RTSGameEngine {
           const centerBonus = centerPoint?.owner === team ? 1.3 : 1.0;
           const deliveredFood = Math.round(t.cargo);
           // Physical chain only: cargo converts ~1:1, center B gives its stated +30%.
-          const deliveredSupply = Math.round(t.cargo * 0.75 * centerBonus);
+          const deliveredSupply = Math.round(t.cargo * 0.6 * centerBonus);
 
-          this.economy[team].food = Math.min(350, this.economy[team].food + deliveredFood);
+          this.economy[team].food = Math.min(260, this.economy[team].food + deliveredFood);
           this.economy[team].supply = Math.min(
             this.economy[team].maxSupply,
             this.economy[team].supply + deliveredSupply
@@ -3528,6 +3530,14 @@ export class RTSGameEngine {
           desiredY = sq.y + localX * sinA + localY * cosA;
         }
 
+        // Formation/work slots never target a rooftop: push the desired
+        // point out of any building footprint before steering to it.
+        if (!activeWorkTrench) {
+          const pushed = this.pushPointOutOfBuildings(desiredX, desiredY);
+          desiredX = pushed.x;
+          desiredY = pushed.y;
+        }
+
         sol.inCover = false;
         sol.directionalCover = 0;
 
@@ -3731,6 +3741,17 @@ export class RTSGameEngine {
             sb.x += nx * push;
             sb.y += ny * push;
           }
+        }
+      }
+      // Separation can shove a man back onto a roof: final push-out for
+      // everyone (also covers medic/dragger paths that `continue` early),
+      // and while the squad is marching every living man reads as marching
+      // (trench exit used to show only 2 of 10 moving).
+      for (const sol of sq.soldiers) {
+        if (sol.state !== 'alive') continue;
+        this.pushOutOfBuildings(sol);
+        if (isMoving && sq.garrisonTransition !== 'exiting' && sol.action !== 'dragging') {
+          sol.action = sq.isRetreating || sq.order === 'move' ? 'running' : 'walking';
         }
       }
     }
@@ -5835,33 +5856,34 @@ export class RTSGameEngine {
     return best;
   }
 
-  private pushOutOfBuildings(sol: Soldier) {
-    for (const b of this.buildings) {
-      if (b.kind === 'trincheira' || b.kind === 'heliponto' || b.kind === 'pista') continue;
-      const hw = b.width * 0.5 + 8;
-      const hh = b.height * 0.5 + 8;
-      const dx = sol.x - b.x;
-      const dy = sol.y - b.y;
+  private pushPointOutOfBuildings(x: number, y: number): { x: number; y: number } {
+    let px = x;
+    let py = y;
+    const pushOut = (cx: number, cy: number, hw: number, hh: number) => {
+      const dx = px - cx;
+      const dy = py - cy;
       if (Math.abs(dx) < hw && Math.abs(dy) < hh) {
         const ox = hw - Math.abs(dx);
         const oy = hh - Math.abs(dy);
-        if (ox < oy) sol.x += dx >= 0 ? ox : -ox;
-        else sol.y += dy >= 0 ? oy : -oy;
+        if (ox < oy) px += dx >= 0 ? ox : -ox;
+        else py += dy >= 0 ? oy : -oy;
       }
+    };
+    for (const b of this.buildings) {
+      if (b.kind === 'trincheira' || b.kind === 'heliponto' || b.kind === 'pista') continue;
+      pushOut(b.x, b.y, b.width * 0.5 + 8, b.height * 0.5 + 8);
     }
     for (const ub of this.urbanBuildings) {
       if (ub.kind === 'praca' || ub.damageState === 'ruina') continue;
-      const hw = ub.width * 0.5 + 7;
-      const hh = ub.height * 0.5 + 7;
-      const dx = sol.x - ub.x;
-      const dy = sol.y - ub.y;
-      if (Math.abs(dx) < hw && Math.abs(dy) < hh) {
-        const ox = hw - Math.abs(dx);
-        const oy = hh - Math.abs(dy);
-        if (ox < oy) sol.x += dx >= 0 ? ox : -ox;
-        else sol.y += dy >= 0 ? oy : -oy;
-      }
+      pushOut(ub.x, ub.y, ub.width * 0.5 + 7, ub.height * 0.5 + 7);
     }
+    return { x: px, y: py };
+  }
+
+  private pushOutOfBuildings(sol: Soldier) {
+    const pushed = this.pushPointOutOfBuildings(sol.x, sol.y);
+    sol.x = pushed.x;
+    sol.y = pushed.y;
   }
 
   // Nearest usable cover point within `radius` of (x, y): drawn/prefab
@@ -6028,7 +6050,9 @@ export class RTSGameEngine {
     let enemy = 0;
     let rebel = 0;
     for (const sq of this.squads) {
-      const count = sq.soldiers.filter((s) => s.state !== 'dead').length;
+      // Alive only — same definition as the squad card (downed men were
+      // inflating HOMENS above the card count during combat).
+      const count = sq.soldiers.filter((s) => s.state === 'alive').length;
       if (sq.team === 'player') player += count;
       else if (sq.team === 'enemy') enemy += count;
       else rebel += count;

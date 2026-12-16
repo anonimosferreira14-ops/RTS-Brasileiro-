@@ -156,7 +156,7 @@ export function generateBrazilianMap(playerSide: 'west' | 'east'): GeneratedMapD
       width: 340,
       height: 220,
       ownerTeam: playerSide === 'west' ? 'player' : 'enemy',
-      harvester: { x: 740, y: 360, angle: 0, progress: 0, storedFood: 30, phase: 0 },
+      harvester: { x: 740, y: 360, angle: 0, progress: 0, storedFood: 12, phase: 0 },
       truck: {
         x: 790,
         y: 440,
@@ -177,7 +177,7 @@ export function generateBrazilianMap(playerSide: 'west' | 'east'): GeneratedMapD
       width: 340,
       height: 220,
       ownerTeam: playerSide === 'east' ? 'player' : 'enemy',
-      harvester: { x: 3940, y: 2340, angle: 0, progress: 0, storedFood: 30, phase: 0 },
+      harvester: { x: 3940, y: 2340, angle: 0, progress: 0, storedFood: 12, phase: 0 },
       truck: {
         x: 3990,
         y: 2410,
@@ -198,7 +198,7 @@ export function generateBrazilianMap(playerSide: 'west' | 'east'): GeneratedMapD
       width: 360,
       height: 210,
       ownerTeam: 'neutral',
-      harvester: { x: 2350, y: 2510, angle: 0, progress: 0, storedFood: 20, phase: 0 },
+      harvester: { x: 2350, y: 2510, angle: 0, progress: 0, storedFood: 10, phase: 0 },
       truck: {
         x: 2420,
         y: 2575,
