@@ -253,6 +253,8 @@ export class RTSGameEngine {
     if (this.notifications.length > 6) {
       this.notifications.length = 6;
     }
+    // Danger notifications get the urgent radio squelch (throttled in audio)
+    if (tone === 'danger') tacticalAudio.playAlert(true);
   }
 
   private initWorld() {
@@ -5451,11 +5453,6 @@ export class RTSGameEngine {
       spreadMult
     );
 
-    if (stats.kind === 'mortar' || stats.kind === 'rocket') {
-      tacticalAudio.playShot(true);
-    } else if (Math.random() < 0.35) {
-      tacticalAudio.playShot(false);
-    }
   }
 
   private updateVehicles(dt: number) {
@@ -5477,7 +5474,6 @@ export class RTSGameEngine {
           maxAge: 150,
         });
         if (this.vehicleWrecks.length > 26) this.vehicleWrecks.shift();
-        tacticalAudio.playExplosion();
         if (v.team === 'player') this.stats.playerVehiclesLost++;
         else if (v.team === 'enemy') this.stats.enemyVehiclesLost++;
         // A lost vehicle costs 3 tickets (Fronteira), like 6 soldiers.
@@ -5684,7 +5680,6 @@ export class RTSGameEngine {
             pKind,
             false
           );
-          if (pKind === 'shell' || pKind === 'mortar') tacticalAudio.playShot(true);
         } else {
           v.turretAngle = v.angle;
         }
@@ -5697,7 +5692,6 @@ export class RTSGameEngine {
       const a = this.aircraft[i];
       if (!a.alive || a.hp <= 0) {
         this.spawnExplosion(a.x, a.y, 45);
-        tacticalAudio.playExplosion();
         this.stats.aircraftShotDown++;
         this.notify(`${a.spec.name} foi abatido por defesa antiaérea!`, a.team === 'player' ? 'danger' : 'success');
         this.aircraft.splice(i, 1);
@@ -5740,8 +5734,7 @@ export class RTSGameEngine {
         this.notify(`${a.spec.name}: varredura de radar ativa no setor.`, 'info');
       }
     } else {
-      // Strike / CAS / Helicopter attack
-      tacticalAudio.playExplosion();
+      // Strike / CAS / Helicopter attack (explosion audio via spawnExplosion)
       for (let k = 0; k < 4; k++) {
         const bx = a.targetX + (Math.random() - 0.5) * a.spec.radius * 0.9;
         const by = a.targetY + (Math.random() - 0.5) * a.spec.radius * 0.9;
@@ -5993,7 +5986,7 @@ export class RTSGameEngine {
       });
       this.stats.fpvDronesLaunched++;
     }
-    tacticalAudio.playShot(false);
+    tacticalAudio.playWeapon('fpv', sol.x, sol.y);
   }
 
   private updateFpvDrones(dt: number) {
@@ -6102,7 +6095,6 @@ export class RTSGameEngine {
 
   private detonateFpvDrone(d: FpvDrone) {
     this.spawnExplosion(d.x, d.y, Math.max(18, d.splashRadius * 0.8));
-    tacticalAudio.playShot(true);
 
     // High damage to light vehicles/trucks & garrisons, reduced vs heavy tracked armor & buildings
     for (const v of this.vehicles) {
@@ -6223,6 +6215,10 @@ export class RTSGameEngine {
       targetAircraftId,
       targetDroneId,
     });
+
+    // Procedural weapon audio: kind + muzzle position; the audio module
+    // spatializes against the camera and throttles/caps voices itself.
+    tacticalAudio.playWeapon(kind, startX, startY);
 
     if (kind !== 'fpv' && this.particles.length < 340) {
       this.particles.push({
@@ -6687,6 +6683,8 @@ export class RTSGameEngine {
   }
 
   private spawnExplosion(x: number, y: number, radius: number) {
+    // Blast audio scaled by radius (before the particle-cap early return)
+    tacticalAudio.playExplosion(x, y, radius);
     const surface = this.surfaceAt(x, y);
     // Persistent shell crater (not in the river): it never fades. A new
     // burst inside an old bowl deepens/widens it instead of stacking a

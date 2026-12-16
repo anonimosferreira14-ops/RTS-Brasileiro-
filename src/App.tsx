@@ -19,7 +19,7 @@ export default function App() {
   const [attackMoveArmed, setAttackMoveArmed] = useState(false);
   const [trenchDrawMode, setTrenchDrawMode] = useState(false);
   const [wireDrawMode, setWireDrawMode] = useState(false);
-  const [muted, setMuted] = useState(false);
+  const [muted, setMuted] = useState(tacticalAudio.muted);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<RTSGameEngine | null>(null);
@@ -47,6 +47,9 @@ export default function App() {
   wireDrawRef.current = wireDrawMode;
 
   const startNewGame = useCallback((cfg: GameConfig) => {
+    // Start button is a user gesture: safe to create/resume audio here.
+    tacticalAudio.unlock();
+    tacticalAudio.setActive(true);
     const engine = new RTSGameEngine(cfg);
     const renderer = new RTSRenderer(engine);
     engineRef.current = engine;
@@ -82,6 +85,7 @@ export default function App() {
     window.addEventListener('resize', handleResize);
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      tacticalAudio.unlock();
       const k = e.key.toLowerCase();
       keysRef.current.add(k);
       if (e.code === 'Space') {
@@ -127,6 +131,7 @@ export default function App() {
     let fpsCounter = 0;
     let fpsTimer = 0;
     let hudTimer = 0;
+    let envTimer = 0;
 
     const loop = (now: number) => {
       const dt = Math.min(0.05, (now - lastTime) / 1000);
@@ -154,6 +159,35 @@ export default function App() {
         cam.y = Math.max(120, Math.min(WORLD_HEIGHT - 120, cam.y));
 
         engine.update(dt);
+
+        // Audio listener follows the camera; ambience (rain/wind/vehicle/
+        // distant rumble) updates on a slow timer, throttled again inside.
+        tacticalAudio.setListener(cam.x, cam.y, cam.zoom, window.innerWidth);
+        envTimer += dt;
+        if (envTimer >= 0.15) {
+          envTimer = 0;
+          let nearest: { x: number; y: number; load: number; tracked: boolean } | null = null;
+          let nearestDist = Infinity;
+          for (const v of engine.vehicles) {
+            if (!v.isMoving) continue;
+            const d = Math.hypot(v.x - cam.x, v.y - cam.y);
+            if (d < nearestDist) {
+              nearestDist = d;
+              nearest = {
+                x: v.x,
+                y: v.y,
+                load: Math.max(0.25, Math.min(1, v.spec.speed / 95)),
+                tracked: v.spec.wheels === 0,
+              };
+            }
+          }
+          tacticalAudio.updateEnvironment({
+            rain: engine.rainIntensity,
+            paused: engine.paused || engine.gameOver !== null,
+            combat: engine.projectiles.length,
+            vehicle: nearest,
+          });
+        }
 
         // Render
         const dpr = Math.min(2, window.devicePixelRatio || 1);
@@ -239,6 +273,7 @@ export default function App() {
   const engine = engineRef.current;
 
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    tacticalAudio.unlock();
     const world = screenToWorld(e.clientX, e.clientY);
     mouseWorldRef.current = world;
 
@@ -450,14 +485,18 @@ export default function App() {
           setHudTick((t) => t + 1);
         }}
         onToggleMute={() => {
-          tacticalAudio.muted = !tacticalAudio.muted;
+          tacticalAudio.unlock();
+          tacticalAudio.setMuted(!tacticalAudio.muted);
           setMuted(tacticalAudio.muted);
         }}
         onJumpCamera={(wx, wy) => {
           camRef.current.x = Math.max(120, Math.min(WORLD_WIDTH - 120, wx));
           camRef.current.y = Math.max(120, Math.min(WORLD_HEIGHT - 120, wy));
         }}
-        onExitToMenu={() => setConfig(null)}
+        onExitToMenu={() => {
+          tacticalAudio.setActive(false);
+          setConfig(null);
+        }}
         onTickRefresh={() => setHudTick((t) => t + 1)}
       />
 
@@ -474,7 +513,10 @@ export default function App() {
             enemy: engine.capturePoints.filter((cp) => cp.owner === 'enemy').length,
           }}
           onPlayAgain={() => startNewGame(config)}
-          onBackToMenu={() => setConfig(null)}
+          onBackToMenu={() => {
+            tacticalAudio.setActive(false);
+            setConfig(null);
+          }}
         />
       )}
     </div>

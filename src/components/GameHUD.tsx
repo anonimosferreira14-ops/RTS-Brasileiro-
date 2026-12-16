@@ -105,6 +105,7 @@ export function GameHUD({
   const [panelCollapsed, setPanelCollapsed] = useState(false);
   const [showTips, setShowTips] = useState(false);
   const [showRoster, setShowRoster] = useState(true);
+  const [volume, setVolume] = useState(Math.round(tacticalAudio.volume * 100));
 
   const econ = engine.economy.player;
   const fac = FACTIONS[engine.config.playerFaction];
@@ -343,6 +344,21 @@ export function GameHUD({
             >
               {muted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
             </button>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              value={volume}
+              title={`Volume ${volume}%`}
+              aria-label="Volume"
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                setVolume(v);
+                tacticalAudio.unlock();
+                tacticalAudio.setVolume(v / 100);
+              }}
+              className="w-16 accent-lime-400 cursor-pointer"
+            />
           </div>
 
           <div className="text-[11px] font-mono-num text-white/75 drop-shadow">
