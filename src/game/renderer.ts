@@ -2,6 +2,15 @@ import { BUILDING_SPECS } from './buildings';
 import { FOG_CELL, FOG_COLS, FOG_ROWS, RTSGameEngine } from './engine';
 import { FACTIONS } from './factions';
 import {
+  BUILDING_FACADE,
+  BUILDING_FACADE_DEFAULT,
+  SOLDIER_DRAW_SCALE,
+  SOLDIER_VISUAL_HEIGHT,
+  TREE_DRAW_FACTOR,
+  TREE_SPRITE_SIZE,
+  vehicleVisualDims,
+} from './scale';
+import {
   BRIDGES,
   getRiverCenterX,
   isOnRoad,
@@ -2097,10 +2106,9 @@ export class RTSRenderer {
   // east facades show as shaded bands (east darker), shadow falls to the SE.
   // Footprint and garrison rules are untouched; only the painting changed.
   private urbanFacade(ub: UrbanBuilding): { facadeH: number; eastW: number } {
-    return {
-      facadeH: ub.kind === 'apartamento' ? 34 : ub.kind === 'casa' ? 22 : 26,
-      eastW: ub.kind === 'apartamento' ? 18 : 14,
-    };
+    // Altura comprimida da escala semirrealista (scale.ts): fachada legível
+    // sem esconder a tropa atrás do prédio.
+    return BUILDING_FACADE[ub.kind] ?? BUILDING_FACADE_DEFAULT;
   }
 
   /** Window/door openings in building-local coords, shared by the static
@@ -4607,7 +4615,7 @@ export class RTSRenderer {
     for (const sol of ordered) {
       if (sol.state === 'dead') continue;
       const pal = this.soldierPalette(sq, sol);
-      const scale = sol.heightScale * 1.38; // item 6: ~41 tall, under vehicle length
+      const scale = sol.heightScale * SOLDIER_DRAW_SCALE; // escala: 1,80 m ref., ~38,5 visual
       const widthScale = 0.94 + this.hash01(sol.id * 13 + 1) * 0.12;
       const isSurrendered = sq.surrendered || sol.action === 'surrendered';
       const isRunning = sol.action === 'running';
@@ -4629,7 +4637,7 @@ export class RTSRenderer {
       // height (they work beside the ditch, not in it).
       const inTrench =
         sol.inTrench && !isDigging && !isBuilding && !isCarrying && !isDragging && !isSurrendered;
-      const trenchSink = inTrench ? 11.6 * scale : 0;
+      const trenchSink = inTrench ? SOLDIER_VISUAL_HEIGHT * 0.416 * sol.heightScale : 0; // até o peito
 
       // --- Incapacitated: prone body, dropped weapon, pulsing cross badge ---
       if (sol.state === 'downed') {
@@ -5546,24 +5554,9 @@ export class RTSRenderer {
 
   private vehicleDims(spec: Vehicle['spec']): { len: number; wid: number; turretX: number; cls: string } {
     const cls = this.vehicleClass(spec);
-    switch (cls) {
-      case 'pickup':
-        return { len: 54, wid: 27, turretX: -9, cls };
-      case 'recon':
-        return { len: 56, wid: 29, turretX: 3, cls };
-      case 'apc6':
-        return { len: 64, wid: 32, turretX: 7, cls };
-      case 'apc8':
-        return { len: 68, wid: 33, turretX: 9, cls };
-      case 'centauro':
-        return { len: 72, wid: 34, turretX: 4, cls };
-      case 'ifv':
-        return { len: 66, wid: 34, turretX: 5, cls };
-      case 'artillery':
-        return { len: 70, wid: 35, turretX: -3, cls };
-      default:
-        return { len: 68, wid: 36, turretX: 2, cls };
-    }
+    // Dimensões derivadas dos metros reais com compressão visual (scale.ts):
+    // MBT > artilharia > Centauro > APC > technical, largura < via.
+    return { ...vehicleVisualDims(cls), cls };
   }
 
   private factionMarkColors(faction: Vehicle['faction']): [string, string] {
@@ -6784,8 +6777,8 @@ export class RTSRenderer {
         : 0;
     const sprite = this.getTreeSprite(kind, variant, color, rotBucket);
     // Canopy stays clearly smaller than a house footprint (~66 wide).
-    const s = scale * 0.82;
-    const size = 128 * s;
+    const s = scale * TREE_DRAW_FACTOR;
+    const size = TREE_SPRITE_SIZE * s;
     ctx.drawImage(sprite, x - 52 * s, y - 58 * s, size, size);
   }
 

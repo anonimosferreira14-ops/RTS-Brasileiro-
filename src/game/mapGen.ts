@@ -6,6 +6,7 @@ import {
   UrbanBuilding,
   UrbanBuildingKind,
 } from './types';
+import { ROAD_WIDTH } from './scale';
 
 export const WORLD_WIDTH = 4800;
 export const WORLD_HEIGHT = 2800;
@@ -25,26 +26,26 @@ export const BRIDGES = [
 // widths stay coherent. No road pathfinding exists to retune.
 export const MAIN_ROADS: Array<{ x1: number; y1: number; x2: number; y2: number; width: number; paved: boolean }> = [
   // West base to North bridge to Center City to East base
-  { x1: 420, y1: 1400, x2: 960, y2: 780, width: 54, paved: true },
-  { x1: 960, y1: 780, x2: 2400, y2: 780, width: 54, paved: true },
-  { x1: 2400, y1: 780, x2: 3920, y2: 1400, width: 54, paved: true },
+  { x1: 420, y1: 1400, x2: 960, y2: 780, width: ROAD_WIDTH.avenue, paved: true },
+  { x1: 960, y1: 780, x2: 2400, y2: 780, width: ROAD_WIDTH.avenue, paved: true },
+  { x1: 2400, y1: 780, x2: 3920, y2: 1400, width: ROAD_WIDTH.avenue, paved: true },
   // West base to South bridge to Center City to East base
-  { x1: 420, y1: 1400, x2: 960, y2: 1920, width: 54, paved: true },
-  { x1: 960, y1: 1920, x2: 2400, y2: 1920, width: 54, paved: true },
-  { x1: 2400, y1: 1920, x2: 3920, y2: 1400, width: 54, paved: true },
+  { x1: 420, y1: 1400, x2: 960, y2: 1920, width: ROAD_WIDTH.avenue, paved: true },
+  { x1: 960, y1: 1920, x2: 2400, y2: 1920, width: ROAD_WIDTH.avenue, paved: true },
+  { x1: 2400, y1: 1920, x2: 3920, y2: 1400, width: ROAD_WIDTH.avenue, paved: true },
   // West & East starting mini-city cross streets
-  { x1: 240, y1: 1120, x2: 860, y2: 1120, width: 42, paved: true },
-  { x1: 240, y1: 1680, x2: 860, y2: 1680, width: 42, paved: true },
-  { x1: 3900, y1: 1120, x2: 4520, y2: 1120, width: 42, paved: true },
-  { x1: 3900, y1: 1680, x2: 4520, y2: 1680, width: 42, paved: true },
+  { x1: 240, y1: 1120, x2: 860, y2: 1120, width: ROAD_WIDTH.localStreet, paved: true },
+  { x1: 240, y1: 1680, x2: 860, y2: 1680, width: ROAD_WIDTH.localStreet, paved: true },
+  { x1: 3900, y1: 1120, x2: 4520, y2: 1120, width: ROAD_WIDTH.localStreet, paved: true },
+  { x1: 3900, y1: 1680, x2: 4520, y2: 1680, width: ROAD_WIDTH.localStreet, paved: true },
   // Central Avenue North-South through Neutral City (A -> B -> C)
-  { x1: 2400, y1: 540, x2: 2400, y2: 2260, width: 58, paved: true },
+  { x1: 2400, y1: 540, x2: 2400, y2: 2260, width: ROAD_WIDTH.centralAvenue, paved: true },
   // Cross avenue through B
-  { x1: 1960, y1: 1400, x2: 3200, y2: 1400, width: 52, paved: true },
+  { x1: 1960, y1: 1400, x2: 3200, y2: 1400, width: ROAD_WIDTH.crossAvenue, paved: true },
   // Dirt roads to farms
-  { x1: 520, y1: 1400, x2: 780, y2: 430, width: 36, paved: false },
-  { x1: 4240, y1: 1400, x2: 3960, y2: 2340, width: 36, paved: false },
-  { x1: 2400, y1: 2260, x2: 2400, y2: 2510, width: 36, paved: false },
+  { x1: 520, y1: 1400, x2: 780, y2: 430, width: ROAD_WIDTH.dirt, paved: false },
+  { x1: 4240, y1: 1400, x2: 3960, y2: 2340, width: ROAD_WIDTH.dirt, paved: false },
+  { x1: 2400, y1: 2260, x2: 2400, y2: 2510, width: ROAD_WIDTH.dirt, paved: false },
 ];
 
 export function getRiverCenterX(y: number): number {
