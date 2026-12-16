@@ -23,7 +23,7 @@ export default function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<RTSGameEngine | null>(null);
   const rendererRef = useRef<RTSRenderer | null>(null);
-  const camRef = useRef<CameraState>({ x: WEST_BASE.x + 140, y: WEST_BASE.y, zoom: 0.72 });
+  const camRef = useRef<CameraState>({ x: WEST_BASE.x + 140, y: WEST_BASE.y, zoom: 0.62 });
   const dragBoxRef = useRef<DragBox>({ active: false, startX: 0, startY: 0, endX: 0, endY: 0 });
   const trenchDragRef = useRef<{ active: boolean; startX: number; startY: number }>({
     active: false,
@@ -48,7 +48,7 @@ export default function App() {
     const renderer = new RTSRenderer(engine);
     engineRef.current = engine;
     rendererRef.current = renderer;
-    camRef.current = { x: engine.cameraInit.x, y: engine.cameraInit.y, zoom: 0.72 };
+    camRef.current = { x: engine.cameraInit.x, y: engine.cameraInit.y, zoom: 0.62 };
     setActivePlacement(null);
     setActiveAirId(null);
     setAttackMoveArmed(false);
@@ -341,7 +341,7 @@ export default function App() {
     const cam = camRef.current;
     const prevZoom = cam.zoom;
     const factor = e.deltaY < 0 ? 1.12 : 0.89;
-    const nextZoom = Math.max(0.32, Math.min(1.65, prevZoom * factor));
+    const nextZoom = Math.max(0.24, Math.min(2.4, prevZoom * factor)) // rodada R: mapa maior pede zoom-out, interior pede zoom-in;
 
     // Anchored zoom toward mouse cursor
     const w = window.innerWidth;

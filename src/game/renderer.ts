@@ -2443,6 +2443,41 @@ export class RTSRenderer {
       ctx.restore();
     }
 
+    // Rodada R: poeira flutuando no feixe de luz do interior guarnecido e
+    // janela acesa ao entardecer/noite (imersão sem custo de partícula).
+    if (occupiedVisible && ub.damageState !== 'ruina' && ub.kind !== 'praca') {
+      const { facadeH, eastW } = this.urbanFacade(ub);
+      const iw2 = ub.width - eastW - 8;
+      const ih2 = ub.height - facadeH - 8;
+      ctx.fillStyle = 'rgba(255,236,190,0.55)';
+      for (let i = 0; i < 14; i++) {
+        const ph = ub.id * 7.3 + i * 1.71;
+        const dx = -hw + 8 + ((Math.sin(ph) * 0.5 + 0.5) * iw2 + engine.time * (2 + (i % 3))) % Math.max(10, iw2);
+        const dy = -hh + 8 + ((Math.cos(ph * 1.3) * 0.5 + 0.5) * ih2 + Math.sin(engine.time * 0.7 + ph) * 3);
+        ctx.globalAlpha = 0.25 + 0.35 * (0.5 + 0.5 * Math.sin(engine.time * 1.3 + ph * 2));
+        ctx.fillRect(dx, dy, 1.4, 1.4);
+      }
+      ctx.globalAlpha = 1;
+    }
+    if ((engine.timeOfDay >= 17.6 || engine.timeOfDay <= 6.2) && ub.kind !== 'praca' && ub.damageState !== 'ruina') {
+      // Janela acesa: casa civil acende algumas, guarnecida acende a do posto
+      const lit = occupiedVisible ? 0.85 : 0.4;
+      ctx.fillStyle = `rgba(255,196,96,${lit})`;
+      for (const op of this.urbanOpenings(ub)) {
+        if (op.side === 'door') continue;
+        if (!occupiedVisible && this.hash01(ub.id * 53 + op.x) < 0.55) continue;
+        const w2 = op.side === 'east' ? 6.5 : 13;
+        const h2 = op.side === 'east' ? 9.5 : 17;
+        ctx.fillRect(op.x - w2 * 0.5 + 1, op.y - h2 * 0.5 + 1, w2 - 2, h2 - 2);
+      }
+      // Halo de luz vazando na calçada
+      const grad = ctx.createRadialGradient(0, hh, 4, 0, hh, ub.width * 0.55);
+      grad.addColorStop(0, 'rgba(255,190,90,0.20)');
+      grad.addColorStop(1, 'rgba(255,190,90,0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(-ub.width * 0.55, hh - 6, ub.width * 1.1, ub.width * 0.4);
+    }
+
     // Occupation badge at the NW corner: house glyph + alive count, team
     // colour, cream edge when the garrison is selected. Never covers the roof.
     if (occupiedVisible && garrisonSquad) {
