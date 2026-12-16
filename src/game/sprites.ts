@@ -828,3 +828,14 @@ export function getBackhoeSprite(
     ['parada', 'cavando', 'erguendo', 'despejando'], state, angle, 'center'
   );
 }
+
+/** Props do mapa (ponte, cerca, alambrado, natureza). */
+export function getPropSprite(
+  prop: 'ponte' | 'ponte-destruida' | 'cerca' | 'alambrado' | 'arvore' | 'pinheiro' | 'arbusto' | 'capim' | 'pedra' | 'pedras'
+): SpriteFrame | null {
+  return sheetFrame(
+    'predios', 'props',
+    ['ponte', 'ponte-destruida', 'cerca', 'alambrado', 'arvore', 'pinheiro', 'arbusto', 'capim', 'pedra', 'pedras'],
+    prop, Math.PI / 4, 'feet'
+  );
+}

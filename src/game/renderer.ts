@@ -29,6 +29,7 @@ import {
   getBaseBuildingSprite,
   getHarvesterSprite,
   getLauncherSprite,
+  getPropSprite,
   getStoredBuildingSprite,
   getTrenchTileSprite,
   getVehicleSprite,
@@ -443,6 +444,35 @@ export class RTSRenderer {
       ctx.globalCompositeOperation = 'overlay';
       ctx.fillStyle = grassPattern;
       ctx.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+      ctx.restore();
+    }
+
+    // Grama seca em manchas (pattern isometrico, alpha baixo) e lama
+    // nas margens do rio.
+    const dryPattern = isoGroundPattern(ctx, 'grama-seca', 340);
+    if (dryPattern) {
+      ctx.save();
+      ctx.globalAlpha = 0.16;
+      ctx.globalCompositeOperation = 'overlay';
+      ctx.fillStyle = dryPattern;
+      ctx.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+      ctx.restore();
+    }
+    const mudPattern = isoGroundPattern(ctx, 'lama', 260);
+    if (mudPattern) {
+      ctx.save();
+      ctx.globalAlpha = 0.55;
+      ctx.strokeStyle = mudPattern;
+      ctx.lineWidth = 46;
+      ctx.lineCap = 'round';
+      for (const side of [-1, 1]) {
+        ctx.beginPath();
+        for (let y = -40; y <= WORLD_HEIGHT + 40; y += 90) {
+          const x = getRiverCenterX(y) + side * (RIVER_WIDTH * 0.5 + 26);
+          if (y === -40) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      }
       ctx.restore();
     }
 
@@ -1514,12 +1544,28 @@ export class RTSRenderer {
       } else if (p.kind === 'crates') {
         this.drawCrates(ctx, p.x, p.y, p.rotation);
       } else if (p.kind === 'bush') {
-        this.drawBush(ctx, p.x, p.y, p.scale, p.color, p.rotation, engine.time, engine.rainIntensity);
+        const bushSprite = getPropSprite(p.id % 3 === 0 ? 'capim' : 'arbusto');
+        if (bushSprite) drawSpriteFrame(ctx, bushSprite, p.x, p.y + 8, { width: 54 * p.scale });
+        else this.drawBush(ctx, p.x, p.y, p.scale, p.color, p.rotation, engine.time, engine.rainIntensity);
       } else if (p.kind === 'rock') {
-        this.drawRock(ctx, p.x, p.y, p.scale, p.color, p.rotation);
+        const rockSprite = getPropSprite(p.scale > 1.15 ? 'pedra' : 'pedras');
+        if (rockSprite) drawSpriteFrame(ctx, rockSprite, p.x, p.y + 8, { width: 58 * p.scale });
+        else this.drawRock(ctx, p.x, p.y, p.scale, p.color, p.rotation);
       } else if (p.kind === 'fence') {
-        if (!this.houseFenceIds.has(p.id)) this.drawFence(ctx, p.x, p.y, p.rotation, p.scale);
+        const fenceSprite = getPropSprite('cerca');
+        if (fenceSprite && !this.houseFenceIds.has(p.id)) {
+          drawSpriteFrame(ctx, fenceSprite, p.x, p.y + 10, { width: 76 * p.scale });
+        } else if (!this.houseFenceIds.has(p.id)) this.drawFence(ctx, p.x, p.y, p.rotation, p.scale);
       }
+    }
+
+    // Pontes do Flow sobre o deck procedural (destruida guardada:
+    // ponte ainda nao tem HP proprio).
+    for (const b of BRIDGES) {
+      const bx = getRiverCenterX(b.y);
+      if (!inView(bx, b.y, 220)) continue;
+      const bridgeSprite = getPropSprite('ponte');
+      if (bridgeSprite) drawSpriteFrame(ctx, bridgeSprite, bx, b.y + b.height * 0.42, { width: b.width * 1.12 });
     }
 
     // 7. Urban Buildings
@@ -1661,7 +1707,12 @@ export class RTSRenderer {
       if (p.kind !== 'tree' && p.kind !== 'palm') continue;
       if (!inView(p.x, p.y, 70)) continue;
       const sway = Math.sin(engine.time * 1.15 + p.x * 0.013 + p.y * 0.017) * (1.1 + engine.rainIntensity * 2.2);
-      this.drawTree(ctx, p.x + sway, p.y + sway * 0.35, p.kind, p.scale, p.color, p.rotation);
+      const treeSprite = p.kind === 'tree' ? getPropSprite(p.id % 3 === 0 ? 'pinheiro' : 'arvore') : null;
+      if (treeSprite) {
+        drawSpriteFrame(ctx, treeSprite, p.x + sway, p.y + 10, { height: 104 * p.scale });
+      } else {
+        this.drawTree(ctx, p.x + sway, p.y + sway * 0.35, p.kind, p.scale, p.color, p.rotation);
+      }
     }
 
     // 13. Smokes, Projectiles & Particles (Round I layered effects)
@@ -10030,6 +10081,19 @@ export class RTSRenderer {
         ctx.moveTo(px - w.normalX * 3, py - w.normalY * 3 + 3);
         ctx.lineTo(px + w.normalX * 3 + lean * ux, py + w.normalY * 3 - 7);
         ctx.stroke();
+      }
+      if (frac >= 0.98) {
+        const fenceSprite = getPropSprite('alambrado');
+        if (fenceSprite) {
+          const tiles = Math.max(1, Math.floor(w.length / 130));
+          for (let ti = 0; ti < tiles; ti++) {
+            const tt = (ti + 0.5) / tiles;
+            ctx.save();
+            ctx.globalAlpha = 0.9;
+            drawSpriteFrame(ctx, fenceSprite, w.x1 + (w.x2 - w.x1) * tt, w.y1 + (w.y2 - w.y1) * tt + 14, { width: 118 });
+            ctx.restore();
+          }
+        }
       }
       if (frac < 0.08) {
         // Staked trace: string line only

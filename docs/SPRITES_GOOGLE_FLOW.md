@@ -342,3 +342,15 @@ direções geradas; as outras 3 saem do espelho).
   pavimentadas) e agua-rio (canal do rio). Sem textura, procedural.
 - spriteData dividido em A/B (push do conector estourava com 74
   folhas num arquivo só).
+
+## Props + texturas restantes (16/12/2026)
+
+- Props no mapa: ponte intacta sobre os decks (destruída guardada,
+  ponte sem HP), cerca de madeira nos props de cerca, alambrado
+  concertina nos segmentos de arame prontos, árvore/pinheiro,
+  arbusto/capim alto e pedra grande/pedras por escala.
+- Texturas restantes aplicadas no mesmo pipeline isométrico:
+  grama seca em manchas, lama nas margens do rio, terra batida nas
+  estradas de terra, asfalto nas pavimentadas, lavoura em fileiras
+  nos campos e água azul-esverdeada no canal — pattern contínuo
+  girado 45° e achatado pela metade, sem peças de encaixe.

@@ -601,6 +601,15 @@ def main():
 
     process_batch4(keys)
 
+    # Props do mapa: ponte/cerca/alambrado + arvore/pinheiro/arbusto/
+    # capim/pedra/pedras numa folha so.
+    props = extract_grid(chroma_key(Image.open(os.path.join(
+        SRC, '2D_sprites_grid_generation_5eee16f2.png'))), 2, 2)
+    nature = extract_grid(chroma_key(Image.open(os.path.join(
+        SRC, '2D_isometric_sprites_grid_aa2e4601.png'))), 3, 2)
+    keys.append(save(make_sheet(props + nature, 340, 300, common_scale=True),
+                     'predios/props_sudeste.png'))
+
     # spriteData.ts com WebP base64 de TODAS as folhas em public/sprites
     # (scan, nao so as desta rodada: folha antiga nao pode sumir do embutido).
     keys = []
