@@ -17,6 +17,8 @@ import {
   isOnBridge,
   isOnRoad,
   isPointInRiver,
+  nearestRoad,
+  RIVER_WIDTH,
   roadSurfaceAt,
   WORLD_HEIGHT,
   WORLD_WIDTH,
@@ -450,127 +452,147 @@ export class RTSGameEngine {
     return b;
   }
 
+  /** Item 5 (playtest): frontline building/trenching is allowed on explored
+   *  ground OR around your own base — inside the friendly city zone, near a
+   *  friendly building (HQ/FOB/quartel...), or next to friendly troops — so
+   *  fog no longer blocks building beside your own base just because the
+   *  HQ sight ring (420) is smaller than the city zone (580). Deep
+   *  unexplored ground still requires exploration. */
+  private isExploredOrNearFriendlyBase(
+    team: 'player' | 'enemy',
+    x: number,
+    y: number
+  ): boolean {
+    const col = Math.max(0, Math.min(FOG_COLS - 1, Math.floor(x / FOG_CELL)));
+    const row = Math.max(0, Math.min(FOG_ROWS - 1, Math.floor(y / FOG_CELL)));
+    const grid = team === 'player' ? this.fogPlayer : this.fogEnemy;
+    if (grid[row * FOG_COLS + col] > 0) return true; // explored or visible
+    const zone = this.cityZones[team];
+    if (Math.hypot(x - zone.x, y - zone.y) <= zone.radius + 40) return true;
+    for (const b of this.buildings) {
+      if (b.team !== team) continue;
+      if (Math.hypot(x - b.x, y - b.y) <= Math.max(300, b.sightRange + 70)) return true;
+    }
+    for (const sq of this.squads) {
+      if (sq.team !== team || sq.embarkedVehicleId !== null) continue;
+      if (Math.hypot(x - sq.x, y - sq.y) <= 220) return true;
+    }
+    for (const v of this.vehicles) {
+      if (v.team !== team) continue;
+      if (Math.hypot(x - v.x, y - v.y) <= 240) return true;
+    }
+    return false;
+  }
+
   public validatePlacement(team: 'player' | 'enemy', kind: BuildingKind, x: number, y: number): PlacementState {
     const spec = BUILDING_SPECS[kind];
     const econ = this.economy[team];
+    // Item 5: the safety margin used to be an invisible +18/+12 ring that
+    // blocked builds on apparently free grass. It is now smaller for small
+    // frontline posts and always reported so the ghost can draw it dashed.
+    const clearance =
+      kind === 'posto_mg' || kind === 'bunker_aa' || kind === 'trincheira'
+        ? 8
+        : spec.allowsFrontlinePlacement
+        ? 10
+        : 14;
+    const fail = (
+      reason: string,
+      obstacle: PlacementState['obstacle'] = null,
+      obstacleSegment: PlacementState['obstacleSegment'] = null
+    ): PlacementState => ({ kind, x, y, valid: false, reason, clearance, obstacle, obstacleSegment });
 
-    // Check maxCount
-    if (spec.maxCount) {
-      const existing = this.buildings.filter((b) => b.team === team && b.kind === kind).length;
-      if (existing >= spec.maxCount) {
-        return { kind, x, y, valid: false, reason: `Limite atingido (${spec.maxCount}/${spec.maxCount})` };
-      }
-    }
-
-    // Check prerequisites
-    if (spec.requires) {
-      for (const req of spec.requires) {
-        const hasCompleted = this.buildings.some(
-          (b) => b.team === team && b.kind === req && b.progress >= 100
-        );
-        if (!hasCompleted) {
-          return {
-            kind,
-            x,
-            y,
-            valid: false,
-            reason: `Pré-requisito: ${BUILDING_SPECS[req].name}`,
-          };
-        }
-      }
-    }
-
-    // Check resources
-    if (econ.supply < spec.costSupply || econ.food < spec.costFood) {
-      return {
-        kind,
-        x,
-        y,
-        valid: false,
-        reason: `Recursos insuficientes (${spec.costSupply} Sup / ${spec.costFood} Alim)`,
-      };
-    }
-
-    // Map bounds
+    // Physical obstacles first, so the ghost always names what blocks the
+    // exact spot instead of a generic/resource reason.
     if (x < 90 || x > WORLD_WIDTH - 90 || y < 90 || y > WORLD_HEIGHT - 90) {
-      return { kind, x, y, valid: false, reason: 'Fora dos limites do teatro de operações' };
+      return fail('Fora dos limites do teatro de operações');
     }
 
-    // River / Water check
-    if (isPointInRiver(x, y) || isPointInRiver(x - spec.width * 0.4, y) || isPointInRiver(x + spec.width * 0.4, y)) {
-      return { kind, x, y, valid: false, reason: 'Terreno aquático — impossível construir' };
-    }
-
-    // Road overlap
-    if (isOnRoad(x, y, Math.max(spec.width, spec.height) * 0.35)) {
-      return { kind, x, y, valid: false, reason: 'Via logística deve permanecer desobstruída' };
-    }
-
-    // City-only restriction (Quartel, Fábrica, Oficina, Fazenda, Galpão, Heliponto, Pista)
-    const cityZone = this.cityZones[team];
-    const distToCity = Math.hypot(x - cityZone.x, y - cityZone.y);
-    if (spec.cityOnly && distToCity > cityZone.radius) {
-      return {
-        kind,
-        x,
+    // River / Water: sample the footprint corners+edges, not just the centre
+    const riverSamples: Array<[number, number]> = [
+      [x, y],
+      [x - spec.width * 0.5, y - spec.height * 0.5],
+      [x + spec.width * 0.5, y - spec.height * 0.5],
+      [x - spec.width * 0.5, y + spec.height * 0.5],
+      [x + spec.width * 0.5, y + spec.height * 0.5],
+      [x - spec.width * 0.5, y],
+      [x + spec.width * 0.5, y],
+    ];
+    if (riverSamples.some(([sx, sy]) => isPointInRiver(sx, sy))) {
+      return fail('Bloqueado: rio — terreno aquático', {
+        label: 'Rio',
+        x: getRiverCenterX(y),
         y,
-        valid: false,
-        reason: `${spec.name} só pode ser construída dentro da mini-cidade amiga (${cityZone.radius}m)`,
-      };
+        width: RIVER_WIDTH,
+        height: spec.height + 90,
+      });
     }
 
-    // Mini Base Avançada must be built outside the friendly city
-    if (kind === 'base_avancada' && distToCity < cityZone.radius - 40) {
-      return {
-        kind,
-        x,
-        y,
-        valid: false,
-        reason: 'Mini Base Avançada deve ficar fora da cidade amiga',
-      };
+    // Road overlap: footprint half-extent + half the clearance must clear
+    // the road edge; the blocking stretch is highlighted by the ghost.
+    const roadMargin = Math.max(spec.width, spec.height) * 0.5 + clearance * 0.5;
+    const near = nearestRoad(x, y);
+    if (near.dist <= near.road.width * 0.5 + roadMargin) {
+      const r = near.road;
+      const len = Math.max(1, Math.hypot(r.x2 - r.x1, r.y2 - r.y1));
+      const ux = (r.x2 - r.x1) / len;
+      const uy = (r.y2 - r.y1) / len;
+      const clip = 240;
+      return fail(
+        r.paved ? 'Bloqueado: estrada — via logística livre' : 'Bloqueado: estrada de terra — via livre',
+        null,
+        {
+          label: r.paved ? 'Estrada' : 'Estrada de terra',
+          x1: near.cx - ux * clip,
+          y1: near.cy - uy * clip,
+          x2: near.cx + ux * clip,
+          y2: near.cy + uy * clip,
+          width: r.width,
+        }
+      );
     }
 
-    // HQ radius check unless frontline placement is allowed
-    const hq = this.buildings.find((b) => b.team === team && b.kind === 'hq');
-    if (hq && spec.buildRadiusFromHQ && !spec.allowsFrontlinePlacement) {
-      if (Math.hypot(x - hq.x, y - hq.y) > spec.buildRadiusFromHQ) {
-        return {
-          kind,
-          x,
-          y,
-          valid: false,
-          reason: `Fora do raio do Centro de Comando (${spec.buildRadiusFromHQ}m)`,
-        };
-      }
-    }
-
-    // Frontline placement still requires friendly unit/building vision
-    if (spec.allowsFrontlinePlacement && team === 'player') {
-      const col = Math.floor(x / FOG_CELL);
-      const row = Math.floor(y / FOG_CELL);
-      const idx = row * FOG_COLS + col;
-      if (this.fogPlayer[idx] === 0) {
-        return { kind, x, y, valid: false, reason: 'Setor sob névoa de guerra não explorada' };
-      }
-    }
-
-    // Collision with existing buildings
+    // Collision with existing buildings (named, with footprint highlighted)
     for (const b of this.buildings) {
-      if (
-        Math.abs(x - b.x) < (spec.width + b.width) * 0.5 + 18 &&
-        Math.abs(y - b.y) < (spec.height + b.height) * 0.5 + 18
-      ) {
-        return { kind, x, y, valid: false, reason: 'Área ocupada por outra instalação' };
+      const dx = Math.abs(x - b.x);
+      const dy = Math.abs(y - b.y);
+      if (dx < (spec.width + b.width) * 0.5 + clearance && dy < (spec.height + b.height) * 0.5 + clearance) {
+        const name = BUILDING_SPECS[b.kind].name;
+        const label = b.team === team ? name : `${name} (${b.team === 'rebel' ? 'rebelde' : 'inimigo'})`;
+        const footprintOverlap =
+          dx < (spec.width + b.width) * 0.5 && dy < (spec.height + b.height) * 0.5;
+        return fail(
+          footprintOverlap ? `Bloqueado: ${label}` : `Folga de segurança: ${label}`,
+          { label, x: b.x, y: b.y, width: b.width, height: b.height }
+        );
       }
     }
 
-    // Collision with urban buildings
+    // Collision with urban buildings. A ruin only blocks its rubble core
+    // (62% of the footprint) instead of the whole invisible old footprint.
+    const urbanNames: Record<string, string> = {
+      casa: 'Casa',
+      apartamento: 'Apartamento',
+      mercado: 'Mercado',
+      escola: 'Escola',
+      posto_saude: 'Posto de saúde',
+      igreja: 'Igreja',
+      praca: 'Praça',
+    };
     for (const ub of this.urbanBuildings) {
-      if (
-        Math.abs(x - ub.x) < (spec.width + ub.width) * 0.5 + 12 &&
-        Math.abs(y - ub.y) < (spec.height + ub.height) * 0.5 + 12
-      ) {
-        return { kind, x, y, valid: false, reason: 'Área ocupada por edificação urbana' };
+      const ruin = ub.damageState === 'ruina';
+      const bw = ruin ? ub.width * 0.62 : ub.width;
+      const bh = ruin ? ub.height * 0.62 : ub.height;
+      const dx = Math.abs(x - ub.x);
+      const dy = Math.abs(y - ub.y);
+      if (dx < (spec.width + bw) * 0.5 + clearance && dy < (spec.height + bh) * 0.5 + clearance) {
+        const base = urbanNames[ub.kind] ?? 'Edificação urbana';
+        const label = ruin ? `Ruína: ${base.toLowerCase()}` : base;
+        const footprintOverlap = dx < (spec.width + bw) * 0.5 && dy < (spec.height + bh) * 0.5;
+        return fail(
+          footprintOverlap ? `Bloqueado: ${label}` : `Folga de segurança: ${label}`,
+          { label, x: ub.x, y: ub.y, width: bw, height: bh }
+        );
       }
     }
 
@@ -579,12 +601,65 @@ export class RTSGameEngine {
       for (const seg of this.trenchSegments) {
         const info = this.pointToSegmentInfo(x, y, seg.x1, seg.y1, seg.x2, seg.y2);
         if (info.dist < Math.max(spec.width, spec.height) * 0.45 + 14) {
-          return { kind, x, y, valid: false, reason: 'Local ocupado por linha de trincheira' };
+          return fail('Bloqueado: linha de trincheira', null, {
+            label: 'Trincheira',
+            x1: seg.x1,
+            y1: seg.y1,
+            x2: seg.x2,
+            y2: seg.y2,
+            width: 24,
+          });
         }
       }
     }
 
-    return { kind, x, y, valid: true, reason: null };
+    // Zone rules (ghost draws the zone circle for these)
+    const cityZone = this.cityZones[team];
+    const distToCity = Math.hypot(x - cityZone.x, y - cityZone.y);
+    if (spec.cityOnly && distToCity > cityZone.radius) {
+      return fail(
+        `${spec.name} só dentro da mini-cidade amiga (${cityZone.radius}m)`
+      );
+    }
+    if (kind === 'base_avancada' && distToCity < cityZone.radius - 40) {
+      return fail('Mini Base Avançada deve ficar fora da cidade amiga');
+    }
+    const hq = this.buildings.find((b) => b.team === team && b.kind === 'hq');
+    if (hq && spec.buildRadiusFromHQ && !spec.allowsFrontlinePlacement) {
+      if (Math.hypot(x - hq.x, y - hq.y) > spec.buildRadiusFromHQ) {
+        return fail(`Fora do raio do Centro de Comando (${spec.buildRadiusFromHQ}m)`);
+      }
+    }
+
+    // Fog: explored ground or around your own base/FOB/troops (item 5)
+    if (spec.allowsFrontlinePlacement && team === 'player') {
+      if (!this.isExploredOrNearFriendlyBase(team, x, y)) {
+        return fail('Névoa não explorada — avance tropas ou construa perto da base/FOB');
+      }
+    }
+
+    // Economy / progression last: the spot itself is fine, say what is missing
+    if (spec.maxCount) {
+      const existing = this.buildings.filter((b) => b.team === team && b.kind === kind).length;
+      if (existing >= spec.maxCount) {
+        return fail(`Limite atingido (${spec.maxCount}/${spec.maxCount})`);
+      }
+    }
+    if (spec.requires) {
+      for (const req of spec.requires) {
+        const hasCompleted = this.buildings.some(
+          (b) => b.team === team && b.kind === req && b.progress >= 100
+        );
+        if (!hasCompleted) {
+          return fail(`Pré-requisito: ${BUILDING_SPECS[req].name}`);
+        }
+      }
+    }
+    if (econ.supply < spec.costSupply || econ.food < spec.costFood) {
+      return fail(`Recursos insuficientes (${spec.costSupply} Sup / ${spec.costFood} Alim)`);
+    }
+
+    return { kind, x, y, valid: true, reason: null, clearance, obstacle: null, obstacleSegment: null };
   }
 
   public placeBuilding(team: 'player' | 'enemy', kind: BuildingKind, x: number, y: number): boolean {
@@ -712,13 +787,13 @@ export class RTSGameEngine {
       for (const b of this.buildings) {
         if (b.kind === 'trincheira') continue;
         if (Math.abs(sx - b.x) <= b.width * 0.5 + 10 && Math.abs(sy - b.y) <= b.height * 0.5 + 10) {
-          return { x1, y1, x2, y2, cost, valid: false, reason: 'Bloqueado por construção existente', snappedBuildingIds };
+          return { x1, y1, x2, y2, cost, valid: false, reason: `Bloqueado: ${BUILDING_SPECS[b.kind].name}`, snappedBuildingIds };
         }
       }
       for (const ub of this.urbanBuildings) {
         if (ub.kind === 'praca') continue;
         if (Math.abs(sx - ub.x) <= ub.width * 0.5 + 8 && Math.abs(sy - ub.y) <= ub.height * 0.5 + 8) {
-          return { x1, y1, x2, y2, cost, valid: false, reason: 'Bloqueado por edificação urbana', snappedBuildingIds };
+          return { x1, y1, x2, y2, cost, valid: false, reason: ub.damageState === 'ruina' ? 'Bloqueado: ruína urbana' : 'Bloqueado: edificação urbana', snappedBuildingIds };
         }
       }
     }
@@ -726,10 +801,8 @@ export class RTSGameEngine {
     if (team === 'player') {
       const midX = (x1 + x2) * 0.5;
       const midY = (y1 + y2) * 0.5;
-      const col = Math.max(0, Math.min(FOG_COLS - 1, Math.floor(midX / FOG_CELL)));
-      const row = Math.max(0, Math.min(FOG_ROWS - 1, Math.floor(midY / FOG_CELL)));
-      if (this.fogPlayer[row * FOG_COLS + col] === 0) {
-        return { x1, y1, x2, y2, cost, valid: false, reason: 'Setor sob névoa de guerra', snappedBuildingIds };
+      if (!this.isExploredOrNearFriendlyBase(team, midX, midY)) {
+        return { x1, y1, x2, y2, cost, valid: false, reason: 'Névoa não explorada — avance tropas ou cave perto da base/FOB', snappedBuildingIds };
       }
     }
 

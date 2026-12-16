@@ -14,32 +14,37 @@ export const RIVER_BASE_X = 1650; // River runs between West city and Central Ne
 export const RIVER_WIDTH = 145;
 
 export const BRIDGES = [
-  { x: 1650, y: 780, width: 220, height: 110 },
-  { x: 1650, y: 1920, width: 220, height: 110 },
+  { x: 1650, y: 780, width: 220, height: 78 },
+  { x: 1650, y: 1920, width: 220, height: 78 },
 ];
 
+// Item 6 (playtest): roads narrowed so an avenue (54-58) reads narrower
+// than a house block (66+) and a dirt track (36) fits one vehicle. Width is
+// the single source of truth: rendering, roadSurfaceAt (mud speed),
+// isOnRoad (placement/mapGen margins) all read it, so visual and logical
+// widths stay coherent. No road pathfinding exists to retune.
 export const MAIN_ROADS: Array<{ x1: number; y1: number; x2: number; y2: number; width: number; paved: boolean }> = [
   // West base to North bridge to Center City to East base
-  { x1: 420, y1: 1400, x2: 960, y2: 780, width: 82, paved: true },
-  { x1: 960, y1: 780, x2: 2400, y2: 780, width: 82, paved: true },
-  { x1: 2400, y1: 780, x2: 3920, y2: 1400, width: 82, paved: true },
+  { x1: 420, y1: 1400, x2: 960, y2: 780, width: 54, paved: true },
+  { x1: 960, y1: 780, x2: 2400, y2: 780, width: 54, paved: true },
+  { x1: 2400, y1: 780, x2: 3920, y2: 1400, width: 54, paved: true },
   // West base to South bridge to Center City to East base
-  { x1: 420, y1: 1400, x2: 960, y2: 1920, width: 82, paved: true },
-  { x1: 960, y1: 1920, x2: 2400, y2: 1920, width: 82, paved: true },
-  { x1: 2400, y1: 1920, x2: 3920, y2: 1400, width: 82, paved: true },
+  { x1: 420, y1: 1400, x2: 960, y2: 1920, width: 54, paved: true },
+  { x1: 960, y1: 1920, x2: 2400, y2: 1920, width: 54, paved: true },
+  { x1: 2400, y1: 1920, x2: 3920, y2: 1400, width: 54, paved: true },
   // West & East starting mini-city cross streets
-  { x1: 240, y1: 1120, x2: 860, y2: 1120, width: 58, paved: true },
-  { x1: 240, y1: 1680, x2: 860, y2: 1680, width: 58, paved: true },
-  { x1: 3900, y1: 1120, x2: 4520, y2: 1120, width: 58, paved: true },
-  { x1: 3900, y1: 1680, x2: 4520, y2: 1680, width: 58, paved: true },
+  { x1: 240, y1: 1120, x2: 860, y2: 1120, width: 42, paved: true },
+  { x1: 240, y1: 1680, x2: 860, y2: 1680, width: 42, paved: true },
+  { x1: 3900, y1: 1120, x2: 4520, y2: 1120, width: 42, paved: true },
+  { x1: 3900, y1: 1680, x2: 4520, y2: 1680, width: 42, paved: true },
   // Central Avenue North-South through Neutral City (A -> B -> C)
-  { x1: 2400, y1: 540, x2: 2400, y2: 2260, width: 86, paved: true },
+  { x1: 2400, y1: 540, x2: 2400, y2: 2260, width: 58, paved: true },
   // Cross avenue through B
-  { x1: 1960, y1: 1400, x2: 3200, y2: 1400, width: 76, paved: true },
+  { x1: 1960, y1: 1400, x2: 3200, y2: 1400, width: 52, paved: true },
   // Dirt roads to farms
-  { x1: 520, y1: 1400, x2: 780, y2: 430, width: 54, paved: false },
-  { x1: 4240, y1: 1400, x2: 3960, y2: 2340, width: 54, paved: false },
-  { x1: 2400, y1: 2260, x2: 2400, y2: 2510, width: 54, paved: false },
+  { x1: 520, y1: 1400, x2: 780, y2: 430, width: 36, paved: false },
+  { x1: 4240, y1: 1400, x2: 3960, y2: 2340, width: 36, paved: false },
+  { x1: 2400, y1: 2260, x2: 2400, y2: 2510, width: 36, paved: false },
 ];
 
 export function getRiverCenterX(y: number): number {
@@ -79,6 +84,28 @@ export function isOnRoad(x: number, y: number, extraMargin = 0): boolean {
     }
   }
   return false;
+}
+
+/** Closest road segment to a point, with the closest point on it. Used by
+ *  placement validation to name/highlight the exact road blocking a build. */
+export function nearestRoad(
+  x: number,
+  y: number
+): { road: (typeof MAIN_ROADS)[number]; dist: number; cx: number; cy: number } {
+  let best: { road: (typeof MAIN_ROADS)[number]; dist: number; cx: number; cy: number } | null =
+    null;
+  for (const r of MAIN_ROADS) {
+    const dx = r.x2 - r.x1;
+    const dy = r.y2 - r.y1;
+    const lenSq = dx * dx + dy * dy;
+    const t =
+      lenSq === 0 ? 0 : Math.max(0, Math.min(1, ((x - r.x1) * dx + (y - r.y1) * dy) / lenSq));
+    const cx = r.x1 + t * dx;
+    const cy = r.y1 + t * dy;
+    const dist = Math.hypot(x - cx, y - cy);
+    if (!best || dist < best.dist) best = { road: r, dist, cx, cy };
+  }
+  return best!;
 }
 
 /** Surface under a point for rain/mud movement: paved holds up, dirt turns

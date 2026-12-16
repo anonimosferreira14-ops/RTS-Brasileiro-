@@ -743,7 +743,7 @@ export class RTSRenderer {
         const t = (k + rand()) / Math.max(1, steps);
         const side = rand() < 0.5 ? 1 : -1;
         const off = (r.width * 0.5 + 12 + rand() * 26) * side;
-        mudPuddle(r.x1 + dx * t + nx * off, r.y1 + dy * t + ny * off, Math.atan2(dy, dx), 22 + rand() * 30, mudSeed += 13);
+        mudPuddle(r.x1 + dx * t + nx * off, r.y1 + dy * t + ny * off, Math.atan2(dy, dx), 13 + rand() * 17, mudSeed += 13);
       }
     }
     for (let y = 120; y < WORLD_HEIGHT - 80; y += 150) {
@@ -753,7 +753,7 @@ export class RTSRenderer {
         getRiverCenterX(y) + side * (RIVER_WIDTH * 0.5 + 24 + rand() * 30),
         y + rand() * 60,
         Math.PI / 2 + (rand() - 0.5) * 0.5,
-        24 + rand() * 30,
+        14 + rand() * 17,
         mudSeed += 13
       );
     }
@@ -818,23 +818,23 @@ export class RTSRenderer {
 
       // Embankment cast shadow, two soft steps toward the SE
       ctx.strokeStyle = 'rgba(12, 11, 8, 0.2)';
-      ctx.lineWidth = r.width + 30;
+      ctx.lineWidth = r.width + 20;
       roadLine(0, 13, 16);
       ctx.strokeStyle = 'rgba(12, 11, 8, 0.24)';
-      ctx.lineWidth = r.width + 24;
+      ctx.lineWidth = r.width + 15;
       roadLine(0, 7, 9);
 
       // Gravel/dirt shoulder (the raised bed's skirt)
       ctx.strokeStyle = r.paved ? '#5c574d' : '#5e432d';
-      ctx.lineWidth = r.width + 18;
+      ctx.lineWidth = r.width + 11;
       roadLine(0);
       // Shaded SE slope + sunlit NW lip of the shoulder
       ctx.strokeStyle = 'rgba(16, 14, 10, 0.42)';
       ctx.lineWidth = 5;
-      roadLine(seSign * (r.width * 0.5 + 7));
+      roadLine(seSign * (r.width * 0.5 + 4));
       ctx.strokeStyle = 'rgba(216, 188, 130, 0.4)';
       ctx.lineWidth = 3;
-      roadLine(-seSign * (r.width * 0.5 + 7));
+      roadLine(-seSign * (r.width * 0.5 + 4));
 
       // Road bed + lighter crown where traffic polishes the centre
       ctx.strokeStyle = r.paved ? '#414446' : '#734d32';
@@ -847,7 +847,7 @@ export class RTSRenderer {
       const trackOff = r.width * 0.22;
       // Twin wheel ruts with a polished inner edge
       ctx.strokeStyle = r.paved ? 'rgba(24, 26, 28, 0.36)' : 'rgba(46, 27, 16, 0.56)';
-      ctx.lineWidth = r.paved ? 7 : 9;
+      ctx.lineWidth = r.paved ? 5 : 6;
       for (const side of [-1, 1]) roadLine(trackOff * side);
       ctx.strokeStyle = r.paved ? 'rgba(168, 170, 164, 0.14)' : 'rgba(190, 152, 106, 0.22)';
       ctx.lineWidth = 2;
@@ -962,8 +962,8 @@ export class RTSRenderer {
       ctx.fillRect(deckX, deckY, b.width, deckH);
       // Wheel-polished lanes + expansion joints
       ctx.fillStyle = 'rgba(28, 30, 30, 0.3)';
-      ctx.fillRect(deckX, b.y - 26, b.width, 13);
-      ctx.fillRect(deckX, b.y + 13, b.width, 13);
+      ctx.fillRect(deckX, b.y - 18, b.width, 9);
+      ctx.fillRect(deckX, b.y + 9, b.width, 9);
       ctx.strokeStyle = 'rgba(28, 30, 32, 0.45)';
       ctx.lineWidth = 2;
       for (let jx = cx - b.width * 0.4; jx <= cx + b.width * 0.4; jx += 44) {
@@ -1595,6 +1595,9 @@ export class RTSRenderer {
     ctx.save();
     ctx.translate(x, y);
     ctx.rotate(rotation);
+    // Item 6: car was 28x16, smaller than a soldier (~50 tall). Now ~44x22
+    // so it reads as a car next to infantry; the wreck shares this scale.
+    ctx.scale(1.58, 1.38);
     // Long SE cast shadow in world space, whatever the parked heading
     this.castShadowRect(ctx, -14, -8, 28, 16, 9, rotation, 0.44);
 
@@ -1930,6 +1933,7 @@ export class RTSRenderer {
     ctx.save();
     ctx.translate(x, y);
     ctx.rotate(angle);
+    ctx.scale(1.24, 1.24); // item 6: ~58 long, above car/infantry scale
     this.castShadowRect(ctx, -23, -12, 47, 24, 12, angle, 0.45);
     // Dust / mud behind the wheels by soil wetness
     if (env.moving) {
@@ -2084,7 +2088,7 @@ export class RTSRenderer {
       this.drawDamageSmokeFire(ctx, env.time, Math.floor(x * 0.7 + y * 1.3), (0.62 - hpRatio) / 0.62, 0.9, detail);
       ctx.restore();
     }
-    if (hp < maxHp) this.drawMiniBar(ctx, x, y - 20, 32, hpRatio, '#d4af45');
+    if (hp < maxHp) this.drawMiniBar(ctx, x, y - 24, 36, hpRatio, '#d4af45');
   }
 
 
@@ -4603,7 +4607,7 @@ export class RTSRenderer {
     for (const sol of ordered) {
       if (sol.state === 'dead') continue;
       const pal = this.soldierPalette(sq, sol);
-      const scale = sol.heightScale * 1.72;
+      const scale = sol.heightScale * 1.38; // item 6: ~41 tall, under vehicle length
       const widthScale = 0.94 + this.hash01(sol.id * 13 + 1) * 0.12;
       const isSurrendered = sq.surrendered || sol.action === 'surrendered';
       const isRunning = sol.action === 'running';
@@ -6511,7 +6515,7 @@ export class RTSRenderer {
     ctx.translate(wreck.x, wreck.y);
     // Scorched earth under the hull
     ctx.fillStyle = 'rgba(22, 18, 14, 0.55)';
-    this.blobPath(ctx, 3, 4, len * 0.62, wid * 0.78, wreck.id * 17 + 3, 0.4);
+    this.blobPath(ctx, 3, 4, len * 0.54, wid * 0.62, wreck.id * 17 + 3, 0.4);
     ctx.fill();
     ctx.rotate(wreck.angle + Math.sin(wreck.id * 3.7) * 0.06);
     this.castShadowRect(ctx, -len * 0.5, -wid * 0.5, len, wid, 9, wreck.angle, 0.4);
@@ -6548,7 +6552,7 @@ export class RTSRenderer {
       ctx.drawImage(turret.canvas, -turret.ox, -turret.oy, turret.canvas.width / 2, turret.canvas.height / 2);
       ctx.fillStyle = 'rgba(16, 13, 10, 0.6)';
       ctx.beginPath();
-      ctx.ellipse(0, 0, 15, 11, 0, 0, Math.PI * 2);
+      ctx.ellipse(0, 0, wid * 0.4, wid * 0.3, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     }
@@ -6558,7 +6562,7 @@ export class RTSRenderer {
     ctx.save();
     ctx.globalAlpha = fade;
     ctx.translate(wreck.x, wreck.y - 4);
-    this.drawDamageSmokeFire(ctx, time, wreck.id * 149 + 11, intensity, 1.15, this.currentZoom >= 0.42);
+    this.drawDamageSmokeFire(ctx, time, wreck.id * 149 + 11, intensity, 0.95, this.currentZoom >= 0.42);
     ctx.restore();
   }
 
@@ -7873,7 +7877,7 @@ export class RTSRenderer {
 
     ctx.save();
     ctx.translate(c.x, c.y);
-    ctx.scale(1.58, 1.58);
+    ctx.scale(1.28, 1.28); // item 6: civilian at the new soldier scale
 
     // Cast shadow SE, same sun as the soldiers
     ctx.fillStyle = 'rgba(10, 11, 8, 0.38)';
@@ -8474,23 +8478,31 @@ export class RTSRenderer {
     const label = preview.valid
       ? `Trincheira · ${preview.cost} Sup${preview.snappedBuildingIds.length ? ' (Conectada)' : ''}`
       : preview.reason || 'Traçado inválido';
-    ctx.font = '600 11px "Plus Jakarta Sans", sans-serif';
-    const tw = ctx.measureText(label).width + 16;
+    // Screen-constant label: world-sized text was unreadable at tactical zoom
+    const fs = Math.max(11, Math.min(34, 13 / Math.max(0.32, this.currentZoom)));
+    ctx.font = `600 ${fs}px "Plus Jakarta Sans", sans-serif`;
+    const tw = ctx.measureText(label).width + fs * 1.4;
+    const th = fs * 1.7;
     ctx.fillStyle = preview.valid ? 'rgba(22, 28, 20, 0.92)' : 'rgba(98, 28, 24, 0.94)';
-    ctx.fillRect(mx - tw * 0.5, my - 26, tw, 20);
+    ctx.fillRect(mx - tw * 0.5, my - th - 12, tw, th);
     ctx.strokeStyle = preview.valid ? '#a2b57e' : '#d48d86';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(mx - tw * 0.5, my - 26, tw, 20);
+    ctx.lineWidth = Math.max(1, fs / 11);
+    ctx.strokeRect(mx - tw * 0.5, my - th - 12, tw, th);
     ctx.fillStyle = '#f3f1e8';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(label, mx, my - 16);
+    ctx.fillText(label, mx, my - th * 0.5 - 12);
     ctx.restore();
   }
 
   private drawPlacementGhost(ctx: CanvasRenderingContext2D, placement: PlacementState, engine: RTSGameEngine) {
     const spec = BUILDING_SPECS[placement.kind];
     const cityZone = engine.cityZones.player;
+    // Screen-constant label metrics (item 5): the old 12px world text was
+    // ~4px on screen at minimum zoom, so the block reason was unreadable.
+    const fs = Math.max(11, Math.min(34, 13 / Math.max(0.32, this.currentZoom)));
+    const lw = Math.max(1.2, fs / 9);
+
     if (spec.cityOnly || placement.kind === 'base_avancada') {
       ctx.save();
       ctx.strokeStyle =
@@ -8507,9 +8519,26 @@ export class RTSRenderer {
       );
       ctx.stroke();
       ctx.restore();
+    } else if (spec.allowsFrontlinePlacement) {
+      // Where fog does NOT block: city zone + ring around friendly
+      // buildings (base/FOB), matching isExploredOrNearFriendlyBase.
+      ctx.save();
+      ctx.strokeStyle = 'rgba(164, 192, 128, 0.28)';
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([10, 8]);
+      ctx.beginPath();
+      ctx.arc(cityZone.x, cityZone.y, cityZone.radius + 40, 0, Math.PI * 2);
+      ctx.stroke();
+      for (const b of engine.buildings) {
+        if (b.team !== 'player') continue;
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, Math.max(300, b.sightRange + 70), 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
     } else {
       const hq = engine.buildings.find((b) => b.team === 'player' && b.kind === 'hq');
-      if (hq && spec.buildRadiusFromHQ && !spec.allowsFrontlinePlacement) {
+      if (hq && spec.buildRadiusFromHQ) {
         ctx.save();
         ctx.strokeStyle = 'rgba(204, 172, 84, 0.35)';
         ctx.lineWidth = 1.8;
@@ -8521,30 +8550,105 @@ export class RTSRenderer {
       }
     }
 
+    // Blocking obstacle highlighted in place, with its name on it (item 5)
+    const tag = (label: string, tx: number, ty: number) => {
+      ctx.save();
+      ctx.font = `700 ${fs * 0.92}px "Plus Jakarta Sans", sans-serif`;
+      const tw = ctx.measureText(label).width + fs * 1.2;
+      const th = fs * 1.55;
+      ctx.fillStyle = 'rgba(98, 28, 24, 0.95)';
+      ctx.fillRect(tx - tw * 0.5, ty - th * 0.5, tw, th);
+      ctx.strokeStyle = '#e0a49e';
+      ctx.lineWidth = lw;
+      ctx.strokeRect(tx - tw * 0.5, ty - th * 0.5, tw, th);
+      ctx.fillStyle = '#f7ece8';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, tx, ty + 1);
+      ctx.restore();
+    };
+    if (placement.obstacleSegment) {
+      const seg = placement.obstacleSegment;
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = 'rgba(190, 64, 52, 0.4)';
+      ctx.lineWidth = seg.width;
+      ctx.beginPath();
+      ctx.moveTo(seg.x1, seg.y1);
+      ctx.lineTo(seg.x2, seg.y2);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(224, 120, 108, 0.9)';
+      ctx.lineWidth = lw;
+      ctx.setLineDash([fs * 0.7, fs * 0.5]);
+      ctx.beginPath();
+      ctx.moveTo(seg.x1, seg.y1);
+      ctx.lineTo(seg.x2, seg.y2);
+      ctx.stroke();
+      ctx.restore();
+      tag(seg.label, (seg.x1 + seg.x2) * 0.5, (seg.y1 + seg.y2) * 0.5);
+    }
+    if (placement.obstacle) {
+      const ob = placement.obstacle;
+      ctx.save();
+      ctx.fillStyle = 'rgba(190, 64, 52, 0.34)';
+      ctx.fillRect(ob.x - ob.width * 0.5, ob.y - ob.height * 0.5, ob.width, ob.height);
+      ctx.strokeStyle = '#e0786c';
+      ctx.lineWidth = lw * 1.4;
+      ctx.setLineDash([fs * 0.7, fs * 0.45]);
+      ctx.strokeRect(ob.x - ob.width * 0.5, ob.y - ob.height * 0.5, ob.width, ob.height);
+      ctx.restore();
+      tag(ob.label, ob.x, ob.y - ob.height * 0.5 - fs * 1.1);
+    }
+
     ctx.save();
     ctx.translate(placement.x, placement.y);
+    // Clearance ring dashed: the margin that must stay free, now visible
+    const cl = placement.clearance;
+    ctx.strokeStyle = placement.valid ? 'rgba(184, 196, 148, 0.75)' : 'rgba(224, 120, 108, 0.95)';
+    ctx.lineWidth = lw;
+    ctx.setLineDash([fs * 0.55, fs * 0.4]);
+    ctx.strokeRect(
+      -spec.width * 0.5 - cl,
+      -spec.height * 0.5 - cl,
+      spec.width + cl * 2,
+      spec.height + cl * 2
+    );
+    ctx.setLineDash([]);
     // Desaturated khaki-olive for valid placement, muted terracotta for invalid (zero neon)
     ctx.fillStyle = placement.valid ? 'rgba(156, 172, 118, 0.26)' : 'rgba(156, 62, 54, 0.28)';
     ctx.strokeStyle = placement.valid ? '#b8c494' : '#c7645c';
     ctx.lineWidth = 2.0;
     ctx.fillRect(-spec.width * 0.5, -spec.height * 0.5, spec.width, spec.height);
     ctx.strokeRect(-spec.width * 0.5, -spec.height * 0.5, spec.width, spec.height);
+    if (!placement.valid) {
+      // X across the footprint so invalid reads even without the label
+      ctx.strokeStyle = 'rgba(224, 120, 108, 0.85)';
+      ctx.lineWidth = lw * 1.3;
+      ctx.beginPath();
+      ctx.moveTo(-spec.width * 0.5, -spec.height * 0.5);
+      ctx.lineTo(spec.width * 0.5, spec.height * 0.5);
+      ctx.moveTo(spec.width * 0.5, -spec.height * 0.5);
+      ctx.lineTo(-spec.width * 0.5, spec.height * 0.5);
+      ctx.stroke();
+    }
 
     ctx.fillStyle = '#cfb158';
     ctx.fillRect(spec.width * 0.5 + 1, -7, 6, 14);
 
     if (!placement.valid && placement.reason) {
-      ctx.font = '600 12px "Plus Jakarta Sans", sans-serif';
-      const tw = ctx.measureText(placement.reason).width + 18;
-      ctx.fillStyle = 'rgba(98, 28, 24, 0.94)';
-      ctx.fillRect(-tw * 0.5, -spec.height * 0.5 - 32, tw, 22);
+      ctx.font = `600 ${fs}px "Plus Jakarta Sans", sans-serif`;
+      const tw = ctx.measureText(placement.reason).width + fs * 1.4;
+      const th = fs * 1.7;
+      const ty = -spec.height * 0.5 - cl - th - fs * 0.5;
+      ctx.fillStyle = 'rgba(98, 28, 24, 0.95)';
+      ctx.fillRect(-tw * 0.5, ty, tw, th);
       ctx.strokeStyle = '#d48d86';
-      ctx.lineWidth = 1;
-      ctx.strokeRect(-tw * 0.5, -spec.height * 0.5 - 32, tw, 22);
+      ctx.lineWidth = lw;
+      ctx.strokeRect(-tw * 0.5, ty, tw, th);
       ctx.fillStyle = '#f5ebe6';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(placement.reason, 0, -spec.height * 0.5 - 21);
+      ctx.fillText(placement.reason, 0, ty + th * 0.5 + 1);
     }
 
     ctx.restore();
@@ -8561,7 +8665,7 @@ export class RTSRenderer {
     visY1: number
   ) {
     const w = engine.groundWetness;
-    const cell = 185;
+    const cell = 150;
     const gx0 = Math.floor(visX0 / cell);
     const gy0 = Math.floor(visY0 / cell);
     const gx1 = Math.floor(visX1 / cell);
@@ -8572,7 +8676,7 @@ export class RTSRenderer {
         if (this.hash01(seed) > 0.16 + 0.5 * w) continue;
         const px = (gx + 0.2 + this.hash01(seed + 1) * 0.6) * cell;
         const py = (gy + 0.2 + this.hash01(seed + 2) * 0.6) * cell;
-        const rx = (16 + this.hash01(seed + 3) * 30) * (0.55 + 0.65 * w);
+        const rx = (9 + this.hash01(seed + 3) * 17) * (0.55 + 0.55 * w);
         const ry = rx * (0.34 + this.hash01(seed + 4) * 0.16);
         ctx.fillStyle = `rgba(42, 36, 26, ${0.18 + 0.24 * w})`;
         ctx.beginPath();

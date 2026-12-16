@@ -588,6 +588,22 @@ export interface PlacementState {
   y: number;
   valid: boolean;
   reason: string | null;
+  /** Safety margin (world units) required around the footprint. The ghost
+   *  draws it dashed so the formerly invisible blocking ring is visible. */
+  clearance: number;
+  /** Physical obstacle blocking the spot (building / urban footprint / river),
+   *  highlighted by the ghost with its label. Null when not obstacle-blocked. */
+  obstacle: { label: string; x: number; y: number; width: number; height: number } | null;
+  /** Linear obstacle blocking the spot (road / trench), clipped near the
+   *  cursor and highlighted by the ghost. Null when not segment-blocked. */
+  obstacleSegment: {
+    label: string;
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+    width: number;
+  } | null;
 }
 
 export interface TrenchDrawPreview {
