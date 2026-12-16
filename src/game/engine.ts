@@ -17,6 +17,7 @@ import {
   isOnBridge,
   isOnRoad,
   isPointInRiver,
+  roadSurfaceAt,
   WORLD_HEIGHT,
   WORLD_WIDTH,
 } from './mapGen';
@@ -102,6 +103,17 @@ export class RTSGameEngine {
   public fogEnemy: Uint8Array;
   private fogTick = 0;
 
+  // --- Round G: weather with consequences ---------------------------------
+  // config.weather picks the regime ('limpo' never rains); inside 'chuva'
+  // the rain breathes in phases (forte -> trégua -> garoa -> forte...) so
+  // trenches flood, then get a real window to drain. Both sides suffer the
+  // same numbers; nothing here reads the player's side.
+  public rainIntensity = 0; // 0..1 current rain (smoothed toward the phase target)
+  public groundWetness = 0; // 0..1 soaked soil / mud (lags the rain, dries slowly)
+  private rainTarget = 0;
+  private rainPhaseTimer = 0;
+  private rainPhase: 'forte' | 'tregua' | 'garoa' = 'forte';
+
   public airCooldowns: Record<'player' | 'enemy', Record<string, number>> = {
     player: {},
     enemy: {},
@@ -153,6 +165,13 @@ export class RTSGameEngine {
 
   constructor(config: GameConfig) {
     this.config = config;
+    if (config.weather === 'chuva') {
+      this.rainIntensity = 0.75;
+      this.rainTarget = 0.85;
+      this.rainPhase = 'forte';
+      this.rainPhaseTimer = 170; // first downpour: trenches dug early start filling
+      this.groundWetness = 0.25; // ground already damp when the match opens
+    }
     this.fogPlayer = new Uint8Array(FOG_COLS * FOG_ROWS);
     this.fogEnemy = new Uint8Array(FOG_COLS * FOG_ROWS);
 
@@ -383,6 +402,9 @@ export class RTSGameEngine {
       workTimer: 0,
       fireCooldown: 0,
       selected: false,
+      flood: kind === 'trincheira' ? 0 : undefined,
+      floodWarned: false,
+      drainingWorkers: 0,
       fobSupply:
         kind === 'base_avancada'
           ? {
@@ -753,6 +775,9 @@ export class RTSGameEngine {
       maxHp: 680,
       activeWorkers: 0,
       underFirePaused: false,
+      flood: 0,
+      floodWarned: false,
+      drainingWorkers: 0,
       connectedBuildingIds: [...check.snappedBuildingIds],
     };
     this.trenchSegments.push(seg);
@@ -805,6 +830,19 @@ export class RTSGameEngine {
     sq.targetY = b.y;
     sq.isRetreating = false;
     sq.speechText = 'Construindo obra!';
+    sq.speechTimer = 2.0;
+  }
+
+  public assignSquadToDrain(sq: Squad, seg: TrenchSegment) {
+    if (sq.garrisonId !== null) this.ungarrisonSquad(sq);
+    sq.order = 'drain';
+    sq.targetTrenchId = seg.id;
+    sq.targetBuildingId = null;
+    sq.targetVehicleId = null;
+    sq.targetX = (seg.x1 + seg.x2) * 0.5;
+    sq.targetY = (seg.y1 + seg.y2) * 0.5;
+    sq.isRetreating = false;
+    sq.speechText = 'Drenando a trincheira!';
     sq.speechTimer = 2.0;
   }
 
@@ -1184,6 +1222,8 @@ export class RTSGameEngine {
         downedTimer: 0,
         inCover: false,
         directionalCover: 0,
+        trenchFlood: 0,
+        floodExposure: 0,
         suppressed: 0,
         coverTargetX: null,
         coverTargetY: null,
@@ -1475,6 +1515,27 @@ export class RTSGameEngine {
         this.spawnPing((clickedTrench.x1 + clickedTrench.x2) * 0.5, (clickedTrench.y1 + clickedTrench.y2) * 0.5, '#d97706');
         return;
       }
+      // Flooded finished trench + engineers selected = drain order for the
+      // engineers; everyone else still mans the line.
+      if (clickedTrench.flood > 0.15 && selSquads.some((sq) => sq.kind === 'engenharia')) {
+        for (const sq of selSquads) {
+          if (sq.kind === 'engenharia') this.assignSquadToDrain(sq, clickedTrench);
+        }
+        const others = selSquads.filter((sq) => sq.kind !== 'engenharia');
+        others.forEach((sq, i) => {
+          if (sq.garrisonId !== null) this.ungarrisonSquad(sq);
+          const t = others.length <= 1 ? 0.5 : 0.16 + 0.68 * (i / (others.length - 1));
+          sq.targetX = clickedTrench.x1 + (clickedTrench.x2 - clickedTrench.x1) * t;
+          sq.targetY = clickedTrench.y1 + (clickedTrench.y2 - clickedTrench.y1) * t;
+          sq.order = 'move';
+          sq.targetTrenchId = clickedTrench.id;
+          sq.targetBuildingId = null;
+          sq.targetVehicleId = null;
+        });
+        tacticalAudio.playOrder();
+        this.spawnPing(wx, wy, '#7fa6b8');
+        return;
+      }
       selSquads.forEach((sq, i) => {
         if (sq.garrisonId !== null) this.ungarrisonSquad(sq);
         // Spread along the trench line so squads man separate stretches
@@ -1701,6 +1762,171 @@ export class RTSGameEngine {
     });
   }
 
+  /** HUD label for the current rain phase. */
+  public weatherLabel(): string {
+    if (this.config.weather !== 'chuva') return 'Limpo';
+    if (this.rainIntensity < 0.18) return 'Trégua da chuva';
+    if (this.rainIntensity < 0.6) return 'Garoa';
+    return 'Chuva forte';
+  }
+
+  /** Sight-range multiplier in rain (fog of war + spotting): -28% at full downpour. */
+  public rainVisionFactor(): number {
+    return 1 - 0.28 * this.rainIntensity;
+  }
+
+  /** Mud speed multiplier by surface. Paved roads hold up; dirt roads and
+   *  open ground bog wheeled vehicles down far more than tracked ones. */
+  public mudSpeedFactor(x: number, y: number, kind: 'infantry' | 'wheeled' | 'tracked'): number {
+    if (this.groundWetness <= 0.02) return 1;
+    const surface = roadSurfaceAt(x, y);
+    const penalty =
+      kind === 'infantry'
+        ? surface === 'paved'
+          ? 0.05
+          : surface === 'dirt'
+          ? 0.15
+          : 0.21
+        : kind === 'wheeled'
+        ? surface === 'paved'
+          ? 0.06
+          : surface === 'dirt'
+          ? 0.32
+          : 0.28
+        : surface === 'paved'
+        ? 0.03
+        : surface === 'dirt'
+        ? 0.16
+        : 0.14;
+    return 1 - penalty * this.groundWetness;
+  }
+
+  // Rain phases, soil wetness and trench flooding/drainage. Fill is slow
+  // (~2 min of downpour to the 0.55 warning, ~3.5 min to brim-full), the
+  // lull drains naturally, and engineers with a 'drain' order (or idle
+  // beside the trench) bail it out roughly 3x faster than the rain fills.
+  private updateWeatherAndFlooding(dt: number) {
+    if (this.config.weather === 'chuva') {
+      this.rainPhaseTimer -= dt;
+      if (this.rainPhaseTimer <= 0) {
+        if (this.rainPhase === 'forte') {
+          this.rainPhase = 'tregua';
+          this.rainTarget = 0.05;
+          this.rainPhaseTimer = 55 + Math.random() * 30;
+          this.notify('Chuva deu trégua — trincheiras alagadas começam a drenar.', 'info');
+        } else if (this.rainPhase === 'tregua') {
+          this.rainPhase = 'garoa';
+          this.rainTarget = 0.45;
+          this.rainPhaseTimer = 70 + Math.random() * 40;
+          this.notify('Garoa voltou. Lama e valas seguem encharcando devagar.', 'info');
+        } else {
+          this.rainPhase = 'forte';
+          this.rainTarget = 0.9 + Math.random() * 0.1;
+          this.rainPhaseTimer = 130 + Math.random() * 60;
+          this.notify('Chuva apertou de novo — trincheiras vão alagar.', 'warn');
+        }
+      }
+      // Smooth toward the phase target (~25s to swing), no instant on/off.
+      const swing = 0.04 * dt;
+      this.rainIntensity += Math.max(-swing, Math.min(swing, this.rainTarget - this.rainIntensity));
+    } else {
+      this.rainIntensity = Math.max(0, this.rainIntensity - 0.04 * dt);
+    }
+    this.groundWetness = Math.max(
+      0,
+      Math.min(1, this.groundWetness + (this.rainIntensity / 85 - (1 - this.rainIntensity) / 260) * dt)
+    );
+
+    if (this.trenchSegments.length === 0 && !this.buildings.some((b) => b.kind === 'trincheira')) return;
+
+    // Engineers able to drain right now: alive, on a drain order or idle
+    // beside the work, not pinned by suppression. Same rule for the AI.
+    const drainers: Array<{ team: TeamId; x: number; y: number }> = [];
+    for (const sq of this.squads) {
+      if (sq.surrendered || sq.embarkedVehicleId !== null || sq.garrisonId !== null) continue;
+      if (sq.order !== 'drain' && sq.order !== 'idle') continue;
+      for (const sol of sq.soldiers) {
+        if (sol.state === 'alive' && sol.role === 'engenheiro' && sol.suppressed <= 0.72) {
+          drainers.push({ team: sq.team, x: sol.x, y: sol.y });
+        }
+      }
+    }
+
+    const stepFlood = (flood: number, progress: number, engineers: number): number => {
+      const depthFactor = 0.35 + 0.65 * Math.min(1, progress / 100);
+      const fill = (this.rainIntensity * dt * depthFactor) / 150;
+      const seepage = (flood * dt) / 300;
+      const lullDrain =
+        this.rainIntensity < 0.25 ? (((0.25 - this.rainIntensity) / 0.25) * dt) / 110 : 0;
+      const engineerDrain =
+        engineers > 0 ? Math.min(0.012, 0.003 + engineers * 0.0018) * dt : 0;
+      return Math.max(0, Math.min(1, flood + fill - seepage - lullDrain - engineerDrain));
+    };
+
+    for (const seg of this.trenchSegments) {
+      const mx = (seg.x1 + seg.x2) * 0.5;
+      const my = (seg.y1 + seg.y2) * 0.5;
+      let engineers = 0;
+      for (const d of drainers) {
+        if (d.team !== seg.team) continue;
+        if (Math.hypot(d.x - mx, d.y - my) > seg.length * 0.5 + 90) continue;
+        if (this.pointToSegmentInfo(d.x, d.y, seg.x1, seg.y1, seg.x2, seg.y2).dist <= 75) engineers++;
+      }
+      seg.drainingWorkers = Math.min(8, engineers);
+      seg.flood = stepFlood(seg.flood, seg.progress, seg.drainingWorkers);
+      if (seg.team === 'player') {
+        if (seg.flood >= 0.55 && !seg.floodWarned) {
+          seg.floodWarned = true;
+          this.notify(
+            `Trincheira alagando (${Math.round(seg.flood * 100)}%) — moral e cobertura caem. Engenheiros drenam: clique direito na vala com a Engenharia.`,
+            'warn'
+          );
+          this.spawnPing(mx, my, '#7fa6b8');
+        } else if (seg.flood < 0.35) {
+          seg.floodWarned = false;
+        }
+      }
+    }
+
+    for (const b of this.buildings) {
+      if (b.kind !== 'trincheira') continue;
+      let engineers = 0;
+      for (const d of drainers) {
+        if (d.team === b.team && Math.hypot(d.x - b.x, d.y - b.y) <= Math.max(b.width, b.height) * 0.5 + 55) {
+          engineers++;
+        }
+      }
+      b.drainingWorkers = Math.min(8, engineers);
+      b.flood = stepFlood(b.flood ?? 0, b.progress, b.drainingWorkers);
+      if (b.team === 'player') {
+        if (b.flood >= 0.55 && !b.floodWarned) {
+          b.floodWarned = true;
+          this.notify(
+            `Trincheira alagando (${Math.round(b.flood * 100)}%) — deixe engenheiros ao lado dela para drenar.`,
+            'warn'
+          );
+          this.spawnPing(b.x, b.y, '#7fa6b8');
+        } else if (b.flood < 0.35) {
+          b.floodWarned = false;
+        }
+      }
+    }
+
+    // Drain order complete: stand down instead of bailing a dry ditch.
+    for (const sq of this.squads) {
+      if (sq.order !== 'drain' || sq.targetTrenchId === null) continue;
+      const seg = this.trenchSegments.find((t) => t.id === sq.targetTrenchId);
+      if (!seg || seg.flood <= 0.02) {
+        sq.order = 'idle';
+        sq.targetTrenchId = null;
+        if (seg && sq.team === 'player') {
+          sq.speechText = 'Trincheira drenada!';
+          sq.speechTimer = 2.2;
+        }
+      }
+    }
+  }
+
   // Main fixed simulation tick
   public update(rawDt: number) {
     if (this.paused || this.gameOver) return;
@@ -1711,6 +1937,7 @@ export class RTSGameEngine {
 
     this.updateEconomyAndBuildings(dt);
     this.updateFarms(dt);
+    this.updateWeatherAndFlooding(dt);
     this.updateSquads(dt);
     this.updateVehicles(dt);
     this.updateAircraft(dt);
@@ -1822,7 +2049,11 @@ export class RTSGameEngine {
 
         if (activeWorkers > 0) {
           const workerFactor = Math.min(2.4, totalWorkerWeight * 0.22);
-          const rate = (100 / Math.max(2, spec.buildTime)) * econBonus * workerFactor;
+          const rate =
+            (100 / Math.max(2, spec.buildTime)) *
+            econBonus *
+            workerFactor *
+            (b.kind === 'trincheira' ? 1 - 0.3 * (b.flood ?? 0) : 1);
           b.progress = Math.min(100, b.progress + rate * dt);
           b.hp = Math.min(b.maxHp, b.hp + (b.maxHp * 0.75 * rate * dt) / 100);
           if (b.progress >= 100) {
@@ -1898,7 +2129,7 @@ export class RTSGameEngine {
             b.fireCooldown = 0.22;
             this.fireProjectile(b.team, b.x, b.y, droneTarget.x, droneTarget.y, 12, 0, 0, 'tracer_mg', true, undefined, droneTarget.id);
           } else {
-            const target = this.findNearestGroundEnemy(b.team, b.x, b.y, 275);
+            const target = this.findNearestGroundEnemy(b.team, b.x, b.y, 275 * (1 - 0.15 * this.rainIntensity));
             if (target) {
               b.fireCooldown = 0.25;
               this.fireProjectile(b.team, b.x, b.y, target.x, target.y, 13, 3, 0, 'tracer_mg', false);
@@ -2004,7 +2235,7 @@ export class RTSGameEngine {
 
       if (activeWorkers > 0) {
         const workerFactor = Math.min(2.6, totalWorkerWeight * 0.24);
-        const rate = (100 / 14) * workerFactor;
+        const rate = (100 / 14) * workerFactor * (1 - 0.3 * seg.flood); // bailing while digging
         seg.progress = Math.min(100, seg.progress + rate * dt);
         seg.hp = Math.min(seg.maxHp, seg.hp + (seg.maxHp * 0.78 * rate * dt) / 100);
         if (seg.progress >= 100) {
@@ -2062,8 +2293,9 @@ export class RTSGameEngine {
         const dist = Math.hypot(dx, dy);
         if (dist > 28) {
           fob.truckAngle = Math.atan2(dy, dx);
-          fob.truckX += Math.cos(fob.truckAngle) * 84 * dt;
-          fob.truckY += Math.sin(fob.truckAngle) * 84 * dt;
+          const mud84 = 84 * this.mudSpeedFactor(fob.truckX, fob.truckY, 'wheeled');
+          fob.truckX += Math.cos(fob.truckAngle) * mud84 * dt;
+          fob.truckY += Math.sin(fob.truckAngle) * mud84 * dt;
         } else {
           fob.cargo = Math.min(fob.maxCargo, fob.cargo + 32 * dt);
           if (fob.cargo >= fob.maxCargo) {
@@ -2075,8 +2307,9 @@ export class RTSGameEngine {
         const dx = wp.x - fob.truckX;
         const dy = wp.y - fob.truckY;
         fob.truckAngle = Math.atan2(dy, dx);
-        fob.truckX += Math.cos(fob.truckAngle) * 90 * dt;
-        fob.truckY += Math.sin(fob.truckAngle) * 90 * dt;
+        const mud90 = 90 * this.mudSpeedFactor(fob.truckX, fob.truckY, 'wheeled');
+        fob.truckX += Math.cos(fob.truckAngle) * mud90 * dt;
+        fob.truckY += Math.sin(fob.truckAngle) * mud90 * dt;
         if (Math.hypot(b.x - fob.truckX, b.y - fob.truckY) < 58) {
           fob.fobAmmo = Math.min(fob.maxFobAmmo, fob.fobAmmo + fob.cargo);
           fob.cargo = 0;
@@ -2089,8 +2322,9 @@ export class RTSGameEngine {
         const dx = wp.x - fob.truckX;
         const dy = wp.y - fob.truckY;
         fob.truckAngle = Math.atan2(dy, dx);
-        fob.truckX += Math.cos(fob.truckAngle) * 96 * dt;
-        fob.truckY += Math.sin(fob.truckAngle) * 96 * dt;
+        const mud96 = 96 * this.mudSpeedFactor(fob.truckX, fob.truckY, 'wheeled');
+        fob.truckX += Math.cos(fob.truckAngle) * mud96 * dt;
+        fob.truckY += Math.sin(fob.truckAngle) * mud96 * dt;
         if (Math.hypot(hub.x - fob.truckX, hub.y - fob.truckY) < 52) {
           fob.truckState = 'at_city';
         }
@@ -2200,8 +2434,9 @@ export class RTSGameEngine {
         const dist = Math.hypot(dx, dy);
         if (dist > 14) {
           t.angle = Math.atan2(dy, dx);
-          t.x += Math.cos(t.angle) * 76 * dt;
-          t.y += Math.sin(t.angle) * 76 * dt;
+          const mud76 = 76 * this.mudSpeedFactor(t.x, t.y, 'wheeled');
+          t.x += Math.cos(t.angle) * mud76 * dt;
+          t.y += Math.sin(t.angle) * mud76 * dt;
         } else if (h.storedFood >= 18) {
           const load = Math.min(t.maxCargo - t.cargo, h.storedFood);
           t.cargo += load;
@@ -2216,8 +2451,9 @@ export class RTSGameEngine {
         const dy = dest.y - t.y;
         const dist = Math.hypot(dx, dy);
         t.angle = Math.atan2(dy, dx);
-        t.x += Math.cos(t.angle) * 86 * dt;
-        t.y += Math.sin(t.angle) * 86 * dt;
+        const mud86 = 86 * this.mudSpeedFactor(t.x, t.y, 'wheeled');
+        t.x += Math.cos(t.angle) * mud86 * dt;
+        t.y += Math.sin(t.angle) * mud86 * dt;
         if (Math.random() < 0.35) {
           this.particles.push({
             x: t.x - Math.cos(t.angle) * 18,
@@ -2260,8 +2496,9 @@ export class RTSGameEngine {
         const dx = dest.x - t.x;
         const dy = dest.y - t.y;
         t.angle = Math.atan2(dy, dx);
-        t.x += Math.cos(t.angle) * 94 * dt;
-        t.y += Math.sin(t.angle) * 94 * dt;
+        const mud94 = 94 * this.mudSpeedFactor(t.x, t.y, 'wheeled');
+        t.x += Math.cos(t.angle) * mud94 * dt;
+        t.y += Math.sin(t.angle) * mud94 * dt;
         if (Math.hypot(farm.x + 80 - t.x, farm.y + 65 - t.y) < 28) {
           t.state = 'at_farm';
         }
@@ -2561,6 +2798,8 @@ export class RTSGameEngine {
             sol.x = ub.x + ((wi % 3) - 1) * (ub.width * 0.25);
             sol.y = ub.y + (wi < 3 ? -ub.height * 0.16 : ub.height * 0.22);
             sol.inCover = true;
+            sol.trenchFlood = 0;
+            sol.floodExposure = Math.max(0, sol.floodExposure - dt * 0.6);
             sol.action = 'garrisoning';
             this.updateSoldierCombat(sq, sol, dt, true);
           }
@@ -2653,8 +2892,27 @@ export class RTSGameEngine {
           other.embarkedVehicleId === null &&
           Math.hypot(other.x - sq.x, other.y - sq.y) < 230
       );
+      // Flooded-trench misery: exposure builds over ~45s standing in the
+      // water, then morale drains (floored, so flooding alone never breaks
+      // or surrenders a squad — it just makes holding the line costly).
+      const floodedAlive = aliveSoldiers.filter((s) => s.trenchFlood > 0.35);
+      const floodedFrac = aliveSoldiers.length > 0 ? floodedAlive.length / aliveSoldiers.length : 0;
+      const avgFlood =
+        floodedAlive.length > 0
+          ? floodedAlive.reduce((sum, s) => sum + s.trenchFlood, 0) / floodedAlive.length
+          : 0;
       if (!nearCutFob && !enemyNear) {
-        sq.moral = Math.min(100, sq.moral + dt * (hasCmdAura ? 6.5 : 2.6));
+        const recovery = dt * (hasCmdAura ? 6.5 : 2.6) * (1 - 0.72 * floodedFrac);
+        sq.moral = Math.min(100, sq.moral + recovery);
+      }
+      if (floodedFrac >= 0.4) {
+        const exposure = Math.min(1, Math.max(...floodedAlive.map((s) => s.floodExposure)) / 45);
+        // Floor at 28 for the flood drain only — never raise morale that
+        // combat already pushed below it.
+        sq.moral = Math.max(
+          Math.min(28, sq.moral),
+          sq.moral - dt * 1.05 * avgFlood * floodedFrac * exposure
+        );
       }
 
       const veterans = aliveSoldiers.filter((s) => s.rank === 'veterano');
@@ -2670,8 +2928,17 @@ export class RTSGameEngine {
           const moralDrop =
             sol.trait === 'nervoso' ? 3.2 : sol.trait === 'calmo_sob_fogo' ? 0.5 : 1.4;
           sol.moral = Math.max(5, sol.moral - moralDrop * dt);
-        } else if (!nearCutFob) {
+        } else if (!nearCutFob && sol.trenchFlood <= 0.35) {
           sol.moral = Math.min(100, sol.moral + 2.2 * dt);
+        }
+        if (sol.trenchFlood > 0.35) {
+          const exposure = Math.min(1, sol.floodExposure / 45);
+          const traitMult =
+            sol.trait === 'veterano_trincheira' ? 0.45 : sol.trait === 'calmo_sob_fogo' ? 0.7 : sol.trait === 'nervoso' ? 1.35 : 1;
+          sol.moral = Math.max(
+            Math.min(18, sol.moral),
+            sol.moral - dt * (0.4 + 0.85 * sol.trenchFlood) * exposure * traitMult
+          );
         }
       }
 
@@ -2711,6 +2978,7 @@ export class RTSGameEngine {
       // Target coordinates for build / dig orders
       let activeWorkBuilding: Building | null = null;
       let activeDigTrench: TrenchSegment | null = null;
+      let activeDrainTrench: TrenchSegment | null = null;
       if (sq.order === 'build' && sq.targetBuildingId !== null) {
         activeWorkBuilding = this.buildings.find((b) => b.id === sq.targetBuildingId && b.progress < 100) ?? null;
         if (!activeWorkBuilding) {
@@ -2729,13 +2997,32 @@ export class RTSGameEngine {
           sq.targetX = (activeDigTrench.x1 + activeDigTrench.x2) * 0.5;
           sq.targetY = (activeDigTrench.y1 + activeDigTrench.y2) * 0.5;
         }
+      } else if (sq.order === 'drain' && sq.targetTrenchId !== null) {
+        activeDrainTrench =
+          this.trenchSegments.find((t) => t.id === sq.targetTrenchId && t.flood > 0.02) ?? null;
+        if (!activeDrainTrench) {
+          sq.order = 'idle';
+          sq.targetTrenchId = null;
+        } else {
+          sq.targetX = (activeDrainTrench.x1 + activeDrainTrench.x2) * 0.5;
+          sq.targetY = (activeDrainTrench.y1 + activeDrainTrench.y2) * 0.5;
+        }
       }
+      const activeWorkTrench = activeDigTrench ?? activeDrainTrench;
 
       // Squad center & movement
       const tpl = getSquadTemplateForFaction(sq.kind, sq.faction);
       let squadSpeed = tpl.speed;
       if (sq.isRetreating) squadSpeed *= 1.24;
-      if (this.config.weather === 'chuva') squadSpeed *= 0.92;
+      // Rain on the march + mud underfoot (surface-dependent) + wading out
+      // of a flooded trench: the squad center slows with its soldiers.
+      squadSpeed *= 1 - 0.05 * this.rainIntensity;
+      squadSpeed *= this.mudSpeedFactor(sq.x, sq.y, 'infantry');
+      if (aliveSoldiers.length > 0) {
+        const meanFlood =
+          aliveSoldiers.reduce((sum, s) => sum + s.trenchFlood, 0) / aliveSoldiers.length;
+        squadSpeed *= 1 - 0.25 * meanFlood;
+      }
 
       const waypoint = this.steerAroundRiver(sq.x, sq.y, sq.targetX, sq.targetY, false);
       const dxSq = waypoint.x - sq.x;
@@ -2766,7 +3053,7 @@ export class RTSGameEngine {
         }
       }
 
-      const stopDist = activeWorkBuilding ? Math.max(activeWorkBuilding.width, activeWorkBuilding.height) * 0.55 + 24 : activeDigTrench ? 28 : 14;
+      const stopDist = activeWorkBuilding ? Math.max(activeWorkBuilding.width, activeWorkBuilding.height) * 0.55 + 24 : activeWorkTrench ? 28 : 14;
       const isMoving =
         distSq > stopDist &&
         (sq.order === 'move' ||
@@ -2774,6 +3061,7 @@ export class RTSGameEngine {
           sq.order === 'embark' ||
           sq.order === 'build' ||
           sq.order === 'dig' ||
+          sq.order === 'drain' ||
           (sq.order === 'attack_move' && !engagePause));
 
       if (isMoving) {
@@ -2801,13 +3089,13 @@ export class RTSGameEngine {
       // interleave around the site/trench instead of overlapping 1:1
       let workRank = 0;
       let workCount = 1;
-      if (activeWorkBuilding || activeDigTrench) {
+      if (activeWorkBuilding || activeWorkTrench) {
         const peers = this.squads.filter(
           (o) =>
             o.team === sq.team &&
             (activeWorkBuilding
               ? o.order === 'build' && o.targetBuildingId === activeWorkBuilding.id
-              : o.order === 'dig' && o.targetTrenchId === activeDigTrench!.id)
+              : (o.order === 'dig' || o.order === 'drain') && o.targetTrenchId === activeWorkTrench!.id)
         );
         workCount = Math.max(1, peers.length);
         workRank = Math.max(0, peers.findIndex((o) => o.id === sq.id));
@@ -2821,7 +3109,11 @@ export class RTSGameEngine {
         const sol = sq.soldiers[i];
         if (sol.state !== 'alive') continue;
 
-        sol.suppressed = Math.max(0, sol.suppressed - dt * (sol.inCover ? 0.62 : 0.35));
+        // Suppression shakes off slower standing in floodwater.
+        sol.suppressed = Math.max(
+          0,
+          sol.suppressed - dt * (sol.inCover ? 0.62 : 0.35) * (1 - 0.45 * sol.trenchFlood)
+        );
         sol.recoilTimer = Math.max(0, sol.recoilTimer - dt);
         sol.dragTargetId = null;
 
@@ -2940,13 +3232,16 @@ export class RTSGameEngine {
           const ry = activeWorkBuilding.height * 0.52 + 16;
           desiredX = activeWorkBuilding.x + Math.cos(a) * rx;
           desiredY = activeWorkBuilding.y + Math.sin(a) * ry;
-        } else if (activeDigTrench && !isMoving) {
+        } else if (activeWorkTrench && !isMoving) {
           const t =
             0.06 +
             0.88 * ((workRank + (i + 0.5) / Math.max(1, sq.soldiers.length)) / workCount);
-          const side = (i + workRank) % 2 === 0 ? 14 : -14;
-          desiredX = activeDigTrench.x1 + (activeDigTrench.x2 - activeDigTrench.x1) * t + activeDigTrench.normalX * side;
-          desiredY = activeDigTrench.y1 + (activeDigTrench.y2 - activeDigTrench.y1) * t + activeDigTrench.normalY * side;
+          // Drain crews work from the lip (24px out, clear of the water);
+          // diggers stand closer to the cut.
+          const sideDist = activeDrainTrench ? 24 : 14;
+          const side = ((i + workRank) % 2 === 0 ? 1 : -1) * sideDist;
+          desiredX = activeWorkTrench.x1 + (activeWorkTrench.x2 - activeWorkTrench.x1) * t + activeWorkTrench.normalX * side;
+          desiredY = activeWorkTrench.y1 + (activeWorkTrench.y2 - activeWorkTrench.y1) * t + activeWorkTrench.normalY * side;
         } else {
           const col = i % cols;
           const row = Math.floor(i / cols);
@@ -2971,7 +3266,7 @@ export class RTSGameEngine {
         // marching the squad, and never far from the squad position (leash).
         // The choice is cached and re-decided on a staggered ~0.55s tick.
         sol.coverDecisionTimer -= dt;
-        if (isMoving || activeWorkBuilding || activeDigTrench) {
+        if (isMoving || activeWorkBuilding || activeWorkTrench) {
           sol.coverTargetX = null;
           sol.coverTargetY = null;
         } else {
@@ -3000,16 +3295,20 @@ export class RTSGameEngine {
             sol.inCover = Math.hypot(sol.x - desiredX, sol.y - desiredY) < 22;
           }
         }
-        // Standing inside a completed drawn trench or prefabricated trench gives cover
+        // Standing inside a completed drawn trench or prefabricated trench
+        // gives cover — degraded by flooding (he must stand higher in the
+        // water to see/shoot, and the parapet slumps into mud).
+        sol.trenchFlood = 0;
         for (const seg of this.trenchSegments) {
           if (seg.progress < 100) continue;
           if (this.pointToSegmentInfo(sol.x, sol.y, seg.x1, seg.y1, seg.x2, seg.y2).dist <= 22) {
             sol.inCover = true;
-            sol.directionalCover = 1;
+            sol.trenchFlood = seg.flood;
+            sol.directionalCover = 1 - 0.45 * seg.flood;
             break;
           }
         }
-        if (!sol.inCover) {
+        if (sol.trenchFlood === 0) {
           for (const b of this.buildings) {
             if (
               b.kind === 'trincheira' &&
@@ -3018,9 +3317,15 @@ export class RTSGameEngine {
               Math.abs(sol.y - b.y) <= b.height * 0.75
             ) {
               sol.inCover = true;
+              sol.trenchFlood = b.flood ?? 0;
               break;
             }
           }
+        }
+        if (sol.trenchFlood > 0.35) {
+          sol.floodExposure = Math.min(180, sol.floodExposure + dt);
+        } else {
+          sol.floodExposure = Math.max(0, sol.floodExposure - dt * 0.6);
         }
         for (const sm of this.smokes) {
           if (Math.hypot(sol.x - sm.x, sol.y - sm.y) <= sm.radius) {
@@ -3038,10 +3343,34 @@ export class RTSGameEngine {
           // Catch-up term: every living soldier keeps up with the squad center
           // instead of trailing behind in a clump.
           const catchUp = isMoving ? Math.min(70, sdist * 1.1) : 0;
-          const moveSpd = squadSpeed * (sprinting ? 1.25 : medic && downedList.length > 0 ? 0.9 : 1.12) + catchUp;
+          // Wading: up to -38% inside a brim-full trench.
+          const wadeFactor = 1 - 0.38 * sol.trenchFlood;
+          const moveSpd =
+            (squadSpeed * (sprinting ? 1.25 : medic && downedList.length > 0 ? 0.9 : 1.12) + catchUp) *
+            wadeFactor;
           const step = Math.min(sdist, moveSpd * dt);
           sol.x += (sdx / sdist) * step;
           sol.y += (sdy / sdist) * step;
+          // Boot splashes in floodwater / deep mud instead of dust.
+          if (
+            (sol.trenchFlood > 0.3 || (this.groundWetness > 0.55 && roadSurfaceAt(sol.x, sol.y) !== 'paved')) &&
+            Math.random() < dt * 2.4 &&
+            this.particles.length < 340
+          ) {
+            this.particles.push({
+              x: sol.x + (Math.random() - 0.5) * 6,
+              y: sol.y + 3,
+              vx: (Math.random() - 0.5) * 16,
+              vy: -8 - Math.random() * 10,
+              size: 1.8,
+              endSize: 5.5,
+              color: sol.trenchFlood > 0.3 ? '#8fb0b5' : '#4a3826',
+              alpha: 0.55,
+              life: 0.32,
+              maxLife: 0.32,
+              kind: sol.trenchFlood > 0.3 ? 'splash' : 'mud',
+            });
+          }
           sol.walkPhase += dt * (sprinting ? 13 : isMoving ? 10 : 7.5);
           if (isMoving || sdist > 8) {
             sol.angle = Math.atan2(sdy, sdx);
@@ -3060,12 +3389,15 @@ export class RTSGameEngine {
             : sol.trait === 'calmo_sob_fogo' || sol.trait === 'veterano_trincheira'
             ? 0.72
             : 0.45;
-        if (activeDigTrench && sdist <= 28 && sol.suppressed <= pauseThresh) {
+        if (activeWorkTrench && sdist <= 28 && sol.suppressed <= pauseThresh) {
           sol.action = 'digging';
           sol.workAnimPhase += dt * 5.2;
-          const info = this.pointToSegmentInfo(sol.x, sol.y, activeDigTrench.x1, activeDigTrench.y1, activeDigTrench.x2, activeDigTrench.y2);
+          const info = this.pointToSegmentInfo(sol.x, sol.y, activeWorkTrench.x1, activeWorkTrench.y1, activeWorkTrench.x2, activeWorkTrench.y2);
           sol.angle = Math.atan2(info.cy - sol.y, info.cx - sol.x);
           if (Math.random() < 0.03 && this.particles.length < 340) {
+            // Draining tosses water/mud out of the ditch; digging in soaked
+            // ground throws mud clods, not dust.
+            const wetWork = activeDrainTrench !== null || this.groundWetness > 0.35;
             this.particles.push({
               x: sol.x + Math.cos(sol.angle) * 6,
               y: sol.y + Math.sin(sol.angle) * 6,
@@ -3073,11 +3405,11 @@ export class RTSGameEngine {
               vy: -12 - Math.random() * 14,
               size: 2.2,
               endSize: 4.5,
-              color: '#735a40',
+              color: activeDrainTrench ? '#7d9aa0' : wetWork ? '#4a3826' : '#735a40',
               alpha: 0.65,
               life: 0.35,
               maxLife: 0.35,
-              kind: 'dust',
+              kind: activeDrainTrench ? 'splash' : wetWork ? 'mud' : 'dust',
             });
           }
         } else if (activeWorkBuilding && sdist <= 32 && sol.suppressed <= pauseThresh) {
@@ -3165,8 +3497,16 @@ export class RTSGameEngine {
     }
 
     const stats = ROLE_STATS[sol.role];
+    // Rain cuts spotting/engagement range (mortars, firing indirect, least).
+    const rainRangeFactor =
+      sol.role === 'fpv'
+        ? 1 - 0.18 * this.rainIntensity
+        : stats.kind === 'mortar'
+        ? 1 - 0.07 * this.rainIntensity
+        : 1 - 0.15 * this.rainIntensity;
     const effectiveRange =
-      sol.role === 'fpv' ? 420 * (garrisoned ? 1.15 : 1.0) : stats.range * (garrisoned ? 1.2 : 1.0);
+      (sol.role === 'fpv' ? 420 * (garrisoned ? 1.15 : 1.0) : stats.range * (garrisoned ? 1.2 : 1.0)) *
+      rainRangeFactor;
 
     // Every firing path pays squad ammo — no free AA/MG anti-drone fire.
     if (sq.ammo <= 0.5) return;
@@ -3245,7 +3585,10 @@ export class RTSGameEngine {
     const vetBonus = 1 + sq.veterancy * 0.12 + (sol.rank === 'veterano' ? 0.12 : sol.rank === 'experiente' ? 0.05 : -0.05);
     const philRate = sq.team === 'player' && this.config.philosophy === 'implacavel' ? 1.18 : 1.0;
     const suppFactor = 1 - sol.suppressed * (0.68 - tol * 0.48);
-    sol.fireCooldown = (1 / (stats.fireRate * vetBonus * philRate * Math.max(0.35, suppFactor))) * (0.9 + Math.random() * 0.2);
+    sol.fireCooldown =
+      (1 / (stats.fireRate * vetBonus * philRate * Math.max(0.35, suppFactor))) *
+      (0.9 + Math.random() * 0.2) *
+      (1 + 0.18 * sol.trenchFlood); // fumbling reloads standing in water
     sol.recoilTimer = 0.16;
     sol.action = 'firing';
 
@@ -3257,7 +3600,11 @@ export class RTSGameEngine {
     // Accuracy spread: recruits scatter more, veterans shoot tighter, and
     // suppression widens spread far more for low-tolerance soldiers
     // (nervous recruit ~+95% at full suppression, calm veteran ~+30%).
-    const spreadMult = (1 / Math.max(0.55, sol.accuracy)) * (1 + sol.suppressed * (1.15 - tol));
+    const spreadMult =
+      (1 / Math.max(0.55, sol.accuracy)) *
+      (1 + sol.suppressed * (1.15 - tol)) *
+      (1 + 0.18 * this.rainIntensity) *
+      (1 + 0.25 * sol.trenchFlood);
 
     this.fireProjectile(
       sq.team,
@@ -3376,7 +3723,7 @@ export class RTSGameEngine {
 
       let pauseForTarget = false;
       if (v.order === 'attack_move') {
-        const enemy = this.findNearestGroundEnemy(v.team, v.x, v.y, v.spec.range * 0.85);
+        const enemy = this.findNearestGroundEnemy(v.team, v.x, v.y, v.spec.range * 0.85 * (1 - 0.15 * this.rainIntensity));
         if (enemy) pauseForTarget = true;
       }
 
@@ -3386,7 +3733,10 @@ export class RTSGameEngine {
         // far from base); a full tank still only lasts ~2-5 min of driving
         // at the spec burn rates (0.34-0.75/s), so fuel stays a real limit.
         const dryMult = v.fuel > 0 ? 1.0 : 0.18;
-        const speedMult = (v.inWater ? 0.58 : 1.0) * dryMult;
+        const mudMult = v.inWater
+          ? 1.0
+          : this.mudSpeedFactor(v.x, v.y, v.spec.wheels === 0 ? 'tracked' : 'wheeled');
+        const speedMult = (v.inWater ? 0.58 : 1.0) * dryMult * mudMult;
         const targetAngle = Math.atan2(dy, dx);
         v.angle = targetAngle;
         const step = Math.min(dist, v.spec.speed * speedMult * dt);
@@ -3395,18 +3745,20 @@ export class RTSGameEngine {
         if (v.fuel > 0) v.fuel = Math.max(0, v.fuel - v.spec.fuelBurnPerSec * dt);
 
         if (Math.random() < 0.3) {
+          // Dust plume on dry ground; mud spray / bow splash when soaked.
+          const wet = v.inWater || this.groundWetness > 0.3;
           this.particles.push({
             x: v.x - Math.cos(v.angle) * 20,
             y: v.y - Math.sin(v.angle) * 20,
-            vx: (Math.random() - 0.5) * 10,
-            vy: (Math.random() - 0.5) * 10,
+            vx: (Math.random() - 0.5) * (wet ? 26 : 10),
+            vy: (Math.random() - 0.5) * 10 - (wet ? 12 : 0),
             size: v.inWater ? 5 : 4,
-            endSize: 13,
-            color: v.inWater ? '#bae6fd' : '#967452',
+            endSize: wet ? 8 : 13,
+            color: v.inWater ? '#a8c8cc' : wet ? '#4a3826' : '#967452',
             alpha: 0.45,
             life: 0.5,
             maxLife: 0.5,
-            kind: 'dust',
+            kind: v.inWater ? 'splash' : wet ? 'mud' : 'dust',
           });
         }
       } else {
@@ -3417,7 +3769,7 @@ export class RTSGameEngine {
       // Combat
       v.fireCooldown = Math.max(0, v.fireCooldown - dt);
       if (v.fireCooldown <= 0) {
-        const target = this.findNearestGroundEnemy(v.team, v.x, v.y, v.spec.range);
+        const target = this.findNearestGroundEnemy(v.team, v.x, v.y, v.spec.range * (1 - 0.15 * this.rainIntensity));
         if (target) {
           v.turretAngle = Math.atan2(target.y - v.y, target.x - v.x);
           v.fireCooldown = 1 / v.spec.fireRate;
@@ -3703,8 +4055,9 @@ export class RTSGameEngine {
     const count = spec.droneSwarmCount;
     for (let i = 0; i < count; i++) {
       const offsetA = (i - (count - 1) * 0.5) * 0.32;
-      const tx = target.x + (Math.random() - 0.5) * spec.droneSpread;
-      const ty = target.y + (Math.random() - 0.5) * spec.droneSpread;
+      const rainSpread = spec.droneSpread * (1 + 0.5 * this.rainIntensity); // wet lens, gusty
+      const tx = target.x + (Math.random() - 0.5) * rainSpread;
+      const ty = target.y + (Math.random() - 0.5) * rainSpread;
       const dx = tx - sol.x;
       const dy = ty - sol.y;
       const baseA = Math.atan2(dy, dx) + offsetA;
@@ -3825,10 +4178,12 @@ export class RTSGameEngine {
       const dist = Math.hypot(dx, dy);
 
       d.terminal = !d.lostLock && dist <= 135;
-      const curSpeed = d.terminal ? d.speed * 1.18 : d.speed;
+      const curSpeed = (d.terminal ? d.speed * 1.18 : d.speed) * (1 - 0.12 * this.rainIntensity);
 
       if (dist > 4) {
-        const wobble = d.unstable ? Math.sin(d.life * 22) * 0.12 : 0;
+        const wobble =
+          (d.unstable ? Math.sin(d.life * 22) * 0.12 : 0) +
+          Math.sin(d.life * 17 + d.id) * 0.05 * this.rainIntensity;
         const angle = Math.atan2(dy, dx) + wobble;
         d.vx = Math.cos(angle) * curSpeed;
         d.vy = Math.sin(angle) * curSpeed;
@@ -4034,19 +4389,36 @@ export class RTSGameEngine {
         } else {
           this.applyPointDamage(p.team, p.x, p.y, p.damage, p.antiArmor, p.startX, p.startY);
           if (this.particles.length < 340) {
+            // Wet impact: splash crown + mud flecks instead of a dust puff.
+            const wet = this.groundWetness > 0.3 || this.rainIntensity > 0.2;
             this.particles.push({
               x: p.x,
               y: p.y,
-              vx: (Math.random() - 0.5) * 14,
-              vy: -6 - Math.random() * 10,
+              vx: (Math.random() - 0.5) * (wet ? 30 : 14),
+              vy: -6 - Math.random() * (wet ? 20 : 10),
               size: 2.5,
-              endSize: 7,
-              color: '#806d55',
-              alpha: 0.45,
-              life: 0.28,
-              maxLife: 0.28,
-              kind: 'dust',
+              endSize: wet ? 9 : 7,
+              color: wet ? '#8fb0b5' : '#806d55',
+              alpha: 0.5,
+              life: 0.3,
+              maxLife: 0.3,
+              kind: wet ? 'splash' : 'dust',
             });
+            if (wet && this.particles.length < 340) {
+              this.particles.push({
+                x: p.x,
+                y: p.y,
+                vx: (Math.random() - 0.5) * 36,
+                vy: -14 - Math.random() * 16,
+                size: 1.8,
+                endSize: 3.2,
+                color: '#4a3826',
+                alpha: 0.7,
+                life: 0.34,
+                maxLife: 0.34,
+                kind: 'mud',
+              });
+            }
           }
         }
         this.projectiles.splice(i, 1);
@@ -4082,14 +4454,16 @@ export class RTSGameEngine {
                 const vy = shooterY - sol.y;
                 const vlen = Math.max(1, Math.hypot(vx, vy));
                 const dot = Math.abs((vx / vlen) * seg.normalX + (vy / vlen) * seg.normalY);
-                dmg *= dot >= 0.48 ? 0.34 : 0.78;
+                // Flooded trench: he stands higher to shoot over the water
+                // and the parapet slumps — frontal protection 0.34 -> 0.60.
+                dmg *= dot >= 0.48 ? 0.34 + 0.26 * seg.flood : 0.78 + 0.1 * seg.flood;
               } else {
-                dmg *= 0.45;
+                dmg *= 0.45 + 0.25 * seg.flood;
               }
               appliedDirectional = true;
             }
           }
-          if (!appliedDirectional && sol.inCover) dmg *= 0.48;
+          if (!appliedDirectional && sol.inCover) dmg *= 0.48 + 0.18 * sol.trenchFlood;
           if (sq.garrisonId !== null) dmg *= 0.4;
           sol.hp -= dmg;
           sol.suppressed = Math.min(1, sol.suppressed + 0.18);
@@ -4146,7 +4520,7 @@ export class RTSGameEngine {
         if (d <= radius) {
           const falloff = 1 - (d / radius) * 0.6;
           let dmg = damage * falloff * (sq.surrendered ? 0.55 : 1.0);
-          if (sol.inCover) dmg *= 0.55;
+          if (sol.inCover) dmg *= 0.55 + 0.2 * sol.trenchFlood;
           sol.hp -= dmg;
           sol.suppressed = Math.min(1, sol.suppressed + 0.35);
           sq.moral = Math.max(0, sq.moral - 3.5);
@@ -4323,6 +4697,7 @@ export class RTSGameEngine {
     for (let i = 0; i < 4; i++) {
       const a = Math.random() * Math.PI * 2;
       const spd = 30 + Math.random() * 65;
+      const wet = this.groundWetness > 0.3;
       this.particles.push({
         x,
         y,
@@ -4330,11 +4705,11 @@ export class RTSGameEngine {
         vy: Math.sin(a) * spd - 14,
         size: 3.5,
         endSize: 2.2,
-        color: i % 2 === 0 ? '#473623' : '#292118',
+        color: wet ? (i % 2 === 0 ? '#3d2d1d' : '#2e2115') : i % 2 === 0 ? '#473623' : '#292118',
         alpha: 0.82,
         life: 0.42,
         maxLife: 0.42,
-        kind: 'dust',
+        kind: wet ? 'mud' : 'dust',
       });
     }
     for (let i = 0; i < 4; i++) {
@@ -4633,6 +5008,7 @@ export class RTSGameEngine {
             !s.isRetreating &&
             s.order !== 'build' &&
             s.order !== 'dig' &&
+            s.order !== 'drain' &&
             s.ammo >= 18 &&
             s.moral >= 35 &&
             s.soldiers.filter((sol) => sol.state === 'alive').length > 2
@@ -4716,7 +5092,7 @@ export class RTSGameEngine {
     // rearmed (ammo >= 70) and steadied, exactly like a player squad must.
     const fallingBack = new Set<number>();
     for (const sq of enemySquads) {
-      if (sq.embarkedVehicleId !== null || sq.order === 'build' || sq.order === 'dig') continue;
+      if (sq.embarkedVehicleId !== null || sq.order === 'build' || sq.order === 'dig' || sq.order === 'drain') continue;
       const broken = aliveOf(sq) <= 2 || sq.moral < 35 || sq.ammo < 18;
       if (!broken) continue;
       const cityHub = nearestEnemyBuilding(sq.x, sq.y, ['hq', 'galpao', 'quartel', 'fabrica_municao']);
@@ -4751,6 +5127,7 @@ export class RTSGameEngine {
         s.garrisonId === null &&
         s.order !== 'build' &&
         s.order !== 'dig' &&
+        s.order !== 'drain' &&
         s.ammo >= 18 &&
         s.moral >= 30
     );
@@ -4786,10 +5163,16 @@ export class RTSGameEngine {
       if (aiStrength >= baseDefenders * 1.3 + 12) priorityTarget = { x: pBase.x, y: pBase.y };
     }
 
-    // Engineers dig one paid trench on the enemy side of the objective
-    // (max 2), then man it via the normal idle assignment below.
+    // Engineers drain their own flooded trench first (same rule/cost as
+    // the player), otherwise dig one paid trench on the enemy side of the
+    // objective (max 2), then man it via the normal idle assignment below.
     const idleEngineer = fitSquads.find((s) => s.kind === 'engenharia' && s.order === 'idle');
-    if (idleEngineer && this.trenchSegments.filter((t) => t.team === 'enemy').length < 2 && econ.supply >= 110) {
+    const floodedOwnTrench = this.trenchSegments
+      .filter((t) => t.team === 'enemy' && t.progress >= 100 && t.flood > 0.55)
+      .sort((a, b) => b.flood - a.flood)[0];
+    if (idleEngineer && floodedOwnTrench) {
+      this.assignSquadToDrain(idleEngineer, floodedOwnTrench);
+    } else if (idleEngineer && this.trenchSegments.filter((t) => t.team === 'enemy').length < 2 && econ.supply >= 110) {
       const cx = priorityTarget.x - eDir * 135;
       for (const dy of [0, -95, 95]) {
         const seg = this.placeTrenchLine('enemy', cx, priorityTarget.y + dy - 70, cx, priorityTarget.y + dy + 70);
@@ -4835,12 +5218,15 @@ export class RTSGameEngine {
 
       // Man a finished friendly trench near the objective instead of
       // standing in the open on the point.
-      const trench = this.trenchSegments.find(
-        (t) =>
-          t.team === 'enemy' &&
-          t.progress >= 100 &&
-          Math.hypot((t.x1 + t.x2) * 0.5 - dest.x, (t.y1 + t.y2) * 0.5 - dest.y) < 270
-      );
+      const trench = this.trenchSegments
+        .filter(
+          (t) =>
+            t.team === 'enemy' &&
+            t.progress >= 100 &&
+            t.flood < 0.8 && // don't man a brim-full ditch if the point is holdable dry
+            Math.hypot((t.x1 + t.x2) * 0.5 - dest.x, (t.y1 + t.y2) * 0.5 - dest.y) < 270
+        )
+        .sort((a, b) => a.flood - b.flood)[0];
       if (trench && sq.kind !== 'fpv_squad' && sq.kind !== 'morteiros') {
         const t = 0.25 + (i % 3) * 0.25;
         sq.targetX = trench.x1 + (trench.x2 - trench.x1) * t;
@@ -5020,7 +5406,9 @@ export class RTSGameEngine {
       const along = ((slotIndex % 5) - 2) * 13;
       const ux = (seg.x2 - seg.x1) / segLen;
       const uy = (seg.y2 - seg.y1) / segLen;
-      consider(info.cx + ux * along, info.cy + uy * along, 30);
+      // A flooded trench is still cover, just worse: soldiers prefer a dry
+      // wall/post when one is comparably close.
+      consider(info.cx + ux * along, info.cy + uy * along, 30 * (1 - 0.55 * seg.flood));
     }
 
     for (const b of this.buildings) {
@@ -5028,7 +5416,7 @@ export class RTSGameEngine {
       if (b.kind === 'trincheira') {
         const offset = ((slotIndex % 5) - 2) * 14;
         const row = Math.floor(slotIndex / 5) * 10 - 5;
-        consider(b.x + offset, b.y + row, 30);
+        consider(b.x + offset, b.y + row, 30 * (1 - 0.55 * (b.flood ?? 0)));
       } else if (b.kind === 'posto_mg' || b.kind === 'bunker_aa') {
         // Sandbag ring around the post
         const a = (slotIndex * 1.15) % (Math.PI * 2);
@@ -5086,11 +5474,12 @@ export class RTSGameEngine {
     };
 
     const nightFactor = this.isNight() ? 0.78 : 1.0;
+    const rainFactor = this.rainVisionFactor(); // mist/rain curtain, both sides
     const philVision = this.config.philosophy === 'tatica' ? 1.1 : 1.0;
 
     for (const b of this.buildings) {
       const grid = b.team === 'player' ? this.fogPlayer : b.team === 'enemy' ? this.fogEnemy : null;
-      if (grid) revealCircle(grid, b.x, b.y, b.sightRange * nightFactor);
+      if (grid) revealCircle(grid, b.x, b.y, b.sightRange * nightFactor * rainFactor);
     }
 
     for (const sq of this.squads) {
@@ -5106,23 +5495,23 @@ export class RTSGameEngine {
       if (!grid) continue;
       const tpl = SQUAD_TEMPLATES[sq.kind];
       const vBonus = sq.team === 'player' ? philVision : 1.0;
-      revealCircle(grid, sq.x, sq.y, tpl.sightRange * nightFactor * vBonus);
+      revealCircle(grid, sq.x, sq.y, tpl.sightRange * nightFactor * rainFactor * vBonus);
     }
 
     for (const v of this.vehicles) {
       const grid = v.team === 'player' ? this.fogPlayer : v.team === 'enemy' ? this.fogEnemy : null;
-      if (grid) revealCircle(grid, v.x, v.y, v.spec.sightRange * nightFactor);
+      if (grid) revealCircle(grid, v.x, v.y, v.spec.sightRange * nightFactor * rainFactor);
     }
 
     for (const a of this.aircraft) {
       const grid = a.team === 'player' ? this.fogPlayer : this.fogEnemy;
-      const r = a.spec.kind === 'radar' ? a.spec.radius : 340;
+      const r = a.spec.kind === 'radar' ? a.spec.radius * (1 - 0.12 * this.rainIntensity) : 340 * rainFactor;
       revealCircle(grid, a.x, a.y, r);
     }
 
     for (const d of this.fpvDrones) {
       const grid = d.team === 'player' ? this.fogPlayer : d.team === 'enemy' ? this.fogEnemy : null;
-      if (grid) revealCircle(grid, d.x, d.y, 125);
+      if (grid) revealCircle(grid, d.x, d.y, 125 * (1 - 0.2 * this.rainIntensity));
     }
 
     for (const intel of this.intelReveals) {

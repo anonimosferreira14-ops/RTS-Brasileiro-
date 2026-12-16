@@ -31,7 +31,7 @@ export type SoldierRole =
   | 'milicia';
 
 export type Stance = 'agressiva' | 'defensiva' | 'furtiva';
-export type OrderType = 'idle' | 'move' | 'attack_move' | 'garrison' | 'embark' | 'dig' | 'build';
+export type OrderType = 'idle' | 'move' | 'attack_move' | 'garrison' | 'embark' | 'dig' | 'build' | 'drain';
 
 export type VeterancyRank = 'recruta' | 'experiente' | 'veterano';
 export type SoldierTrait =
@@ -202,6 +202,8 @@ export interface Soldier {
   downedTimer: number;
   inCover: boolean;
   directionalCover: number; // 0..1 directional protection from drawn trenches
+  trenchFlood: number; // 0..1 flood level of the trench he is standing in (0 = dry / not in one)
+  floodExposure: number; // seconds spent standing in a flooded trench (drives the morale drain)
   suppressed: number; // 0..1
   // Cached autonomous cover decision (re-evaluated on a staggered tick, not per frame)
   coverTargetX: number | null;
@@ -330,6 +332,9 @@ export interface Building {
   workTimer: number;
   fireCooldown: number;
   selected: boolean;
+  flood?: number; // 0..1 rainwater flooding (prefab 'trincheira' only)
+  floodWarned?: boolean;
+  drainingWorkers?: number; // engineers currently draining this trench
   fobSupply?: FobSupplyState;
 }
 
@@ -348,6 +353,9 @@ export interface TrenchSegment {
   maxHp: number;
   activeWorkers: number;
   underFirePaused: boolean;
+  flood: number; // 0..1 rainwater/mud flooding of this segment
+  floodWarned: boolean; // player already notified about this flooding episode
+  drainingWorkers: number; // engineers currently draining this segment
   connectedBuildingIds: number[];
 }
 
@@ -462,7 +470,7 @@ export interface Particle {
   alpha: number;
   life: number;
   maxLife: number;
-  kind: 'dust' | 'smoke' | 'spark' | 'explosion' | 'heal' | 'ring';
+  kind: 'dust' | 'smoke' | 'spark' | 'explosion' | 'heal' | 'ring' | 'splash' | 'mud';
 }
 
 export interface SmokeCloud {

@@ -1058,6 +1058,11 @@ export class RTSRenderer {
     // 2. River current ripples
     this.drawRiverRipples(ctx, engine.time, cam, viewHalfH);
 
+    // 2b. Standing puddles once the soil is soaked (under everything else)
+    if (engine.groundWetness > 0.28) {
+      this.drawGroundPuddles(ctx, engine, visX0, visY0, visX1, visY1);
+    }
+
     // 3. Persistent Shell Craters (cached irregular sprites, no circles)
     for (const cr of engine.craters) {
       if (!inView(cr.x, cr.y, 60)) continue;
@@ -1065,6 +1070,18 @@ export class RTSRenderer {
       // No per-crater rotation: the sprite's lit NW rim / shadowed SE lip
       // must agree with the map sun, not spin with the crater.
       ctx.drawImage(sprite, cr.x - sprite.width * 0.5, cr.y - sprite.height * 0.5);
+      // Rain-filled crater bowl
+      if (engine.groundWetness > 0.35) {
+        const w = engine.groundWetness;
+        ctx.fillStyle = `rgba(52, 74, 78, ${0.25 + 0.45 * w})`;
+        ctx.beginPath();
+        ctx.ellipse(cr.x, cr.y + cr.radius * 0.12, cr.radius * (0.35 + 0.4 * w), cr.radius * (0.2 + 0.24 * w), 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = `rgba(165, 192, 196, ${0.12 + 0.22 * w})`;
+        ctx.beginPath();
+        ctx.ellipse(cr.x - cr.radius * 0.14, cr.y, cr.radius * 0.34 * w, cr.radius * 0.13 * w, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
 
     // 4. Capture Points A/B/C (desaturated painted sector perimeter + tactical post, no neon)
@@ -1306,7 +1323,7 @@ export class RTSRenderer {
 
     for (const pr of engine.projectiles) {
       if (!inView(pr.x, pr.y, 50)) continue;
-      this.drawProjectile(ctx, pr, engine.time);
+      this.drawProjectile(ctx, pr, engine.time, engine.rainIntensity);
     }
 
     for (const pt of engine.particles) {
@@ -1322,6 +1339,26 @@ export class RTSRenderer {
         ctx.beginPath();
         ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
         ctx.stroke();
+      } else if (pt.kind === 'splash') {
+        // Water crown: expanding flat ring + bright droplet core
+        ctx.strokeStyle = pt.color;
+        ctx.globalAlpha = a;
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.ellipse(pt.x, pt.y, Math.max(1.5, r), Math.max(1, r * 0.45), 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = '#d7e6e8';
+        ctx.globalAlpha = a * 0.8;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y - r * 0.35, Math.max(0.8, r * 0.22), 0, Math.PI * 2);
+        ctx.fill();
+      } else if (pt.kind === 'mud') {
+        // Heavy mud clod: dark blob, no soft dust halo
+        ctx.fillStyle = pt.color;
+        ctx.globalAlpha = Math.min(1, a * 1.3);
+        ctx.beginPath();
+        ctx.ellipse(pt.x, pt.y, Math.max(1, r * 0.8), Math.max(0.8, r * 0.55), 0.4, 0, Math.PI * 2);
+        ctx.fill();
       } else if (pt.kind === 'spark') {
         // Crisp 4-point muzzle/impact flash
         ctx.translate(pt.x, pt.y);
@@ -2790,6 +2827,52 @@ export class RTSRenderer {
         ctx.lineTo(hw - 4, hh - 3);
         ctx.stroke();
 
+        // 5b. Rainwater flooding: pool rises over the duckboards, sky
+        // reflection + ripples, mud slumping over the rim.
+        const flood = b.flood ?? 0;
+        if (flood > 0.03) {
+          const waterH = (b.height - 10) * (0.25 + 0.65 * flood);
+          ctx.fillStyle = `rgba(46, 68, 72, ${0.45 + 0.42 * flood})`;
+          ctx.beginPath();
+          ctx.roundRect(-hw + 5, hh - 4 - waterH, b.width - 10, waterH, 3);
+          ctx.fill();
+          ctx.fillStyle = `rgba(150, 178, 184, ${0.14 + 0.26 * flood})`;
+          ctx.beginPath();
+          ctx.ellipse(-hw * 0.25, hh - 5 - waterH * 0.72, hw * 0.55, Math.max(1.6, waterH * 0.2), 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = `rgba(216, 232, 234, ${0.14 + 0.3 * flood})`;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(-hw + 9, hh - 4 - waterH + 1.5);
+          ctx.lineTo(hw - 14, hh - 4 - waterH + 1.5);
+          ctx.stroke();
+          for (let ri = 0; ri < 3; ri++) {
+            const phase = (time * 1.6 + ri * 0.37 + b.id * 0.13) % 1;
+            ctx.strokeStyle = `rgba(205, 226, 230, ${(1 - phase) * 0.35})`;
+            ctx.beginPath();
+            ctx.ellipse(-hw + 14 + ri * (b.width - 28) * 0.5, hh - 4 - waterH * 0.45, 1.5 + phase * 5, (1.5 + phase * 5) * 0.42, 0, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+          ctx.fillStyle = `rgba(40, 30, 19, ${0.3 + 0.4 * flood})`;
+          ctx.beginPath();
+          ctx.ellipse(0, hh + 3, hw + 4, 4.5, 0, 0, Math.PI * 2);
+          ctx.fill();
+          if (flood >= 0.35) {
+            const draining = (b.drainingWorkers ?? 0) > 0;
+            const label = draining
+              ? `DRENANDO ${Math.round(flood * 100)}% · ${b.drainingWorkers}`
+              : `ALAGADA ${Math.round(flood * 100)}%`;
+            ctx.font = 'bold 8px "JetBrains Mono", monospace';
+            const tw = ctx.measureText(label).width + 12;
+            ctx.fillStyle = draining ? 'rgba(38, 62, 58, 0.92)' : 'rgba(34, 54, 66, 0.92)';
+            ctx.fillRect(-tw * 0.5, -hh - 24, tw, 13);
+            ctx.fillStyle = '#dcebee';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(label, 0, -hh - 17.5);
+          }
+        }
+
         // 6. Sandbags along parapet
         ctx.fillStyle = '#8e7d60';
         ctx.strokeStyle = '#463a28';
@@ -3385,6 +3468,20 @@ export class RTSRenderer {
 
       ctx.save();
       ctx.translate(sol.x, sol.y);
+
+      // Standing in floodwater: dark pool around the boots + ripple
+      if (sol.trenchFlood > 0.3) {
+        ctx.fillStyle = `rgba(52, 76, 80, ${0.3 + 0.4 * sol.trenchFlood})`;
+        ctx.beginPath();
+        ctx.ellipse(0, 4.5, 8.5, 3.6, 0, 0, Math.PI * 2);
+        ctx.fill();
+        const phase = (time * 1.8 + sol.id * 0.37) % 1;
+        ctx.strokeStyle = `rgba(205, 226, 230, ${(1 - phase) * 0.4})`;
+        ctx.lineWidth = 0.9;
+        ctx.beginPath();
+        ctx.ellipse(0, 4.5, 3 + phase * 6, (3 + phase * 6) * 0.42, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
 
       const scale = sol.heightScale * 1.24;
       const isSurrendered = sq.surrendered || sol.action === 'surrendered';
@@ -4588,7 +4685,7 @@ export class RTSRenderer {
     ctx.drawImage(sprite, x - 52 * scale, y - 58 * scale, size, size);
   }
 
-  private drawProjectile(ctx: CanvasRenderingContext2D, pr: Projectile, time: number) {
+  private drawProjectile(ctx: CanvasRenderingContext2D, pr: Projectile, time: number, rainIntensity = 0) {
     ctx.save();
     if (pr.kind === 'fpv') {
       // Modern FPV Strike Quadcopter Drone + subtle ground shadow + targeting reticle near impact
@@ -4658,6 +4755,16 @@ export class RTSRenderer {
     if (pr.kind === 'tracer_mg' || pr.kind === 'bullet' || pr.kind === 'sniper') {
       const tailX = pr.x - pr.vx * (pr.kind === 'sniper' ? 0.036 : 0.026);
       const tailY = pr.y - pr.vy * (pr.kind === 'sniper' ? 0.036 : 0.026);
+      // Tracer glow blooms in rain/mist — brighter against the grey.
+      if (rainIntensity > 0.08) {
+        ctx.strokeStyle = `rgba(255, 186, 92, ${0.14 + 0.24 * rainIntensity})`;
+        ctx.lineWidth = 4.6;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(pr.x, pr.y);
+        ctx.lineTo(tailX, tailY);
+        ctx.stroke();
+      }
       ctx.strokeStyle = pr.team === 'player' ? '#d97706' : '#c2410c';
       ctx.lineWidth = pr.kind === 'sniper' ? 2.4 : 1.7;
       ctx.beginPath();
@@ -5199,6 +5306,14 @@ export class RTSRenderer {
       ctx.moveTo(ex, ey);
       ctx.lineTo(b.x, b.y);
       ctx.stroke();
+      if (seg.flood > 0.05) {
+        ctx.strokeStyle = `rgba(74, 102, 108, ${0.25 + 0.55 * seg.flood})`;
+        ctx.lineWidth = 2 + 4 * seg.flood;
+        ctx.beginPath();
+        ctx.moveTo(ex, ey);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+      }
       // Lit near lip so the stub reads as a dug channel, not a road
       ctx.strokeStyle = 'rgba(160, 130, 88, 0.5)';
       ctx.lineWidth = 1.4;
@@ -5217,6 +5332,7 @@ export class RTSRenderer {
     ctx.translate(mx, my);
     ctx.rotate(angle);
     ctx.drawImage(sprite, -(seg.length + 48) * 0.5, -32, seg.length + 48, 64);
+    if (seg.flood > 0.03) this.drawTrenchFlood(ctx, seg, engine);
     ctx.restore();
 
     if (seg.progress < 100) {
@@ -5245,8 +5361,89 @@ export class RTSRenderer {
       return;
     }
 
+    if (seg.flood >= 0.35) {
+      const draining = seg.drainingWorkers > 0;
+      const label = draining
+        ? `DRENANDO ${Math.round(seg.flood * 100)}% · ${seg.drainingWorkers}`
+        : `ALAGADA ${Math.round(seg.flood * 100)}%`;
+      ctx.font = 'bold 8px "JetBrains Mono", monospace';
+      const tw = ctx.measureText(label).width + 12;
+      ctx.fillStyle = draining ? 'rgba(38, 62, 58, 0.92)' : 'rgba(34, 54, 66, 0.92)';
+      ctx.fillRect(mx - tw * 0.5, my - 30, tw, 13);
+      ctx.strokeStyle = draining ? 'rgba(126, 178, 160, 0.7)' : 'rgba(127, 166, 184, 0.7)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(mx - tw * 0.5, my - 30, tw, 13);
+      ctx.fillStyle = '#dcebee';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, mx, my - 23.5);
+    }
     if (seg.hp < seg.maxHp) {
       this.drawMiniBar(ctx, mx, my + 16, Math.min(84, seg.length * 0.6), seg.hp / seg.maxHp, seg.team === 'player' ? '#5e88b8' : '#a84743');
+    }
+  }
+
+  /**
+   * Flood overlay in trench-local coords (length along +x), drawn over the
+   * cached dry sprite so the cache never needs flood buckets: mud-darkened
+   * apron and slumped edges, standing water pooling in the low stretches
+   * first, sky reflection streaks and rain ripples on the surface.
+   */
+  private drawTrenchFlood(ctx: CanvasRenderingContext2D, seg: TrenchSegment, engine: RTSGameEngine) {
+    const f = seg.flood;
+    const hl = seg.length * 0.5;
+    const hash = (i: number) => this.trenchHash(seg.id * 57.3 + i);
+
+    // Saturated mud apron + splatter along both lips
+    ctx.fillStyle = `rgba(38, 28, 18, ${0.16 + 0.3 * f})`;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, hl + 8, 13 + 4 * f, 0, 0, Math.PI * 2);
+    ctx.fill();
+    for (let x = -hl + 3, i = 0; x <= hl - 3; x += 11, i++) {
+      const side = i % 2 === 0 ? 1 : -1;
+      ctx.fillStyle = `rgba(44, 33, 21, ${0.35 + 0.4 * f})`;
+      ctx.beginPath();
+      ctx.ellipse(x + (hash(i) - 0.5) * 5, side * (9.5 + hash(i + 40) * 4), 3.5 + hash(i + 80) * 4, 1.8 + hash(i + 120) * 1.6, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Water pools: low spots fill first (hash gate), merging as f rises.
+    // Pool half-width grows toward the pit walls (pitHalf ~6.8 finished).
+    const poolHalf = 1.1 + 4.9 * f;
+    for (let x = -hl + 9, i = 0; x <= hl - 9; x += 17, i++) {
+      if (hash(i + 200) > 0.25 + 0.85 * f) continue;
+      const rx = 10 + hash(i + 240) * 9 + 6 * f;
+      const ry = poolHalf * (0.72 + hash(i + 280) * 0.34);
+      const cy = (hash(i + 320) - 0.5) * 1.6;
+      ctx.fillStyle = `rgba(46, 68, 72, ${0.5 + 0.38 * f})`;
+      ctx.beginPath();
+      ctx.ellipse(x, cy, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // Sky reflection, offset toward the NW light
+      ctx.fillStyle = `rgba(150, 178, 184, ${0.16 + 0.26 * f})`;
+      ctx.beginPath();
+      ctx.ellipse(x - rx * 0.18, cy - ry * 0.32, rx * 0.62, ry * 0.42, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = `rgba(216, 232, 234, ${0.14 + 0.3 * f})`;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x - rx * 0.55, cy - ry * 0.45);
+      ctx.lineTo(x + rx * 0.25, cy - ry * 0.45);
+      ctx.stroke();
+      // Rain ripples while it is actually raining
+      if (engine.rainIntensity > 0.12) {
+        const phase = (engine.time * 1.6 + hash(i + 360) * 3) % 1;
+        ctx.strokeStyle = `rgba(205, 226, 230, ${(1 - phase) * 0.4 * engine.rainIntensity})`;
+        ctx.beginPath();
+        ctx.ellipse(x + (hash(i + 400) - 0.5) * rx, cy, 1.5 + phase * 5.5, (1.5 + phase * 5.5) * 0.42, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+
+    // Submerged duckboards darken under deep water
+    if (f > 0.55) {
+      ctx.fillStyle = `rgba(30, 44, 48, ${(f - 0.55) * 0.55})`;
+      ctx.fillRect(-hl + 6, -3.4, seg.length - 12, 6.8);
     }
   }
 
@@ -5361,6 +5558,54 @@ export class RTSRenderer {
     ctx.restore();
   }
 
+  /** Deterministic puddles on a coarse grid over the visible rect only:
+   *  dark wet rim, sky-reflecting surface, rain ripples while raining. */
+  private drawGroundPuddles(
+    ctx: CanvasRenderingContext2D,
+    engine: RTSGameEngine,
+    visX0: number,
+    visY0: number,
+    visX1: number,
+    visY1: number
+  ) {
+    const w = engine.groundWetness;
+    const cell = 185;
+    const gx0 = Math.floor(visX0 / cell);
+    const gy0 = Math.floor(visY0 / cell);
+    const gx1 = Math.floor(visX1 / cell);
+    const gy1 = Math.floor(visY1 / cell);
+    for (let gy = gy0; gy <= gy1; gy++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const seed = gx * 374761 + gy * 668265;
+        if (this.hash01(seed) > 0.16 + 0.5 * w) continue;
+        const px = (gx + 0.2 + this.hash01(seed + 1) * 0.6) * cell;
+        const py = (gy + 0.2 + this.hash01(seed + 2) * 0.6) * cell;
+        const rx = (16 + this.hash01(seed + 3) * 30) * (0.55 + 0.65 * w);
+        const ry = rx * (0.34 + this.hash01(seed + 4) * 0.16);
+        ctx.fillStyle = `rgba(42, 36, 26, ${0.18 + 0.24 * w})`;
+        ctx.beginPath();
+        ctx.ellipse(px, py + 2, rx * 1.12, ry * 1.18, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = `rgba(88, 112, 116, ${0.2 + 0.34 * w})`;
+        ctx.beginPath();
+        ctx.ellipse(px, py, rx, ry, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = `rgba(178, 200, 204, ${0.1 + 0.2 * w})`;
+        ctx.beginPath();
+        ctx.ellipse(px - rx * 0.2, py - ry * 0.3, rx * 0.55, ry * 0.42, 0, 0, Math.PI * 2);
+        ctx.fill();
+        if (engine.rainIntensity > 0.12) {
+          const phase = (engine.time * 1.7 + this.hash01(seed + 5) * 3) % 1;
+          ctx.strokeStyle = `rgba(210, 230, 234, ${(1 - phase) * 0.38 * engine.rainIntensity})`;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.ellipse(px + (this.hash01(seed + 6) - 0.5) * rx, py, 2 + phase * 7, (2 + phase * 7) * 0.4, 0, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      }
+    }
+  }
+
   private drawAtmosphere(
     ctx: CanvasRenderingContext2D,
     engine: RTSGameEngine,
@@ -5396,8 +5641,9 @@ export class RTSRenderer {
       lightGrad.addColorStop(1, `rgba(30, 40, 64, ${0.11 * golden})`);
       ctx.fillStyle = lightGrad;
       ctx.fillRect(x0, y0, viewW, viewH);
-      // Dust motes drifting through the light (deterministic, view-culled)
-      if (engine.config.weather !== 'chuva') {
+      // Dust motes drifting through the light (deterministic, view-culled);
+      // they vanish once the rain actually starts falling.
+      if (engine.rainIntensity < 0.15) {
         ctx.fillStyle = `rgba(255, 224, 168, ${0.16 * golden})`;
         for (let i = 0; i < 34; i++) {
           const mx = x0 + ((this.hash01(i * 37 + 5) * viewW + engine.time * (9 + (i % 5) * 3)) % viewW);
@@ -5409,18 +5655,52 @@ export class RTSRenderer {
       }
     }
 
-    if (engine.config.weather === 'chuva') {
-      ctx.save();
-      ctx.strokeStyle = 'rgba(176, 198, 206, 0.24)';
-      ctx.lineWidth = 1.1;
+    if (engine.rainIntensity > 0.03) {
+      const ri = engine.rainIntensity;
       const startX = cam.x - viewW * 0.5;
       const startY = cam.y - viewH * 0.5;
-      for (let i = 0; i < 65; i++) {
+      ctx.save();
+      // Overcast wash + drifting mist banks: the visual side of the
+      // sight-range cut (never so thick the map goes unreadable).
+      ctx.fillStyle = `rgba(96, 112, 120, ${0.04 + 0.09 * ri})`;
+      ctx.fillRect(startX, startY, viewW, viewH);
+      for (let i = 0; i < 5; i++) {
+        const mx =
+          startX +
+          ((this.hash01(i * 71 + 3) * viewW + engine.time * (14 + i * 4)) % (viewW + 420)) -
+          210;
+        const my = startY + this.hash01(i * 97 + 11) * viewH;
+        const mist = ctx.createRadialGradient(mx, my, 10, mx, my, 230 + i * 40);
+        mist.addColorStop(0, `rgba(178, 194, 198, ${0.1 * ri})`);
+        mist.addColorStop(1, 'rgba(178, 194, 198, 0)');
+        ctx.fillStyle = mist;
+        ctx.beginPath();
+        ctx.ellipse(mx, my, 230 + i * 40, 74 + i * 14, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      // Rain streaks, density/alpha/length by intensity
+      ctx.strokeStyle = `rgba(176, 198, 206, ${0.13 + 0.17 * ri})`;
+      ctx.lineWidth = 1.1;
+      const drops = Math.round(22 + 88 * ri);
+      for (let i = 0; i < drops; i++) {
         const rx = startX + ((i * 173 + engine.time * 420) % viewW);
         const ry = startY + ((i * 97 + engine.time * 680) % viewH);
+        const len = 12 + 10 * ri + (i % 4) * 2;
         ctx.beginPath();
         ctx.moveTo(rx, ry);
-        ctx.lineTo(rx - 8, ry + 18);
+        ctx.lineTo(rx - len * 0.42, ry + len);
+        ctx.stroke();
+      }
+      // Ground splash rings where drops land
+      ctx.lineWidth = 0.9;
+      const splashes = Math.round(36 * ri);
+      for (let i = 0; i < splashes; i++) {
+        const sx = startX + this.hash01(i * 131 + 7) * viewW;
+        const sy = startY + this.hash01(i * 149 + 13) * viewH;
+        const phase = (engine.time * 2.2 + this.hash01(i * 167 + 19) * 3) % 1;
+        ctx.strokeStyle = `rgba(205, 226, 230, ${(1 - phase) * 0.32 * ri})`;
+        ctx.beginPath();
+        ctx.ellipse(sx, sy, 1.5 + phase * 6, (1.5 + phase * 6) * 0.42, 0, 0, Math.PI * 2);
         ctx.stroke();
       }
       ctx.restore();

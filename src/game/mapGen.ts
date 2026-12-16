@@ -81,6 +81,19 @@ export function isOnRoad(x: number, y: number, extraMargin = 0): boolean {
   return false;
 }
 
+/** Surface under a point for rain/mud movement: paved holds up, dirt turns
+ *  to mud, open ground is in between. Null = off-road terrain. */
+export function roadSurfaceAt(x: number, y: number): 'paved' | 'dirt' | null {
+  let dirt = false;
+  for (const r of MAIN_ROADS) {
+    if (distToSegment(x, y, r.x1, r.y1, r.x2, r.y2) <= r.width * 0.5) {
+      if (r.paved) return 'paved';
+      dirt = true;
+    }
+  }
+  return dirt ? 'dirt' : null;
+}
+
 const HOUSE_COLORS = ['#c4a85c', '#5e84a3', '#c8c3b6', '#698f70', '#b5745a'];
 
 export const CITY_ZONE_RADIUS = 580;

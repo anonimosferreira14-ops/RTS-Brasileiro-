@@ -292,6 +292,17 @@ export function GameHUD({
 
           <div className="text-[11px] font-mono-num text-white/75 drop-shadow">
             {fac.shortName} · {formatTime(engine.timeOfDay)} · {fps} FPS
+            {engine.config.weather === 'chuva' && (
+              <>
+                {' · '}
+                <span className={engine.rainIntensity >= 0.6 ? 'text-sky-200' : 'text-white/75'}>
+                  {engine.weatherLabel()}
+                </span>
+                {engine.groundWetness > 0.3 && (
+                  <span className="text-amber-200/90"> · Lama {Math.round(engine.groundWetness * 100)}%</span>
+                )}
+              </>
+            )}
           </div>
 
           {/* Left-edge Quick-Select Unit Tiles (just like the reference HUD) */}
