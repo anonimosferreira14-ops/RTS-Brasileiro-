@@ -171,6 +171,40 @@ export interface BuildingSpec {
   allowsFrontlinePlacement?: boolean;
 }
 
+export interface SoldierBio {
+  fullName: string;
+  age: number;
+  hometown: string;
+  previousProfession: string;
+  motive: string;
+  backstory: string;
+}
+
+export interface CrewMember {
+  name: string;
+  duty: string;
+  bio: SoldierBio;
+}
+
+/** Battle history carried by a vehicle (and, in miniature, by soldiers and
+ *  defensive buildings): engagements are counted when combat resumes after
+ *  a quiet gap, kills/damage are credited to the actual shooter. */
+export interface CombatRecord {
+  battles: number;
+  kills: number;
+  vehicleKills: number;
+  shotsFired: number;
+  damageDealt: number;
+  damageTaken: number;
+  lastCombatAt: number; // engine time of last shot/hit (-999 = never)
+}
+
+export type InspectTarget =
+  | { kind: 'soldier'; id: number; squadId: number }
+  | { kind: 'vehicle'; id: number }
+  | { kind: 'building'; id: number }
+  | { kind: 'urban'; id: number };
+
 export interface Soldier {
   id: number;
   squadId: number;
@@ -183,6 +217,8 @@ export interface Soldier {
   accuracy: number;
   courage: number;
   trait: SoldierTrait;
+  bio: SoldierBio;
+  record: CombatRecord;
   skinTone: string;
   helmetVariant: 0 | 1 | 2;
   packVariant: 0 | 1 | 2;
@@ -307,6 +343,12 @@ export interface Vehicle {
   xp: number;
   veterancy: 0 | 1 | 2 | 3;
   order: 'idle' | 'move' | 'attack_move';
+  callsign: string;
+  crew: CrewMember[]; // men drawn from the barracks; they occupy personnel slots
+  crewRequired: number;
+  record: CombatRecord;
+  commissionedAt: number; // engine time it rolled out
+  killCredited?: boolean;
 }
 
 export interface VehicleWreck {
@@ -389,7 +431,12 @@ export interface Building {
     label: string;
     remaining: number;
     total: number;
+    personnel: number; // trainees (squad) or crew (vehicle) reserved from barracks capacity
+    waitingCrew?: boolean; // finished vehicle held in the workshop: no crew/capacity yet
+    waitingNotified?: boolean;
   }>;
+  builtAt: number; // engine time construction started (0 = starting base)
+  record: CombatRecord; // turret posts: shots/kills; every building: damage taken
   workTimer: number;
   fireCooldown: number;
   selected: boolean;
@@ -558,6 +605,11 @@ export interface Projectile {
   isAntiAir: boolean;
   targetAircraftId?: number;
   targetDroneId?: number;
+  // Shooter attribution for battle history (kills/damage credit).
+  sourceSoldierId?: number;
+  sourceSquadId?: number;
+  sourceVehicleId?: number;
+  sourceBuildingId?: number;
 }
 
 export interface Particle {
@@ -638,6 +690,8 @@ export interface FpvDrone {
   terminal: boolean;
   life: number;
   maxLife: number;
+  sourceSoldierId?: number; // operator, for kill/damage credit
+  sourceSquadId?: number;
 }
 
 export interface PropItem {

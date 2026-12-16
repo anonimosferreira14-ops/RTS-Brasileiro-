@@ -1445,7 +1445,7 @@ export class RTSRenderer {
     for (const b of engine.buildings) {
       if (!inView(b.x, b.y, 160)) continue;
       if (b.team !== 'player' && !engine.isVisibleTo('player', b.x, b.y)) continue;
-      this.drawMilitaryBuilding(ctx, b, engine.time, b.team === 'player' ? engine.config.playerFaction : engine.config.enemyFaction);
+      this.drawMilitaryBuilding(ctx, b, engine.time, b.team === 'player' ? engine.config.playerFaction : engine.config.enemyFaction, engine);
       if (b.progress >= 100 && b.hp < b.maxHp * 0.68 && b.kind !== 'trincheira') {
         ctx.save();
         ctx.translate(b.x, b.y - b.height * 0.22);
@@ -1523,6 +1523,38 @@ export class RTSRenderer {
       }
 
       this.drawVehicle(ctx, v, engine.time, vehicleEnv);
+    }
+
+    // 11.5 Inspected entity ring (item 1 click-to-inspect)
+    if (engine.inspected) {
+      const t = engine.inspected;
+      let ix: number | null = null;
+      let iy = 0;
+      let ir = 22;
+      if (t.kind === 'soldier') {
+        const sol = engine.squads.find((sq) => sq.id === t.squadId)?.soldiers.find((x) => x.id === t.id);
+        if (sol && sol.state !== 'dead') { ix = sol.x; iy = sol.y; ir = 17; }
+      } else if (t.kind === 'vehicle') {
+        const v = engine.vehicles.find((x) => x.id === t.id);
+        if (v) { ix = v.x; iy = v.y; ir = 36; }
+      } else if (t.kind === 'building') {
+        const b = engine.buildings.find((x) => x.id === t.id);
+        if (b) { ix = b.x; iy = b.y; ir = Math.max(b.width, b.height) * 0.62; }
+      } else {
+        const ub = engine.urbanBuildings.find((x) => x.id === t.id);
+        if (ub) { ix = ub.x; iy = ub.y; ir = Math.max(ub.width, ub.height) * 0.62; }
+      }
+      if (ix !== null) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(251, 191, 36, 0.95)';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([7, 5]);
+        ctx.lineDashOffset = -engine.time * 22;
+        ctx.beginPath();
+        ctx.arc(ix, iy, ir + Math.sin(engine.time * 4) * 1.6, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
     }
 
     // 12. Trees & Palms
@@ -3681,7 +3713,7 @@ export class RTSRenderer {
    * improvisado com lona e pneu. Porta sul no centro do bloco, spawn
    * lateral marchando ao rally como já era.
    */
-  private drawBarracks(ctx: CanvasRenderingContext2D, b: Building, faction: FactionId | 'rebel', time: number) {
+  private drawBarracks(ctx: CanvasRenderingContext2D, b: Building, faction: FactionId | 'rebel', time: number, engine?: RTSGameEngine) {
     const hw = b.width * 0.5, hh = b.height * 0.5;
     const pal = {
       brasil: { ground: '#5c5a4c', parade: '#6b685a', wall: '#5a6448', roof: '#46523a', trim: '#2f6d34', sign: 'QUARTEL' },
@@ -3694,19 +3726,20 @@ export class RTSRenderer {
     // Pátio do aquartelamento + pátio de formatura com marcações
     ctx.fillStyle = pal.ground;
     ctx.fillRect(-hw, -hh, b.width, b.height);
+    const yardY = -hh + 7 + Math.max(30, b.height * 0.34) + 5;
     ctx.fillStyle = pal.parade;
-    ctx.fillRect(-hw + 6, 8, b.width - 12, hh - 12);
+    ctx.fillRect(-hw + 6, yardY, b.width - 12, hh - yardY - 5);
     ctx.strokeStyle = 'rgba(238, 232, 212, 0.5)'; ctx.lineWidth = 1.2;
-    ctx.strokeRect(-hw + 10, 12, b.width - 20, hh - 20);
+    ctx.strokeRect(-hw + 10, yardY + 4, b.width - 20, hh - yardY - 13);
     ctx.beginPath();
-    ctx.moveTo(0, 12); ctx.lineTo(0, hh - 8);
+    ctx.moveTo(-6, yardY + 4); ctx.lineTo(-6, hh - 9);
     ctx.stroke();
     ctx.fillStyle = 'rgba(20,18,14,0.25)';
     for (let i = 0; i < 6; i++) ctx.fillRect(-hw + 10 + ((b.id * 37 + i * 29) % (b.width - 24)), -hh + 6 + ((b.id * 17 + i * 23) % (b.height - 16)), 7, 3);
 
     // Bloco principal (norte): telhado, fachada sul, janelas, porta
-    const bx = -hw + 10, by = -hh + 7, bw = b.width - 20, bh = 30;
-    const facadeH = 15;
+    const bx = -hw + 10, by = -hh + 7, bw = b.width - 20, bh = Math.max(30, b.height * 0.34);
+    const facadeH = 17;
     ctx.fillStyle = 'rgba(10,10,8,0.4)';
     ctx.fillRect(bx + 9, by + 11, bw, bh);
     ctx.fillStyle = pal.wall;
@@ -3855,7 +3888,7 @@ export class RTSRenderer {
     }
 
     // Mastro com bandeira da nação no pátio de formatura
-    const fx = hw - 16, fy = 16;
+    const fx = -6, fy = 18;
     ctx.strokeStyle = 'rgba(10,10,8,0.4)'; ctx.lineWidth = 2;
     ctx.beginPath(); ctx.moveTo(fx, fy + 8); ctx.lineTo(fx + 13, fy + 24); ctx.stroke();
     ctx.fillStyle = '#6e685c';
@@ -3876,9 +3909,132 @@ export class RTSRenderer {
     ctx.moveTo(bx + 8, by + 6); ctx.lineTo(bx + 8, by - 12);
     ctx.moveTo(bx + 4, by - 9); ctx.lineTo(bx + 12, by - 9);
     ctx.stroke();
+
+    // --- Item 2: trainees in the yard while a squad is being generated ---
+    // Head of this quartel's queue = the class under instruction: half on
+    // physical training (PT) on the west side, half on the firing range
+    // east; the groups swap at half-time. If no squad is training but a
+    // vehicle crew is reserved in the oficina, the crew class trains here
+    // instead (first operational quartel of the team only).
+    if (b.progress >= 100 && engine) {
+      const head = b.productionQueue[0];
+      let trainees = 0;
+      let progress01 = 0;
+      let label = '';
+      if (head && head.type === 'squad') {
+        trainees = head.personnel;
+        progress01 = 1 - head.remaining / Math.max(0.1, head.total);
+        label = `TREINO ${trainees} · ${Math.ceil(head.remaining)}s`;
+      } else {
+        const firstQuartel = engine.buildings.find(
+          (x) => x.team === b.team && x.kind === 'quartel' && x.progress >= 100
+        );
+        const crewItem = engine.buildings
+          .filter((x) => x.team === b.team && x.kind === 'oficina')
+          .flatMap((x) => x.productionQueue)
+          .find((q) => q.type === 'vehicle');
+        if (firstQuartel?.id === b.id && crewItem) {
+          trainees = crewItem.personnel;
+          progress01 = 1 - crewItem.remaining / Math.max(0.1, crewItem.total);
+          label = crewItem.waitingCrew ? `TRIPULAÇÃO AGUARDANDO ${trainees}` : `TRIPULAÇÃO EM TREINO ${trainees}`;
+        }
+      }
+      if (trainees > 0) {
+        const yardTop = -hh + 7 + Math.max(30, b.height * 0.34) + 9;
+        const yardBottom = hh - 10;
+        const yardH = Math.max(18, yardBottom - yardTop);
+        const skins = ['#d6ad8b', '#bd8f6a', '#9c6e4b', '#754e34'];
+        const figure = (x: number, y: number, i: number, mode: 'pt' | 'shoot') => {
+          const ph = time * 6 + i * 1.7;
+          ctx.fillStyle = 'rgba(10,10,8,0.35)';
+          ctx.beginPath(); ctx.ellipse(x + 3, y + 5, 6, 2.4, 0, 0, Math.PI * 2); ctx.fill();
+          ctx.strokeStyle = '#2c3324'; ctx.lineWidth = 2.2; ctx.lineCap = 'round';
+          if (mode === 'pt') {
+            // jumping-jack / squat cycle: legs and arms swing with phase
+            const spread = 3 + Math.abs(Math.sin(ph)) * 3.4;
+            const bob = Math.abs(Math.sin(ph)) * 2.2;
+            ctx.beginPath();
+            ctx.moveTo(x, y + 1 - bob); ctx.lineTo(x - spread, y + 6);
+            ctx.moveTo(x, y + 1 - bob); ctx.lineTo(x + spread, y + 6);
+            ctx.moveTo(x, y - 3 - bob); ctx.lineTo(x - spread - 1, y - 7 - bob * 1.6);
+            ctx.moveTo(x, y - 3 - bob); ctx.lineTo(x + spread + 1, y - 7 - bob * 1.6);
+            ctx.stroke();
+            ctx.fillStyle = pal.wall;
+            ctx.beginPath(); ctx.ellipse(x, y - 2 - bob, 3.4, 4.4, 0, 0, Math.PI * 2); ctx.fill();
+            ctx.fillStyle = skins[i % skins.length];
+            ctx.beginPath(); ctx.arc(x, y - 7.5 - bob, 2.6, 0, Math.PI * 2); ctx.fill();
+            ctx.fillStyle = pal.roof;
+            ctx.beginPath(); ctx.arc(x, y - 8.4 - bob, 2.9, Math.PI, Math.PI * 2); ctx.fill();
+          } else {
+            // kneeling on the firing line, rifle toward the targets (east)
+            const recoil = Math.max(0, Math.sin(time * 2.4 + i * 2.1)) > 0.92 ? 1.4 : 0;
+            ctx.beginPath();
+            ctx.moveTo(x - 1, y + 2); ctx.lineTo(x - 4, y + 6);
+            ctx.moveTo(x + 1, y + 2); ctx.lineTo(x + 3, y + 6);
+            ctx.stroke();
+            ctx.fillStyle = pal.wall;
+            ctx.beginPath(); ctx.ellipse(x - recoil, y - 1, 3.6, 4.2, 0.35, 0, Math.PI * 2); ctx.fill();
+            ctx.fillStyle = skins[i % skins.length];
+            ctx.beginPath(); ctx.arc(x + 1 - recoil, y - 6, 2.6, 0, Math.PI * 2); ctx.fill();
+            ctx.fillStyle = pal.roof;
+            ctx.beginPath(); ctx.arc(x + 1 - recoil, y - 6.9, 2.9, Math.PI, Math.PI * 2); ctx.fill();
+            ctx.strokeStyle = '#1d1a16'; ctx.lineWidth = 1.8;
+            ctx.beginPath(); ctx.moveTo(x + 2 - recoil, y - 3); ctx.lineTo(x + 11 - recoil, y - 4.5); ctx.stroke();
+            if (recoil > 0) {
+              ctx.fillStyle = 'rgba(253,224,130,0.95)';
+              ctx.beginPath(); ctx.arc(x + 13, y - 4.8, 2.4, 0, Math.PI * 2); ctx.fill();
+            }
+          }
+          ctx.lineCap = 'butt';
+        };
+
+        // PT ground (west): worn dirt patch + rows of trainees
+        ctx.fillStyle = 'rgba(112,96,70,0.55)';
+        ctx.fillRect(-hw + 12, yardTop, hw - 24, yardH);
+        ctx.strokeStyle = 'rgba(238,232,212,0.35)'; ctx.lineWidth = 1;
+        ctx.strokeRect(-hw + 14, yardTop + 2, hw - 28, yardH - 4);
+        // Firing range (east): lane lines + target silhouettes
+        ctx.fillStyle = 'rgba(90,84,66,0.5)';
+        ctx.fillRect(2, yardTop, hw - 14, yardH);
+        const rows = Math.max(2, Math.min(5, Math.ceil(trainees / 2)));
+        for (let r = 0; r < rows; r++) {
+          const ty = yardTop + 6 + (r * (yardH - 10)) / Math.max(1, rows - 1 || 1);
+          ctx.strokeStyle = 'rgba(238,232,212,0.3)';
+          ctx.beginPath(); ctx.moveTo(6, ty + 4); ctx.lineTo(hw - 18, ty + 4); ctx.stroke();
+          // target: post + silhouette board
+          ctx.fillStyle = '#4a4234'; ctx.fillRect(hw - 16, ty - 1, 2, 7);
+          ctx.fillStyle = '#d8d2c2'; ctx.fillRect(hw - 19, ty - 8, 7, 8);
+          ctx.fillStyle = '#8a2f28'; ctx.beginPath(); ctx.arc(hw - 15.5, ty - 4, 1.8, 0, Math.PI * 2); ctx.fill();
+        }
+
+        const swap = progress01 >= 0.5;
+        for (let i = 0; i < trainees; i++) {
+          const inPt = (i % 2 === 0) !== swap;
+          const slot = Math.floor(i / 2);
+          const col = slot % 3;
+          const row = Math.floor(slot / 3);
+          if (inPt) {
+            figure(-hw + 26 + col * 17, yardTop + 11 + row * Math.max(13, yardH / 3), i, 'pt');
+          } else {
+            const ty = yardTop + 6 + (Math.min(rows - 1, slot) * (yardH - 10)) / Math.max(1, rows - 1 || 1);
+            figure(18 + (slot >= rows ? 14 : 0), ty, i, 'shoot');
+          }
+        }
+        // Instructor watching the yard
+        figure(-10, yardTop + yardH * 0.5, 99, 'shoot');
+
+        ctx.font = 'bold 8px "JetBrains Mono", monospace';
+        const tw = ctx.measureText(label).width + 12;
+        ctx.fillStyle = 'rgba(24,26,21,0.92)';
+        ctx.fillRect(-tw * 0.5, -hh - 19, tw, 12);
+        ctx.fillStyle = '#e8dfc8';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(label, 0, -hh - 13);
+      }
+    }
   }
 
-  private drawMilitaryBuilding(ctx: CanvasRenderingContext2D, b: Building, time: number, faction: FactionId | 'rebel' = 'brasil') {
+  private drawMilitaryBuilding(ctx: CanvasRenderingContext2D, b: Building, time: number, faction: FactionId | 'rebel' = 'brasil', engine?: RTSGameEngine) {
     const teamColor = b.team === 'player' ? '#5e88b8' : '#a84743';
     const damaged = b.progress >= 100 && b.hp < b.maxHp * 0.65;
 
@@ -4457,7 +4613,7 @@ export class RTSRenderer {
         ctx.arc(-34, -22, 4.5, 0, Math.PI * 2);
         ctx.fill();
       } else if (b.kind === 'quartel') {
-        this.drawBarracks(ctx, b, faction, time);
+        this.drawBarracks(ctx, b, faction, time, engine);
       } else {
         ctx.fillStyle = '#3d4236';
         ctx.fillRect(-b.width * 0.5, -b.height * 0.5, b.width, b.height);
@@ -4619,6 +4775,17 @@ export class RTSRenderer {
       const q = b.productionQueue[0];
       const pct = 1 - q.remaining / q.total;
       this.drawMiniBar(ctx, 0, b.height * 0.5 + 18, b.width * 0.8, pct, '#c9a236');
+    }
+    if (b.productionQueue[0]?.waitingCrew) {
+      const label = `SEM TRIPULAÇÃO · ${b.productionQueue[0].personnel} HOMENS`;
+      ctx.font = 'bold 8px "JetBrains Mono", monospace';
+      const tw = ctx.measureText(label).width + 12;
+      ctx.fillStyle = 'rgba(116, 36, 30, 0.94)';
+      ctx.fillRect(-tw * 0.5, -b.height * 0.5 - 24, tw, 12);
+      ctx.fillStyle = '#f5deda';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, 0, -b.height * 0.5 - 18);
     }
 
     ctx.restore();

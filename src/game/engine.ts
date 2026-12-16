@@ -27,6 +27,7 @@ import {
   WORLD_HEIGHT,
   WORLD_WIDTH,
 } from './mapGen';
+import { createSoldierBio, crewDuties, emptyRecord, vehicleCallsign, vehicleCrewSize } from './lore';
 import {
   AircraftSortie,
   BattleStats,
@@ -42,6 +43,7 @@ import {
   FpvDrone,
   GameConfig,
   HUDNotification,
+  InspectTarget,
   Particle,
   PlacementState,
   Projectile,
@@ -68,6 +70,21 @@ export const FOG_COLS = Math.ceil(WORLD_WIDTH / FOG_CELL);
 export const FOG_ROWS = Math.ceil(WORLD_HEIGHT / FOG_CELL);
 export const MAX_SQUADS = 12;
 export const MAX_VEHICLES = 8;
+/** Item 2 (David 15/12 23:39): the barracks is the manpower bottleneck.
+ *  Each operational quartel sustains this many men in the field (infantry
+ *  + vehicle crews + men in training/queued crew), and a player may have
+ *  at most MAX_BARRACKS of them (also BUILDING_SPECS.quartel.maxCount).
+ *  2 x 60 = 120 = MAX_SQUADS full 10-man squads, so the old squad cap and
+ *  the new manpower cap meet exactly at full build-out. */
+export const SOLDIERS_PER_BARRACKS = 60;
+export const MAX_BARRACKS = 2;
+
+interface ShotSource {
+  soldierId?: number;
+  squadId?: number;
+  vehicleId?: number;
+  buildingId?: number;
+}
 
 export class RTSGameEngine {
   public config: GameConfig;
@@ -155,6 +172,8 @@ export class RTSGameEngine {
   };
 
   public notifications: HUDNotification[] = [];
+  /** Item 1: click-to-inspect sheet target (any team, fog permitting). */
+  public inspected: InspectTarget | null = null;
   private nextId = 1000;
   private aiTimer = 0;
   private aiMemory = {
@@ -294,11 +313,11 @@ export class RTSGameEngine {
     // Symmetric Start: Mini-city (13 houses each), HQ, Galpão, and 1 operational Quartel per side
     this.createBuilding('player', 'hq', pBase.x, pBase.y, true);
     this.createBuilding('player', 'galpao', pBase.x - pDir * 130, pBase.y - 135, true);
-    this.createBuilding('player', 'quartel', pBase.x + pDir * 165, pBase.y, true);
+    this.createBuilding('player', 'quartel', pBase.x + pDir * 192, pBase.y, true);
 
     this.createBuilding('enemy', 'hq', eBase.x, eBase.y, true);
     this.createBuilding('enemy', 'galpao', eBase.x - eDir * 130, eBase.y + 135, true);
-    this.createBuilding('enemy', 'quartel', eBase.x + eDir * 165, eBase.y, true);
+    this.createBuilding('enemy', 'quartel', eBase.x + eDir * 192, eBase.y, true);
 
     // Symmetric Start: 1 initial Fuzileiros squad per side with mixed ranks (veterans + experienced + recruits)
     const initialRanks: VeterancyRank[] = [
@@ -318,7 +337,7 @@ export class RTSGameEngine {
       this.config.playerFaction,
       'fuzileiros',
       SQUAD_TEMPLATES.fuzileiros.name,
-      pBase.x + pDir * 270,
+      pBase.x + pDir * 318,
       pBase.y + 20,
       SQUAD_TEMPLATES.fuzileiros.roles,
       300,
@@ -332,7 +351,7 @@ export class RTSGameEngine {
       this.config.enemyFaction,
       'fuzileiros',
       SQUAD_TEMPLATES.fuzileiros.name,
-      eBase.x + eDir * 270,
+      eBase.x + eDir * 318,
       eBase.y + 20,
       SQUAD_TEMPLATES.fuzileiros.roles,
       300,
@@ -391,6 +410,11 @@ export class RTSGameEngine {
       xp: 0,
       veterancy: 0,
       order: 'idle',
+      callsign: vehicleCallsign('rebel', 3),
+      crew: this.makeCrew('rebel', REBEL_TECHNICAL_SPEC),
+      crewRequired: vehicleCrewSize(REBEL_TECHNICAL_SPEC),
+      record: emptyRecord(),
+      commissionedAt: 0,
     });
   }
 
@@ -429,6 +453,8 @@ export class RTSGameEngine {
       sightRange: spec.sightRange,
       garrisonSquadIds: [],
       productionQueue: [],
+      builtAt: this.time,
+      record: emptyRecord(),
       workTimer: 0,
       fireCooldown: 0,
       selected: false,
@@ -1387,6 +1413,58 @@ export class RTSGameEngine {
     return { active, queued, total: active + queued, cap: MAX_SQUADS };
   }
 
+  /** Manpower accounting (item 2): every man in the field, every vehicle
+   *  crewman and every man already reserved in a production queue counts
+   *  against the capacity of the operational barracks. Downed men still
+   *  occupy their slot until they die or recover. */
+  public getPersonnelUsage(team: 'player' | 'enemy'): {
+    field: number;
+    crew: number;
+    queued: number;
+    total: number;
+    capacity: number;
+    barracksOperational: number;
+    barracksTotal: number;
+    perBarracks: number;
+    maxBarracks: number;
+  } {
+    const field = this.squads
+      .filter((sq) => sq.team === team)
+      .reduce((acc, sq) => acc + sq.soldiers.filter((sol) => sol.state !== 'dead').length, 0);
+    const crew = this.vehicles
+      .filter((v) => v.team === team)
+      .reduce((acc, v) => acc + v.crew.length, 0);
+    const queued = this.buildings
+      .filter((b) => b.team === team)
+      .reduce((acc, b) => acc + b.productionQueue.reduce((a, q) => a + q.personnel, 0), 0);
+    const barracks = this.buildings.filter((b) => b.team === team && b.kind === 'quartel');
+    const operational = barracks.filter((b) => b.progress >= 100).length;
+    return {
+      field,
+      crew,
+      queued,
+      total: field + crew + queued,
+      capacity: operational * SOLDIERS_PER_BARRACKS,
+      barracksOperational: operational,
+      barracksTotal: barracks.length,
+      perBarracks: SOLDIERS_PER_BARRACKS,
+      maxBarracks: MAX_BARRACKS,
+    };
+  }
+
+  private personnelBlockReason(team: 'player' | 'enemy', needed: number, what: string): string | null {
+    const u = this.getPersonnelUsage(team);
+    if (u.barracksOperational === 0) {
+      return `Sem Quartel operacional: não há homens para ${what}. Construa/conclua um Quartel primeiro.`;
+    }
+    if (u.total + needed > u.capacity) {
+      return u.barracksTotal < u.maxBarracks
+        ? `Efetivo no limite do Quartel (${u.total}/${u.capacity} homens). Construa um 2º Quartel (máx. ${u.maxBarracks}) para ${what}.`
+        : `Efetivo máximo atingido (${u.total}/${u.capacity} homens nos ${u.barracksOperational} quartéis). Perdas liberam vagas para ${what}.`;
+    }
+    return null;
+  }
+
   public queueSquad(team: 'player' | 'enemy', kind: SquadKind): boolean {
     const faction: FactionId | 'rebel' =
       kind === 'fpv_rebel' ? 'rebel' : team === 'player' ? this.config.playerFaction : this.config.enemyFaction;
@@ -1419,6 +1497,14 @@ export class RTSGameEngine {
       }
       return false;
     }
+    const personnelBlock = this.personnelBlockReason(team, tpl.roles.length, `treinar ${tpl.name} (${tpl.roles.length} homens)`);
+    if (personnelBlock) {
+      if (team === 'player') {
+        tacticalAudio.playError();
+        this.notify(personnelBlock, 'warn');
+      }
+      return false;
+    }
     if (econ.supply < tpl.costSupply || econ.food < tpl.costFood) {
       if (team === 'player') {
         tacticalAudio.playError();
@@ -1438,6 +1524,7 @@ export class RTSGameEngine {
       label: tpl.name,
       remaining: time,
       total: time,
+      personnel: tpl.roles.length,
     });
 
     if (team === 'player') {
@@ -1481,6 +1568,17 @@ export class RTSGameEngine {
       }
       return false;
     }
+    // Item 2: a vehicle is not a robot — its crew is drawn from the
+    // barracks and occupies personnel slots. No men, no vehicle.
+    const crewNeeded = vehicleCrewSize(spec);
+    const crewBlock = this.personnelBlockReason(team, crewNeeded, `tripular o ${spec.name} (${crewNeeded} homens)`);
+    if (crewBlock) {
+      if (team === 'player') {
+        tacticalAudio.playError();
+        this.notify(crewBlock, 'warn');
+      }
+      return false;
+    }
     const econ = this.economy[team];
     if (econ.supply < spec.costSupply || econ.fuel < spec.costFuel) {
       if (team === 'player') {
@@ -1498,6 +1596,7 @@ export class RTSGameEngine {
       label: spec.name,
       remaining: spec.buildTime,
       total: spec.buildTime,
+      personnel: crewNeeded,
     });
     if (team === 'player') tacticalAudio.playClick();
     return true;
@@ -1725,6 +1824,8 @@ export class RTSGameEngine {
         accuracy: profile.accuracy,
         courage: profile.courage,
         trait: profile.trait,
+        bio: createSoldierBio(faction, role, profile.rank, profile.name, profile.trait),
+        record: emptyRecord(),
         skinTone: profile.skinTone,
         helmetVariant: profile.helmetVariant,
         packVariant: profile.packVariant,
@@ -1847,6 +1948,22 @@ export class RTSGameEngine {
     return squad;
   }
 
+  /** Crew drawn from the barracks: named men with duties and biographies,
+   *  generated the moment the vehicle rolls out (their slots were reserved
+   *  when the vehicle was queued). */
+  private makeCrew(faction: FactionId | 'rebel', spec: VehicleSpec) {
+    const used = new Set<string>();
+    return crewDuties(spec).map((duty, i) => {
+      const profile = createUniqueSoldierProfile(faction, 'fuzileiro', i === 0 ? 'veterano' : undefined, i, used);
+      used.add(profile.name);
+      return {
+        name: profile.name,
+        duty,
+        bio: createSoldierBio(faction, 'fuzileiro', profile.rank, profile.name, profile.trait),
+      };
+    });
+  }
+
   public spawnVehicle(team: 'player' | 'enemy', spec: VehicleSpec, x: number, y: number, rallyX?: number, rallyY?: number): Vehicle {
     const faction = team === 'player' ? this.config.playerFaction : this.config.enemyFaction;
     // Fan successive vehicles around the rally instead of stacking on it
@@ -1885,6 +2002,11 @@ export class RTSGameEngine {
       xp: 0,
       veterancy: 0,
       order: rallyX !== undefined ? 'attack_move' : 'idle',
+      callsign: vehicleCallsign(faction, this.nextId),
+      crew: this.makeCrew(faction, spec),
+      crewRequired: vehicleCrewSize(spec),
+      record: emptyRecord(),
+      commissionedAt: this.time,
     };
     this.vehicles.push(v);
     return v;
@@ -1915,6 +2037,81 @@ export class RTSGameEngine {
     }
   }
 
+  /** Item 1: click anything — soldier, vehicle/tank, military building or
+   *  urban block, any team — and get its sheet. Honest fog: non-player
+   *  entities only inspect while currently visible (allied rebels count as
+   *  visible, same rule as the renderer); urban blocks are terrain. */
+  public inspectAt(wx: number, wy: number): InspectTarget | null {
+    const visible = (team: TeamId, x: number, y: number) =>
+      team === 'player' ||
+      (team === 'rebel' && this.rebelDiplomacy.relation === 'allied') ||
+      this.isVisibleTo('player', x, y);
+
+    // 1) Nearest soldier (the man himself, not just his squad)
+    let bestSoldier: InspectTarget | null = null;
+    let bestD = 30;
+    for (const sq of this.squads) {
+      if (sq.embarkedVehicleId !== null || !visible(sq.team, sq.x, sq.y)) continue;
+      for (const sol of sq.soldiers) {
+        if (sol.state === 'dead') continue;
+        const d = Math.hypot(sol.x - wx, sol.y - wy);
+        if (d < bestD) {
+          bestD = d;
+          bestSoldier = { kind: 'soldier', id: sol.id, squadId: sq.id };
+        }
+      }
+    }
+    if (bestSoldier) {
+      this.inspected = bestSoldier;
+      return bestSoldier;
+    }
+
+    // 2) Vehicle / tank
+    let bestVehicle: InspectTarget | null = null;
+    bestD = 40;
+    for (const v of this.vehicles) {
+      if (!visible(v.team, v.x, v.y)) continue;
+      const d = Math.hypot(v.x - wx, v.y - wy);
+      if (d < bestD) {
+        bestD = d;
+        bestVehicle = { kind: 'vehicle', id: v.id };
+      }
+    }
+    if (bestVehicle) {
+      this.inspected = bestVehicle;
+      return bestVehicle;
+    }
+
+    // 3) Military building (smallest footprint wins on overlap)
+    let bestBuilding: InspectTarget | null = null;
+    let bestArea = Infinity;
+    for (const b of this.buildings) {
+      if (!visible(b.team, b.x, b.y)) continue;
+      if (Math.abs(wx - b.x) <= b.width * 0.55 && Math.abs(wy - b.y) <= b.height * 0.55) {
+        const area = b.width * b.height;
+        if (area < bestArea) {
+          bestArea = area;
+          bestBuilding = { kind: 'building', id: b.id };
+        }
+      }
+    }
+    if (bestBuilding) {
+      this.inspected = bestBuilding;
+      return bestBuilding;
+    }
+
+    // 4) Urban block
+    for (const ub of this.urbanBuildings) {
+      if (Math.abs(wx - ub.x) <= ub.width * 0.55 && Math.abs(wy - ub.y) <= ub.height * 0.55) {
+        this.inspected = { kind: 'urban', id: ub.id };
+        return this.inspected;
+      }
+    }
+
+    this.inspected = null;
+    return null;
+  }
+
   public selectInBox(x1: number, y1: number, x2: number, y2: number, additive: boolean) {
     const minX = Math.min(x1, x2);
     const maxX = Math.max(x1, x2);
@@ -1929,6 +2126,9 @@ export class RTSGameEngine {
     if (isClick) {
       const cx = (x1 + x2) * 0.5;
       const cy = (y1 + y2) * 0.5;
+      // Item 1: every click also opens the inspected sheet (enemy/rebel/
+      // urban included); player entities additionally get selected below.
+      this.inspectAt(cx, cy);
 
       // Priority 1: Player vehicles
       for (const v of this.vehicles) {
@@ -1968,6 +2168,7 @@ export class RTSGameEngine {
         }
       }
     } else {
+      this.inspected = null; // drag-select is a command gesture, not inspection
       for (const s of this.squads) {
         if (s.team !== 'player' || s.embarkedVehicleId !== null) continue;
         if (s.x >= minX && s.x <= maxX && s.y >= minY && s.y <= maxY) {
@@ -2692,7 +2893,28 @@ export class RTSGameEngine {
       if (b.productionQueue.length > 0) {
         const item = b.productionQueue[0];
         item.remaining -= dt;
-        if (item.remaining <= 0) {
+        if (item.remaining <= 0 && item.type === 'vehicle' && (b.team === 'player' || b.team === 'enemy')) {
+          // Item 2: finished hull, no crew = it does NOT leave the
+          // workshop. Slots were reserved at queue time, so this only
+          // bites when a quartel was lost meanwhile (capacity shrank) —
+          // the vehicle waits, finished, until men/capacity exist again.
+          const u = this.getPersonnelUsage(b.team);
+          const othersReserved = u.total - item.personnel;
+          if (u.barracksOperational === 0 || othersReserved + item.personnel > u.capacity) {
+            item.remaining = 0;
+            item.waitingCrew = true;
+            if (b.team === 'player' && !item.waitingNotified) {
+              item.waitingNotified = true;
+              this.notify(
+                `${item.label} pronto na Oficina, mas SEM TRIPULAÇÃO (${item.personnel} homens) — não sai sem gente do Quartel (${u.total}/${u.capacity}).`,
+                'warn'
+              );
+            }
+          } else {
+            item.waitingCrew = false;
+          }
+        }
+        if (item.remaining <= 0 && !item.waitingCrew) {
           b.productionQueue.shift();
           const spawnX = b.x + (b.rallyX >= b.x ? b.width * 0.6 + 22 : -(b.width * 0.6 + 22));
           const spawnY = b.y + 12;
@@ -2747,13 +2969,13 @@ export class RTSGameEngine {
             if (droneTarget) {
               b.fireCooldown = 0.22;
               b.turretAmmo = Math.max(0, (b.turretAmmo ?? 0) - 1);
-              this.fireProjectile(b.team, b.x, b.y, droneTarget.x, droneTarget.y, 12, 0, 0, 'tracer_mg', true, undefined, droneTarget.id);
+              this.fireProjectile(b.team, b.x, b.y, droneTarget.x, droneTarget.y, 12, 0, 0, 'tracer_mg', true, undefined, droneTarget.id, 1, { buildingId: b.id });
             } else {
               const target = this.findNearestGroundEnemy(b.team, b.x, b.y, 275 * (1 - 0.15 * this.rainIntensity));
               if (target) {
                 b.fireCooldown = 0.25;
                 b.turretAmmo = Math.max(0, (b.turretAmmo ?? 0) - 1);
-                this.fireProjectile(b.team, b.x, b.y, target.x, target.y, 13, 3, 0, 'tracer_mg', false);
+                this.fireProjectile(b.team, b.x, b.y, target.x, target.y, 13, 3, 0, 'tracer_mg', false, undefined, undefined, 1, { buildingId: b.id });
               }
             }
           } else {
@@ -2763,7 +2985,7 @@ export class RTSGameEngine {
             if (airTarget) {
               b.fireCooldown = 1.1;
               b.turretAmmo = Math.max(0, (b.turretAmmo ?? 0) - 1);
-              this.fireProjectile(b.team, b.x, b.y, airTarget.x, airTarget.y, 48, 40, 22, 'aa_missile', true, airTarget.id);
+              this.fireProjectile(b.team, b.x, b.y, airTarget.x, airTarget.y, 48, 40, 22, 'aa_missile', true, airTarget.id, undefined, 1, { buildingId: b.id });
             } else {
               const droneTarget = this.fpvDrones.find(
                 (d) => this.areHostile(b.team, d.team) && Math.hypot(d.x - b.x, d.y - b.y) <= 430
@@ -2771,7 +2993,7 @@ export class RTSGameEngine {
               if (droneTarget) {
                 b.fireCooldown = 0.85;
                 b.turretAmmo = Math.max(0, (b.turretAmmo ?? 0) - 1);
-                this.fireProjectile(b.team, b.x, b.y, droneTarget.x, droneTarget.y, 32, 0, 12, 'aa_missile', true, undefined, droneTarget.id);
+                this.fireProjectile(b.team, b.x, b.y, droneTarget.x, droneTarget.y, 32, 0, 12, 'aa_missile', true, undefined, droneTarget.id, 1, { buildingId: b.id });
               }
             }
           }
@@ -5350,7 +5572,7 @@ export class RTSGameEngine {
         sol.fireCooldown = 1 / stats.fireRate;
         sol.recoilTimer = 0.2;
         sol.action = 'firing';
-        this.fireProjectile(sq.team, sol.x, sol.y, air.x, air.y, stats.damage, stats.antiArmor, stats.splash, 'aa_missile', true, air.id);
+        this.fireProjectile(sq.team, sol.x, sol.y, air.x, air.y, stats.damage, stats.antiArmor, stats.splash, 'aa_missile', true, air.id, undefined, 1, { soldierId: sol.id, squadId: sq.id });
         return;
       }
 
@@ -5363,7 +5585,7 @@ export class RTSGameEngine {
         sol.fireCooldown = 1 / (stats.fireRate * 1.15);
         sol.recoilTimer = 0.2;
         sol.action = 'firing';
-        this.fireProjectile(sq.team, sol.x, sol.y, drone.x, drone.y, stats.damage, 0, 12, 'aa_missile', true, undefined, drone.id);
+        this.fireProjectile(sq.team, sol.x, sol.y, drone.x, drone.y, stats.damage, 0, 12, 'aa_missile', true, undefined, drone.id, 1, { soldierId: sol.id, squadId: sq.id });
         return;
       }
     }
@@ -5380,7 +5602,7 @@ export class RTSGameEngine {
         sol.fireCooldown = 0.42;
         sol.recoilTimer = 0.16;
         sol.action = 'firing';
-        this.fireProjectile(sq.team, sol.x, sol.y, drone.x, drone.y, 6, 0, 0, 'tracer_mg', true, undefined, drone.id);
+        this.fireProjectile(sq.team, sol.x, sol.y, drone.x, drone.y, 6, 0, 0, 'tracer_mg', true, undefined, drone.id, 1, { soldierId: sol.id, squadId: sq.id });
         return;
       }
     }
@@ -5450,7 +5672,8 @@ export class RTSGameEngine {
       false,
       undefined,
       undefined,
-      spreadMult
+      spreadMult,
+      { soldierId: sol.id, squadId: sq.id }
     );
 
   }
@@ -5674,11 +5897,15 @@ export class RTSGameEngine {
             v.y + Math.sin(v.turretAngle) * (v.spec.turretStyle === 'tank' || v.spec.turretStyle === 'artillery' ? 52 : v.spec.turretStyle === 'autocannon' ? 40 : 30),
             target.x,
             target.y,
-            v.spec.damage,
+            v.spec.damage * (1 + v.veterancy * 0.06),
             v.spec.antiArmor,
             splash,
             pKind,
-            false
+            false,
+            undefined,
+            undefined,
+            1,
+            { vehicleId: v.id }
           );
         } else {
           v.turretAngle = v.angle;
@@ -5983,6 +6210,8 @@ export class RTSGameEngine {
         terminal: false,
         life: 0,
         maxLife: 3.1,
+        sourceSoldierId: sol.id,
+        sourceSquadId: sq.id,
       });
       this.stats.fpvDronesLaunched++;
     }
@@ -6094,6 +6323,8 @@ export class RTSGameEngine {
   }
 
   private detonateFpvDrone(d: FpvDrone) {
+    const source: ShotSource | undefined =
+      d.sourceSoldierId !== undefined ? { soldierId: d.sourceSoldierId, squadId: d.sourceSquadId } : undefined;
     this.spawnExplosion(d.x, d.y, Math.max(18, d.splashRadius * 0.8));
 
     // High damage to light vehicles/trucks & garrisons, reduced vs heavy tracked armor & buildings
@@ -6103,7 +6334,7 @@ export class RTSGameEngine {
       if (dist <= d.splashRadius + 16) {
         const isHeavyArmor = v.spec.wheels === 0 && v.spec.maxHp >= 600;
         const mult = isHeavyArmor ? 0.35 : 2.15;
-        v.hp -= (d.antiArmor * 0.8 + d.damage * 0.35) * mult;
+        this.damageVehicle(v, (d.antiArmor * 0.8 + d.damage * 0.35) * mult, source);
       }
     }
 
@@ -6131,10 +6362,11 @@ export class RTSGameEngine {
           const garrisonBoost = sq.garrisonId !== null ? 1.85 : 1.0;
           const falloff = 1 - (dist / (d.splashRadius + 14)) * 0.5;
           sol.hp -= d.damage * garrisonBoost * falloff;
+          this.damageSoldierRecord(sol, d.damage * garrisonBoost * falloff, source);
           sol.suppressed = Math.min(1, sol.suppressed + 0.45);
           sq.moral = Math.max(0, sq.moral - 5.5);
           if (sol.hp <= 0) {
-            this.handleSoldierDownOrDead(sq, sol, d.team);
+            this.handleSoldierDownOrDead(sq, sol, d.team, source);
           }
         }
       }
@@ -6144,6 +6376,8 @@ export class RTSGameEngine {
       if (!this.areHostile(d.team, b.team)) continue;
       if (Math.hypot(b.x - d.x, b.y - d.y) <= d.splashRadius + 24) {
         b.hp -= d.damage * 0.25 * this.turretDamageMult(b);
+        b.record.damageTaken += d.damage * 0.25 * this.turretDamageMult(b);
+        this.creditDamage(source, d.damage * 0.25);
       }
     }
   }
@@ -6155,6 +6389,92 @@ export class RTSGameEngine {
         this.intelReveals.splice(i, 1);
       }
     }
+  }
+
+  // --- Battle-history attribution (item 1) --------------------------------
+  // Every projectile/FPV carries its shooter; damage and kills are credited
+  // to that soldier/vehicle/building, and an "engagement" (batalha) is
+  // counted when combat resumes after >45s quiet.
+  private touchRecord(rec: { battles: number; lastCombatAt: number }) {
+    if (this.time - rec.lastCombatAt > 45) rec.battles++;
+    rec.lastCombatAt = this.time;
+  }
+
+  private creditDamage(source: ShotSource | undefined, dmg: number) {
+    if (!source || dmg <= 0) return;
+    if (source.vehicleId !== undefined) {
+      const v = this.vehicles.find((x) => x.id === source.vehicleId);
+      if (v) {
+        this.touchRecord(v.record);
+        v.record.damageDealt += dmg;
+        v.xp += dmg * 0.02;
+        this.updateVehicleVeterancy(v);
+      }
+    } else if (source.soldierId !== undefined && source.squadId !== undefined) {
+      const sol = this.squads.find((x) => x.id === source.squadId)?.soldiers.find((x) => x.id === source.soldierId);
+      if (sol) {
+        this.touchRecord(sol.record);
+        sol.record.damageDealt += dmg;
+      }
+    } else if (source.buildingId !== undefined) {
+      const b = this.buildings.find((x) => x.id === source.buildingId);
+      if (b) {
+        this.touchRecord(b.record);
+        b.record.damageDealt += dmg;
+      }
+    }
+  }
+
+  private creditKill(source: ShotSource | undefined, vehicleKill: boolean) {
+    if (!source) return;
+    if (source.vehicleId !== undefined) {
+      const v = this.vehicles.find((x) => x.id === source.vehicleId);
+      if (v) {
+        this.touchRecord(v.record);
+        v.record.kills++;
+        if (vehicleKill) v.record.vehicleKills++;
+        v.xp += vehicleKill ? 30 : 12;
+        this.updateVehicleVeterancy(v);
+      }
+    } else if (source.soldierId !== undefined && source.squadId !== undefined) {
+      const sol = this.squads.find((x) => x.id === source.squadId)?.soldiers.find((x) => x.id === source.soldierId);
+      if (sol) {
+        this.touchRecord(sol.record);
+        sol.record.kills++;
+        if (vehicleKill) sol.record.vehicleKills++;
+      }
+    } else if (source.buildingId !== undefined) {
+      const b = this.buildings.find((x) => x.id === source.buildingId);
+      if (b) {
+        this.touchRecord(b.record);
+        b.record.kills++;
+        if (vehicleKill) b.record.vehicleKills++;
+      }
+    }
+  }
+
+  private updateVehicleVeterancy(v: Vehicle) {
+    v.veterancy = v.xp >= 150 ? 3 : v.xp >= 80 ? 2 : v.xp >= 30 ? 1 : 0;
+  }
+
+  /** Apply damage to a vehicle and write it into both histories. */
+  private damageVehicle(v: Vehicle, dmg: number, source?: ShotSource) {
+    if (dmg <= 0) return;
+    const wasAlive = v.hp > 0;
+    v.hp -= dmg;
+    this.touchRecord(v.record);
+    v.record.damageTaken += dmg;
+    this.creditDamage(source, dmg);
+    if (wasAlive && v.hp <= 0 && !v.killCredited) {
+      v.killCredited = true;
+      this.creditKill(source, true);
+    }
+  }
+
+  private damageSoldierRecord(sol: Soldier, dmg: number, source?: ShotSource) {
+    this.touchRecord(sol.record);
+    sol.record.damageTaken += dmg;
+    this.creditDamage(source, dmg);
   }
 
   private fireProjectile(
@@ -6170,8 +6490,28 @@ export class RTSGameEngine {
     isAntiAir: boolean,
     targetAircraftId?: number,
     targetDroneId?: number,
-    spreadMult = 1
+    spreadMult = 1,
+    source?: ShotSource
   ) {
+    if (source?.vehicleId !== undefined) {
+      const v = this.vehicles.find((x) => x.id === source.vehicleId);
+      if (v) {
+        this.touchRecord(v.record);
+        v.record.shotsFired++;
+      }
+    } else if (source?.soldierId !== undefined && source.squadId !== undefined) {
+      const sol = this.squads.find((x) => x.id === source.squadId)?.soldiers.find((x) => x.id === source.soldierId);
+      if (sol) {
+        this.touchRecord(sol.record);
+        sol.record.shotsFired++;
+      }
+    } else if (source?.buildingId !== undefined) {
+      const b = this.buildings.find((x) => x.id === source.buildingId);
+      if (b) {
+        this.touchRecord(b.record);
+        b.record.shotsFired++;
+      }
+    }
     const baseSpread = kind === 'mortar' ? 28 : kind === 'tracer_mg' ? 14 : 8;
     const spread = baseSpread * spreadMult;
     const targetX = tx + (Math.random() - 0.5) * spread;
@@ -6214,6 +6554,10 @@ export class RTSGameEngine {
       isAntiAir,
       targetAircraftId,
       targetDroneId,
+      sourceSoldierId: source?.soldierId,
+      sourceSquadId: source?.squadId,
+      sourceVehicleId: source?.vehicleId,
+      sourceBuildingId: source?.buildingId,
     });
 
     // Procedural weapon audio: kind + muzzle position; the audio module
@@ -6237,6 +6581,13 @@ export class RTSGameEngine {
     }
   }
 
+  private projectileSource(p: Projectile): ShotSource | undefined {
+    if (p.sourceVehicleId !== undefined) return { vehicleId: p.sourceVehicleId };
+    if (p.sourceSoldierId !== undefined) return { soldierId: p.sourceSoldierId, squadId: p.sourceSquadId };
+    if (p.sourceBuildingId !== undefined) return { buildingId: p.sourceBuildingId };
+    return undefined;
+  }
+
   private updateProjectiles(dt: number) {
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const p = this.projectiles[i];
@@ -6251,7 +6602,10 @@ export class RTSGameEngine {
           p.vx = (dx / dist) * p.speed;
           p.vy = (dy / dist) * p.speed;
           if (dist < 24) {
+            const wasAlive = air.hp > 0;
             air.hp -= p.damage;
+            this.creditDamage(this.projectileSource(p), p.damage);
+            if (wasAlive && air.hp <= 0) this.creditKill(this.projectileSource(p), true);
             this.spawnExplosion(p.x, p.y, 20);
             this.projectiles.splice(i, 1);
             continue;
@@ -6268,7 +6622,10 @@ export class RTSGameEngine {
           p.vx = (dx / dist) * p.speed;
           p.vy = (dy / dist) * p.speed;
           if (dist < 22) {
+            const wasAlive = drone.hp > 0;
             drone.hp -= p.damage;
+            this.creditDamage(this.projectileSource(p), p.damage);
+            if (wasAlive && drone.hp <= 0) this.creditKill(this.projectileSource(p), false);
             this.spawnExplosion(p.x, p.y, 10);
             this.projectiles.splice(i, 1);
             continue;
@@ -6281,10 +6638,10 @@ export class RTSGameEngine {
 
       if (p.life >= p.maxLife) {
         if (p.splashRadius > 0) {
-          this.applySplashDamage(p.team, p.x, p.y, p.splashRadius, p.damage, p.antiArmor, p.kind);
+          this.applySplashDamage(p.team, p.x, p.y, p.splashRadius, p.damage, p.antiArmor, p.kind, this.projectileSource(p));
           this.spawnExplosion(p.x, p.y, p.splashRadius * 0.75);
         } else {
-          this.applyPointDamage(p.team, p.x, p.y, p.damage, p.antiArmor, p.startX, p.startY);
+          this.applyPointDamage(p.team, p.x, p.y, p.damage, p.antiArmor, p.startX, p.startY, this.projectileSource(p));
           if (this.particles.length < 430) {
             // Round I: impact reads by surface — water splash, concrete
             // chips + grey dust, dirt-road tan puff, earth/mud by wetness.
@@ -6357,7 +6714,8 @@ export class RTSGameEngine {
     damage: number,
     antiArmor: number,
     shooterX?: number,
-    shooterY?: number
+    shooterY?: number,
+    source?: ShotSource
   ) {
     // Check enemy soldiers (skip surrendered prisoners — cease fire / no execution)
     for (const sq of this.squads) {
@@ -6396,10 +6754,11 @@ export class RTSGameEngine {
           if (sol.inWire && !sol.inTrench && !sol.inCrater) dmg *= 1.18; // snagged upright, exposed
           if (sq.garrisonId !== null) dmg *= 0.4;
           sol.hp -= dmg;
+          this.damageSoldierRecord(sol, dmg, source);
           sol.suppressed = Math.min(1, sol.suppressed + 0.18);
           sq.moral = Math.max(0, sq.moral - 1.8);
           if (sol.hp <= 0) {
-            this.handleSoldierDownOrDead(sq, sol, attackerTeam);
+            this.handleSoldierDownOrDead(sq, sol, attackerTeam, source);
           }
           return;
         }
@@ -6410,7 +6769,7 @@ export class RTSGameEngine {
     for (const v of this.vehicles) {
       if (!this.areHostile(attackerTeam, v.team)) continue;
       if (Math.hypot(v.x - x, v.y - y) < 28) {
-        v.hp -= Math.max(2, antiArmor * 0.7 + damage * 0.25);
+        this.damageVehicle(v, Math.max(2, antiArmor * 0.7 + damage * 0.25), source);
         return;
       }
     }
@@ -6436,6 +6795,8 @@ export class RTSGameEngine {
       if (!this.areHostile(attackerTeam, b.team)) continue;
       if (Math.abs(x - b.x) <= b.width * 0.55 && Math.abs(y - b.y) <= b.height * 0.55) {
         b.hp -= Math.max(damage * 0.5, antiArmor * 0.65) * this.turretDamageMult(b);
+        b.record.damageTaken += Math.max(damage * 0.5, antiArmor * 0.65) * this.turretDamageMult(b);
+        this.creditDamage(source, Math.max(damage * 0.5, antiArmor * 0.65));
         return;
       }
     }
@@ -6448,7 +6809,8 @@ export class RTSGameEngine {
     radius: number,
     damage: number,
     antiArmor: number,
-    kind: Projectile['kind'] | 'shell' = 'shell'
+    kind: Projectile['kind'] | 'shell' = 'shell',
+    source?: ShotSource
   ) {
     // Artillery/mortar/CAS shelling is bombardment: near misses shake nerve
     // well past the lethal radius, and repeated shells stack. Small direct
@@ -6498,10 +6860,11 @@ export class RTSGameEngine {
             : 1;
           if (sol.inWire && !sol.inTrench && !sol.inCrater) dmg *= 1.15;
           sol.hp -= dmg;
+          this.damageSoldierRecord(sol, dmg, source);
           sol.suppressed = Math.min(1, sol.suppressed + 0.35 * shelter + 0.1);
           sq.moral = Math.max(0, sq.moral - 3.5 * shelter);
           if (sol.hp <= 0) {
-            this.handleSoldierDownOrDead(sq, sol, attackerTeam);
+            this.handleSoldierDownOrDead(sq, sol, attackerTeam, source);
           }
         }
       }
@@ -6530,7 +6893,7 @@ export class RTSGameEngine {
       const d = Math.hypot(v.x - x, v.y - y);
       if (d <= radius + 16) {
         const falloff = 1 - (d / (radius + 20)) * 0.55;
-        v.hp -= Math.max(damage * 0.35, antiArmor) * falloff;
+        this.damageVehicle(v, Math.max(damage * 0.35, antiArmor) * falloff, source);
       }
     }
 
@@ -6551,6 +6914,8 @@ export class RTSGameEngine {
       const d = Math.hypot(b.x - x, b.y - y);
       if (d <= radius + 35) {
         b.hp -= Math.max(damage * 0.5, antiArmor * 0.8) * this.turretDamageMult(b);
+        b.record.damageTaken += Math.max(damage * 0.5, antiArmor * 0.8) * this.turretDamageMult(b);
+        this.creditDamage(source, Math.max(damage * 0.5, antiArmor * 0.8));
       }
     }
 
@@ -6572,11 +6937,12 @@ export class RTSGameEngine {
     }
   }
 
-  private handleSoldierDownOrDead(sq: Squad, sol: Soldier, attackerTeam: TeamId) {
+  private handleSoldierDownOrDead(sq: Squad, sol: Soldier, attackerTeam: TeamId, source?: ShotSource) {
     // Implacável loses own troops' morale if a surrendered prisoner dies near player forces
     if (sq.surrendered) {
       sol.state = 'dead';
       sol.hp = 0;
+      this.creditKill(source, false);
       this.recordCasualty(sq.team); // was missing: prisoner deaths never hit the stats
       if (this.config.philosophy === 'implacavel') {
         let penalized = false;
@@ -6611,6 +6977,7 @@ export class RTSGameEngine {
     } else {
       sol.state = 'dead';
       sol.hp = 0;
+      this.creditKill(source, false);
       this.recordCasualty(sq.team);
     }
 
@@ -7065,6 +7432,10 @@ export class RTSGameEngine {
             { dx: 40, dy: -220 },
             { dx: -40, dy: 220 },
             { dx: dir * 350, dy: 40 },
+            { dx: dir * 210, dy: -240 },
+            { dx: dir * 210, dy: 240 },
+            { dx: -dir * 260, dy: -200 },
+            { dx: -dir * 260, dy: 200 },
           ];
     for (const off of offsets) {
       const cx = baseX + off.dx;
@@ -7096,6 +7467,8 @@ export class RTSGameEngine {
 
     // Exact same progression as player: Quartel -> Fábrica de Munição -> Oficina -> Fazenda / Heliponto / AA / FOB
     const hasQuartelAny = this.buildings.some((b) => b.team === 'enemy' && b.kind === 'quartel');
+    const quartelCount = this.buildings.filter((b) => b.team === 'enemy' && b.kind === 'quartel').length;
+    const personnel = this.getPersonnelUsage('enemy');
     const hasQuartelDone = this.buildings.some((b) => b.team === 'enemy' && b.kind === 'quartel' && b.progress >= 100);
     const hasFabricaAny = this.buildings.some((b) => b.team === 'enemy' && b.kind === 'fabrica_municao');
     const hasFabricaDone = this.buildings.some((b) => b.team === 'enemy' && b.kind === 'fabrica_municao' && b.progress >= 100);
@@ -7119,6 +7492,16 @@ export class RTSGameEngine {
       tryAIBuild('oficina');
     } else if (hasFabricaDone && !hasFazenda && econ.supply >= BUILDING_SPECS.fazenda.costSupply) {
       tryAIBuild('fazenda');
+    } else if (
+      // Item 2: manpower cap is real for the AI too — when the first
+      // quartel's 60 slots fill up, it builds the second (max 2) instead
+      // of stalling recruitment/crews forever.
+      quartelCount === 1 &&
+      hasOficinaDone &&
+      personnel.total >= personnel.capacity - 14 &&
+      econ.supply >= BUILDING_SPECS.quartel.costSupply
+    ) {
+      tryAIBuild('quartel');
     } else if (hasOficinaDone && !hasHeliponto && econ.supply >= BUILDING_SPECS.heliponto.costSupply) {
       tryAIBuild('heliponto');
     } else if (hasFabricaDone && !hasAA && econ.supply >= BUILDING_SPECS.bunker_aa.costSupply) {

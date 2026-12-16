@@ -27,6 +27,14 @@ import {
   VETERANCY_RANK_LABELS,
 } from '../game/factions';
 import { tacticalAudio } from '../game/audio';
+import {
+  BUILDING_LORE,
+  ROLE_LORE,
+  URBAN_LORE,
+  VEHICLE_VETERANCY_LABELS,
+  vehicleCrewSize,
+  vehicleLore,
+} from '../game/lore';
 import { CameraState } from '../game/renderer';
 import { BuildingKind, SoldierAction, SquadKind, Stance } from '../game/types';
 import { Minimap } from './Minimap';
@@ -175,6 +183,7 @@ export function GameHUD({
   );
 
   const squadUsage = engine.getTeamSquadUsage('player');
+  const personnel = engine.getPersonnelUsage('player');
   const activeBuilds = engine.buildings.filter((b) => b.team === 'player' && b.progress < 100);
   const queuedItems = engine.buildings
     .filter((b) => b.team === 'player' && b.productionQueue.length > 0)
@@ -274,6 +283,198 @@ export function GameHUD({
           {missingReq ? `Req: ${BUILDING_SPECS[missingReq].name.split(' ')[0]}` : spec.name}
         </div>
       </button>
+    );
+  };
+
+  // --- Item 1: click-to-inspect sheet (soldier / vehicle / building / urban)
+  const teamLabel = (team: string) =>
+    team === 'player' ? 'Sua força' : team === 'enemy' ? 'Inimigo' : team === 'rebel' ? 'Rebeldes' : 'Neutro';
+  const sheetRow = (label: string, value: string) => (
+    <div key={label} className="flex items-baseline justify-between gap-3 py-0.5 border-b border-white/5">
+      <span className="text-[10px] uppercase tracking-wider text-white/50">{label}</span>
+      <span className="text-[11.5px] font-mono-num text-white/90 text-right">{value}</span>
+    </div>
+  );
+  const renderInspectSheet = () => {
+    const t = engine.inspected;
+    if (!t) return null;
+    let title = 'Registro perdido';
+    let subtitle = '';
+    let purpose = '';
+    let lore = '';
+    let rows: Array<[string, string]> = [];
+    let extra: React.ReactNode = null;
+
+    if (t.kind === 'soldier') {
+      const sq = engine.squads.find((x) => x.id === t.squadId);
+      const sol = sq?.soldiers.find((x) => x.id === t.id);
+      if (sq && sol) {
+        const role = ROLE_LORE[sol.role];
+        title = `${sol.name} · ${sol.bio.fullName}`;
+        subtitle = `${role.title} · ${teamLabel(sq.team)}${sq.faction !== 'rebel' ? ` · ${FACTIONS[sq.faction].shortName}` : ''} · ${sq.name}`;
+        purpose = role.purpose;
+        lore = sol.bio.backstory;
+        rows = [
+          ['Idade / origem', `${sol.bio.age} anos · ${sol.bio.hometown}`],
+          ['Profissão anterior', sol.bio.previousProfession],
+          ['Motivo', sol.bio.motive],
+          ['Traço', SOLDIER_TRAIT_LABELS[sol.trait]],
+          ['Patente / XP', `${VETERANCY_RANK_LABELS[sol.rank]} · ${Math.round(sol.xp)} XP`],
+          ['Estado', sol.state === 'dead' ? 'Baixa' : sol.state === 'downed' ? 'Ferido grave' : ACTION_LABELS[sol.action]],
+          ['Vida / moral', `${Math.max(0, Math.round(sol.hp))}/${sol.maxHp} · ${Math.round(sol.moral)}%`],
+          ['Batalhas / abates', `${sol.record.battles} · ${sol.record.kills}${sol.record.vehicleKills ? ` (${sol.record.vehicleKills} blindado(s))` : ''}`],
+          ['Dano causado / sofrido', `${Math.round(sol.record.damageDealt)} / ${Math.round(sol.record.damageTaken)}`],
+        ];
+      }
+    } else if (t.kind === 'vehicle') {
+      const v = engine.vehicles.find((x) => x.id === t.id);
+      if (v) {
+        const sheet = vehicleLore(v.spec, v.faction);
+        title = `${v.callsign} · ${v.spec.name}`;
+        subtitle = `${v.spec.roleLabel} · ${teamLabel(v.team)}${v.faction !== 'rebel' ? ` · ${FACTIONS[v.faction].shortName}` : ''}`;
+        purpose = sheet.purpose;
+        lore = sheet.lore;
+        rows = [
+          ['Veterania', `${'★'.repeat(v.veterancy)}${v.veterancy ? ' ' : ''}${VEHICLE_VETERANCY_LABELS[v.veterancy]} · ${Math.round(v.xp)} XP`],
+          ['Blindagem (HP)', `${Math.max(0, Math.round(v.hp))}/${v.spec.maxHp}`],
+          ['Combustível', `${Math.round(v.fuel)}/${v.spec.fuelCapacity}`],
+          ['Em serviço há', `${Math.max(0, Math.round(engine.time - v.commissionedAt))}s`],
+          ['Batalhas', `${v.record.battles}`],
+          ['Abates', `${v.record.kills} (${v.record.vehicleKills} blindado(s)/aeronave(s))`],
+          ['Tiros disparados', `${v.record.shotsFired}`],
+          ['Dano causado / sofrido', `${Math.round(v.record.damageDealt)} / ${Math.round(v.record.damageTaken)}`],
+          ['Tripulação', `${v.crew.length}/${v.crewRequired} homens do Quartel`],
+          ...(v.passengerSquadIds.length
+            ? [['Transportando', `${v.passengerSquadIds.length} pelotão(ões)`] as [string, string]]
+            : []),
+        ];
+        extra = (
+          <div className="mt-1.5">
+            <div className="text-[10px] uppercase tracking-wider text-white/50 mb-0.5">Tripulação</div>
+            {v.crew.map((c) => (
+              <div key={c.duty} className="py-0.5 border-b border-white/5" title={c.bio.backstory}>
+                <span className="text-[11.5px] text-white/90">{c.duty}: {c.name}</span>
+                <span className="block text-[10.5px] text-white/55">
+                  {c.bio.fullName}, {c.bio.age} anos, de {c.bio.hometown} · antes: {c.bio.previousProfession}
+                </span>
+              </div>
+            ))}
+          </div>
+        );
+      } else {
+        subtitle = 'Blindado destruído ou fora de contato';
+        lore = 'O casco ficou no campo. A ficha de batalha dele se encerra aqui — que a tripulação seja lembrada.';
+      }
+    } else if (t.kind === 'building') {
+      const b = engine.buildings.find((x) => x.id === t.id);
+      if (b) {
+        const sheet = BUILDING_LORE[b.kind];
+        title = b.name;
+        subtitle = `${sheet.title} · ${teamLabel(b.team)}`;
+        purpose = sheet.purpose;
+        lore = sheet.lore;
+        rows = [
+          ['Integridade (HP)', `${Math.max(0, Math.round(b.hp))}/${b.maxHp}`],
+          ['Estado', b.progress >= 100 ? 'Operacional' : `Em obra ${Math.floor(b.progress)}% (${b.activeWorkers} trabalhando)`],
+          ...(b.garrisonSquadIds.length
+            ? [['Guarnição', `${b.garrisonSquadIds.length} pelotão(ões)`] as [string, string]]
+            : []),
+          ...(b.kind === 'quartel' && (b.team === 'player' || b.team === 'enemy')
+            ? (() => {
+                const u = engine.getPersonnelUsage(b.team);
+                return [
+                  ['Efetivo sustentado', `${u.total}/${u.capacity} homens (${u.perBarracks}/quartel)`],
+                  ['Quartéis', `${u.barracksTotal}/${u.maxBarracks} (${u.barracksOperational} operacional(is))`],
+                  ['Em campo / tripulação / fila', `${u.field} / ${u.crew} / ${u.queued}`],
+                ] as Array<[string, string]>;
+              })()
+            : []),
+          ...(b.turretMaxAmmo
+            ? [['Munição do posto', `${Math.floor(b.turretAmmo ?? 0)}/${b.turretMaxAmmo} ${BUILDING_SPECS[b.kind].turretAmmoLabel ?? ''}`] as [string, string]]
+            : []),
+          ...(b.record.shotsFired > 0 || b.record.kills > 0
+            ? [
+                ['Batalhas / abates', `${b.record.battles} · ${b.record.kills}`] as [string, string],
+                ['Tiros / dano causado', `${b.record.shotsFired} · ${Math.round(b.record.damageDealt)}`] as [string, string],
+              ]
+            : []),
+          ...(b.record.damageTaken > 0
+            ? [['Dano sofrido', `${Math.round(b.record.damageTaken)}`] as [string, string]]
+            : []),
+        ];
+        if (b.productionQueue.length > 0) {
+          extra = (
+            <div className="mt-1.5">
+              <div className="text-[10px] uppercase tracking-wider text-white/50 mb-0.5">
+                {b.kind === 'quartel' ? 'Em treinamento no pátio' : 'Fila de produção'}
+              </div>
+              {b.productionQueue.map((q, i) => (
+                <div key={i} className="flex justify-between gap-2 py-0.5 border-b border-white/5 text-[11.5px]">
+                  <span className="text-white/90">{q.label}</span>
+                  <span className={`font-mono-num ${q.waitingCrew ? 'font-bold text-red-300' : 'text-white/70'}`}>
+                    {q.waitingCrew
+                      ? `SEM TRIPULAÇÃO (${q.personnel} homens)`
+                      : `${q.personnel} homens · ${Math.ceil(q.remaining)}s`}
+                  </span>
+                </div>
+              ))}
+            </div>
+          );
+        }
+      } else {
+        subtitle = 'Estrutura destruída';
+        lore = 'Só restou entulho e fumaça onde ela ficava.';
+      }
+    } else {
+      const ub = engine.urbanBuildings.find((x) => x.id === t.id);
+      if (ub) {
+        const sheet = URBAN_LORE[ub.kind];
+        title = sheet.title;
+        subtitle = `Bloco urbano · ${teamLabel(ub.ownerTeam)}`;
+        purpose = sheet.purpose;
+        lore = sheet.lore;
+        const garrison = ub.garrisonSquadIds
+          .map((id) => engine.squads.find((sq) => sq.id === id))
+          .filter(Boolean);
+        rows = [
+          ['Integridade (HP)', ub.kind === 'praca' ? '—' : `${Math.max(0, Math.round(ub.hp))}/${ub.maxHp}`],
+          ['Estado', ub.damageState === 'inteiro' ? 'Inteiro' : ub.damageState === 'danificado' ? 'Danificado' : 'Ruína'],
+          [
+            'Guarnição',
+            garrison.length
+              ? garrison.map((sq) => `${sq!.name} (${sq!.soldiers.filter((x) => x.state === 'alive').length})`).join(', ')
+              : 'Nenhuma — clique direito com pelotão para guarnecer',
+          ],
+        ];
+      }
+    }
+
+    return (
+      <div className="pointer-events-auto fixed left-16 top-24 z-30 w-[348px] max-w-[92vw] max-h-[72vh] overflow-y-auto bg-[#141713]/95 backdrop-blur-md border border-amber-400/40 shadow-2xl p-3">
+        <div className="flex items-start justify-between gap-2 border-b border-white/10 pb-1.5">
+          <div>
+            <div className="font-display font-bold uppercase tracking-wide text-[#f3e9c8] text-[15px] leading-tight">{title}</div>
+            <div className="text-[10.5px] text-white/60">{subtitle}</div>
+          </div>
+          <button
+            onClick={() => {
+              engine.inspected = null;
+              onTickRefresh();
+            }}
+            className="p-1 border border-white/20 text-white/70 hover:text-white cursor-pointer"
+            title="Fechar ficha"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+        {purpose && <p className="text-[12px] leading-snug text-white/85 mt-2">{purpose}</p>}
+        {lore && <p className="text-[11.5px] leading-snug text-[#d8cfae]/90 italic mt-1.5">{lore}</p>}
+        <div className="mt-2">{rows.map(([label, value]) => sheetRow(label, value))}</div>
+        {extra}
+        <div className="mt-2 text-[9.5px] uppercase tracking-wider text-white/40">
+          Clique em qualquer soldado, blindado ou prédio para trocar a ficha
+        </div>
+      </div>
     );
   };
 
@@ -419,6 +620,7 @@ export function GameHUD({
                 key={v.id}
                 onClick={(e) => {
                   engine.selectVehicleById(v.id, e.shiftKey);
+                  engine.inspected = { kind: 'vehicle', id: v.id };
                   onJumpCamera(v.x, v.y);
                   onTickRefresh();
                 }}
@@ -746,8 +948,14 @@ export function GameHUD({
             </div>
 
             <div className="border-l border-white/15 pl-2.5">
-              <div className="font-mono-num text-base font-bold text-white leading-none">
-                {soldiersCount.player}
+              <div
+                className={`font-mono-num text-base font-bold leading-none ${
+                  personnel.total >= personnel.capacity ? 'text-red-300' : 'text-white'
+                }`}
+                title={`Efetivo: ${personnel.field} em campo + ${personnel.crew} tripulantes + ${personnel.queued} em treino/fila = ${personnel.total}/${personnel.capacity} (60 por Quartel, máx. ${personnel.maxBarracks} quartéis; ${personnel.barracksOperational} operacional(is))`}
+              >
+                {personnel.total}
+                <span className="text-[10px] text-white/45">/{personnel.capacity}</span>
               </div>
               <div className="text-[9px] text-white/55 uppercase tracking-wider">Homens</div>
             </div>
@@ -953,7 +1161,9 @@ export function GameHUD({
                     const tpl = getSquadTemplateForFaction(sk, fpvFaction);
                     const fpvMeta = sk === 'fpv_squad' ? FPV_SQUAD_SPECS[fpvFaction] : null;
                     const hasQuartel = hasCompleted('quartel');
-                    const atCap = squadUsage.total >= squadUsage.cap;
+                    const atSquadCap = squadUsage.total >= squadUsage.cap;
+                    const atPersonnelCap = personnel.total + tpl.roles.length > personnel.capacity;
+                    const atCap = atSquadCap || atPersonnelCap;
                     const cantAfford = econ.supply < tpl.costSupply || econ.food < tpl.costFood;
                     return (
                       <button
@@ -962,7 +1172,7 @@ export function GameHUD({
                           engine.queueSquad('player', sk);
                           onTickRefresh();
                         }}
-                        title={`${tpl.name} (${tpl.costSupply} Sup / ${tpl.costFood} Alim · ${tpl.buildTime}s) — ${tpl.shortDesc}`}
+                        title={`${tpl.name} (${tpl.costSupply} Sup / ${tpl.costFood} Alim · ${tpl.buildTime}s · ${tpl.roles.length} homens do Quartel ${personnel.total}/${personnel.capacity}) — ${tpl.shortDesc}`}
                         className={`relative h-[86px] flex flex-col justify-between p-1.5 border text-left transition-colors cursor-pointer ${
                           !hasQuartel || atCap
                             ? 'bg-[#121512]/85 border-white/10 text-white/40'
@@ -989,7 +1199,9 @@ export function GameHUD({
                         <div className="text-[9.5px] font-display font-semibold uppercase tracking-wide truncate text-center">
                           {!hasQuartel
                             ? 'Req: Quartel'
-                            : atCap
+                            : atPersonnelCap
+                            ? `Efetivo ${personnel.total}/${personnel.capacity}`
+                            : atSquadCap
                             ? `Teto ${squadUsage.cap}/${squadUsage.cap}`
                             : fpvMeta
                             ? fpvMeta.shortName
@@ -1003,6 +1215,8 @@ export function GameHUD({
                   <>
                     {fac.vehicles.map((v) => {
                       const hasOficina = hasCompleted('oficina');
+                      const crewNeeded = vehicleCrewSize(v);
+                      const noCrew = personnel.barracksOperational === 0 || personnel.total + crewNeeded > personnel.capacity;
                       const cantAfford = econ.supply < v.costSupply || econ.fuel < v.costFuel;
                       return (
                         <button
@@ -1011,7 +1225,7 @@ export function GameHUD({
                             engine.queueVehicle('player', v.id);
                             onTickRefresh();
                           }}
-                          title={`${v.name} — ${v.roleLabel}`}
+                          title={`${v.name} — ${v.roleLabel} · Tripulação: ${crewNeeded} homens do Quartel (efetivo ${personnel.total}/${personnel.capacity}); sem tripulação não sai da Oficina`}
                           className={`relative h-[86px] flex flex-col justify-between p-1.5 border text-left transition-colors cursor-pointer ${
                             !hasOficina
                               ? 'bg-[#121512]/85 border-white/10 text-white/40'
@@ -1022,13 +1236,16 @@ export function GameHUD({
                         >
                           <div className="flex items-center justify-between text-[11px] font-mono-num leading-none">
                             <span className="font-semibold">{v.costSupply}</span>
+                            <span className={`text-[10px] ${noCrew ? 'font-bold text-red-300' : 'text-white/60'}`} title="Tripulantes do Quartel">
+                              {crewNeeded} trip.
+                            </span>
                             <span className="text-[10px] text-sky-300">{v.costFuel}c</span>
                           </div>
                           <div className="flex items-center justify-center my-auto text-white/85">
                             <TacticalCardSilhouette id={v.id} className="w-12 h-8" />
                           </div>
                           <div className="text-[9.5px] font-display font-semibold uppercase tracking-wide truncate text-center">
-                            {!hasOficina ? 'Req: Oficina' : v.name}
+                            {!hasOficina ? 'Req: Oficina' : noCrew ? 'Sem tripulação' : v.name}
                           </div>
                         </button>
                       );
@@ -1072,6 +1289,8 @@ export function GameHUD({
         </div>
       </div>
 
+      {renderInspectSheet()}
+
       {/* BOTTOM ROW: Left Selected Status Bar + Center Notifications/Placement Hint */}
       <div className="flex flex-wrap items-end justify-between gap-2">
         {/* Bottom-Left: Squad Roster Sheet + Selected Unit / Squad Bar */}
@@ -1104,9 +1323,14 @@ export function GameHUD({
                       ? 'text-[#b7c79a]'
                       : 'text-white/60';
                   return (
-                    <div
+                    <button
                       key={sol.id}
-                      className={`py-0.5 flex items-center justify-between gap-2 ${
+                      onClick={() => {
+                        engine.inspected = { kind: 'soldier', id: sol.id, squadId: selectedSquads[0].id };
+                        onTickRefresh();
+                      }}
+                      title={`${sol.bio.fullName}, ${sol.bio.age} anos, de ${sol.bio.hometown} — clique para a ficha completa`}
+                      className={`w-full py-0.5 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-white/5 ${
                         sol.state === 'dead' ? 'opacity-40 line-through' : ''
                       }`}
                     >
@@ -1122,7 +1346,7 @@ export function GameHUD({
                         {Math.round(sol.moral)}%
                       </span>
                       <span className="text-white/75 w-20 text-right truncate">{statusText}</span>
-                    </div>
+                    </button>
                   );
                 })}
               </div>
@@ -1407,7 +1631,7 @@ export function GameHUD({
             <span className="text-[#a3e635]">Supply</span> e <span className="text-amber-300">Alimento</span>. Comboio destruído perde a carga!
           </p>
           <p className="text-white/80 leading-relaxed">
-            <strong className="text-white">Progressão:</strong> Quartel (200 Sup) → Fábrica de Munição (250 Sup) → Oficina Blindada (300 Sup). Segurar o Centro B dá +30% por entrega.
+            <strong className="text-white">Progressão:</strong> Quartel (200 Sup) → Fábrica de Munição (250 Sup) → Oficina Blindada (300 Sup). Segurar o Centro B dá +30% por entrega. Cada Quartel sustenta 60 homens em campo (infantaria + tripulação de blindado + quem está em treino/fila), máximo de 2 quartéis: pelotão treina no pátio (físico e tiro) e blindado só sai da Oficina com tripulação vinda do Quartel. Clique em qualquer soldado, tanque ou prédio para abrir a ficha com história e histórico de batalha.
           </p>
           <p className="text-white/80 leading-relaxed">
             <strong className="text-white">Logística:</strong> munição não regenera sozinha — esquadrão sem munição não atira; reabasteça perto de Galpão, Quartel, Fábrica ou FOB abastecida. Posto MG (240 tiros) e Bateria AA (24 mísseis) também têm munição finita: secos, não atiram e ficam vulneráveis; reabastecem devagar perto dessas estruturas, de comboio ao lado ou com infantaria/engenharia junto ao posto (eles cedem da própria munição, guardando reserva) — o reabastecimento NÃO acompanha o fogo contínuo: atirando sem parar, a munição do posto cai mesmo com infantaria ao lado. Blindado sem combustível anda em marcha lenta e reabastece no HQ, Oficina, Galpão ou numa FOB com estoque de combustível. Comboios andam pela estrada (linha tracejada): inimigo sentado na rota, mais forte que a escolta junto ao comboio/bloqueio, corta a linha — o motorista para, a FOB fica isolada e o estoque de munição/combustível drena até secar. Escolte o comboio com tropa perto dele para manter a estrada aberta; comboio destruído perde a carga paga e atrasa a economia.
