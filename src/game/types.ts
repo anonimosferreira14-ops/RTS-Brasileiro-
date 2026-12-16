@@ -240,6 +240,7 @@ export interface Soldier {
   maxHp: number;
   state: 'alive' | 'downed' | 'dead';
   downedTimer: number;
+  deathTime?: number; // engine time da morte (animacao de queda + corpo)
   inCover: boolean;
   directionalCover: number; // 0..1 directional protection from drawn trenches
   trenchFlood: number; // 0..1 flood level of the trench he is standing in (0 = dry / not in one)

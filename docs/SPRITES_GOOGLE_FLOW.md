@@ -354,3 +354,15 @@ direções geradas; as outras 3 saem do espelho).
   estradas de terra, asfalto nas pavimentadas, lavoura em fileiras
   nos campos e água azul-esverdeada no canal — pattern contínuo
   girado 45° e achatado pela metade, sem peças de encaixe.
+
+## Caminhada + morte por nação (16/12/2026)
+
+- Caminhada veio com 5 quadros: em loop de 5 a passada larga (0 e
+  3) repetia em intervalos 3+2 e mancava. Loop de 4 [0,1,3,4]
+  (passada, passagem, passada oposta, passagem) nas 4 nações,
+  altura igualada entre folhas (China veio menor).
+- Morte 5 quadros por nação: queda animada em ~0,9 s e corpo fica
+  no chão no último quadro (deathTime no soldado). Rebelde sem
+  folha de morte.
+- Lama tratada: poças menores e discretas (blur + contraste -55%)
+  e alpha/escala menores no bake, sem denunciar repetição.

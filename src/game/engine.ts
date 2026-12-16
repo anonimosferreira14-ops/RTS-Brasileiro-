@@ -4148,6 +4148,7 @@ export class RTSGameEngine {
           dSol.downedTimer -= dt;
           if (dSol.downedTimer <= 0) {
             dSol.state = 'dead';
+            dSol.deathTime = this.time;
             this.recordCasualty(sq.team);
           }
         }
@@ -4740,6 +4741,7 @@ export class RTSGameEngine {
         dSol.downedTimer -= dt;
         if (dSol.downedTimer <= 0) {
           dSol.state = 'dead';
+            dSol.deathTime = this.time;
           this.recordCasualty(sq.team);
         }
       }
@@ -7115,6 +7117,7 @@ export class RTSGameEngine {
     // Implacável loses own troops' morale if a surrendered prisoner dies near player forces
     if (sq.surrendered) {
       sol.state = 'dead';
+      sol.deathTime = this.time;
       sol.hp = 0;
       this.creditKill(source, false);
       this.recordCasualty(sq.team); // was missing: prisoner deaths never hit the stats
@@ -7150,6 +7153,7 @@ export class RTSGameEngine {
       sol.downedTimer = 11;
     } else {
       sol.state = 'dead';
+      sol.deathTime = this.time;
       sol.hp = 0;
       this.creditKill(source, false);
       this.recordCasualty(sq.team);

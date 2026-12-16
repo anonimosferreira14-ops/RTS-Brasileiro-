@@ -458,10 +458,10 @@ export class RTSRenderer {
       ctx.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
       ctx.restore();
     }
-    const mudPattern = isoGroundPattern(ctx, 'lama', 260);
+    const mudPattern = isoGroundPattern(ctx, 'lama', 170);
     if (mudPattern) {
       ctx.save();
-      ctx.globalAlpha = 0.55;
+      ctx.globalAlpha = 0.34;
       ctx.strokeStyle = mudPattern;
       ctx.lineWidth = 46;
       ctx.lineCap = 'round';
@@ -6002,7 +6002,27 @@ export class RTSRenderer {
     const ordered = [...sq.soldiers].sort((a, b) => a.y - b.y);
 
     for (const sol of ordered) {
-      if (sol.state === 'dead') continue;
+      if (sol.state === 'dead') {
+        // Queda animada por nacao (5 quadros em ~0,9s) e corpo fica
+        // no chao no ultimo quadro. Rebelde: sem folha, some.
+        if (sq.faction !== 'rebel') {
+          const elapsed = Math.max(0, time - (sol.deathTime ?? time - 10));
+          const frame = Math.min(4, Math.floor(elapsed / 0.22));
+          const deathSprite = getAnimSprite('morrer', frame, sol.angle, sq.faction);
+          if (deathSprite) {
+            ctx.save();
+            ctx.fillStyle = 'rgba(10,11,8,0.35)';
+            ctx.beginPath();
+            ctx.ellipse(sol.x + 2, sol.y + 3, 18, 5.5, 0, 0, Math.PI * 2);
+            ctx.fill();
+            drawSpriteFrame(ctx, deathSprite, sol.x, sol.y + 4, {
+              height: SOLDIER_VISUAL_HEIGHT * sol.heightScale * (deathSprite.h / deathSprite.refH) * 1.08,
+            });
+            ctx.restore();
+          }
+        }
+        continue;
+      }
       const pal = this.soldierPalette(sq, sol);
       const scale = sol.heightScale * SOLDIER_DRAW_SCALE; // escala: 1,80 m ref., ~38,5 visual
       const widthScale = 0.9 + this.hash01(sol.id * 13 + 1) * 0.18; // constituição individual
@@ -6315,7 +6335,13 @@ export class RTSRenderer {
       // Animação de quadros (lote Flow): só fuzileiro brasileiro e só
       // virado p/ sul/leste/oeste — de costas vale a folha de direção.
       let animSprite = null as ReturnType<typeof getAnimSprite>;
-      if (sq.faction === 'brasil' && sol.role === 'fuzileiro' && aimY > -0.35 && !inTrench) {
+      // Caminhada por nacao (4 quadros sem mancar); demais animacoes
+      // de quadro seguem brasileiras.
+      if (sq.faction !== 'rebel' && sol.role === 'fuzileiro' && isMoving && !isCarrying && aimY > -0.35 && !inTrench) {
+        const ph = ((sol.walkPhase % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+        animSprite = getAnimSprite('andar', Math.floor(ph / (Math.PI / 2)) % 4, sol.angle, sq.faction);
+      }
+      if (!animSprite && sq.faction === 'brasil' && sol.role === 'fuzileiro' && aimY > -0.35 && !inTrench) {
         if (isSurrendered) {
           animSprite = getAnimSprite('render', 3 + (Math.floor(time * 1.1 + sol.id) % 2), sol.angle);
         } else if (isDigging) {

@@ -561,11 +561,12 @@ function candidatesForAir(
  *  gerado; sudoeste sai espelhado. Direção norte não usa animação
  *  (quem chama decide) para não mostrar frente andando de costas. */
 export function getAnimSprite(
-  anim: 'andar' | 'atirar' | 'agachar' | 'render' | 'cavar',
+  anim: 'andar' | 'atirar' | 'agachar' | 'render' | 'cavar' | 'morrer',
   frameIndex: number,
-  angle: number
+  angle: number,
+  faction: FactionId | 'rebel' = 'brasil'
 ): SpriteFrame | null {
-  const frames = anim === 'render' ? 5 : 4;
+  const frames = anim === 'render' || anim === 'morrer' ? 5 : 4;
   const layout: SheetLayout = {
     sheet: `anim-${anim}`,
     cols: frames,
@@ -583,7 +584,7 @@ export function getAnimSprite(
   if (dir !== 'sudeste' && mirror !== 'sudeste') {
     candidates.push({ layout, cellIndex: idx, dir: 'sudeste', flip: false });
   }
-  return resolveFrame('brasil', candidates);
+  return resolveFrame(faction === 'rebel' ? 'rebeldes' : faction, candidates);
 }
 
 /** Prédio isométrico do lote Flow (quartel por nação em

@@ -601,6 +601,40 @@ def main():
 
     process_batch4(keys)
 
+    # Morte 5 quadros por nacao (em pe -> caindo -> corpo no chao).
+    # Escala comum por folha normalizada pela altura do quadro 0
+    # (China veio menor), sem esticar o corpo deitado.
+    for src, nation in [
+        ('Creating_death_animation_sprite___760ac0a7.png', 'brasil'),
+        ('Soldier_dying_2D_sprite_animation_a21d340d.png', 'eua'),
+        ('Russian_soldier_animation_frames_80ab093e.png', 'russia'),
+        ('Soldier_death_sprite_animation_73518961.png', 'china'),
+    ]:
+        img = chroma_key(Image.open(os.path.join(SRC, src)))
+        cells = extract_cells(img, 5)
+        factor = 380 / max(1, cells[0].height)
+        cells = [c.resize((max(1, round(c.width * factor)),
+                           max(1, round(c.height * factor))), Image.LANCZOS)
+                 for c in cells]
+        keys.append(save(make_sheet(cells, 300, 300, common_scale=True),
+                         f'{nation}/anim-morrer_sudeste.png'))
+
+    # Caminhada 5 quadros por nacao: ciclo sai mancando em loop de 5
+    # (passada larga nos quadros 0 e 3, intervalos 3+2). Loop de 4
+    # [0,1,3,4] = passada, passagem, passada oposta, passagem.
+    # target_h iguala a altura entre folhas (China veio menor).
+    for src, nation in [
+        ('Soldier_walking_sprite_sheet_6857e0c0.png', 'brasil'),
+        ('US_soldier_walking_sprite_cycle_c231c838.png', 'eua'),
+        ('Soldier_walking_sprite_cycle_615df47a.png', 'russia'),
+        ('Soldier_walking_sprite_cycle_8664b6be.png', 'china'),
+    ]:
+        img = chroma_key(Image.open(os.path.join(SRC, src)))
+        cells = extract_cells(img, 5)
+        loop = [cells[0], cells[1], cells[3], cells[4]]
+        keys.append(save(make_sheet(loop, 240, 220, target_h=200),
+                         f'{nation}/anim-andar_sudeste.png'))
+
     # Props do mapa: ponte/cerca/alambrado + arvore/pinheiro/arbusto/
     # capim/pedra/pedras numa folha so.
     props = extract_grid(chroma_key(Image.open(os.path.join(
